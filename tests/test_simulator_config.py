@@ -30,21 +30,30 @@ class SimulatorConfigTest(unittest.TestCase):
         self.assertEqual(config["visualization"]["port"], 8000)
         self.assertEqual(
             config["detection_data"]["base_url"],
-            "http://127.0.0.1:8068",
+            "http://127.0.0.1:8076",
         )
         self.assertEqual(
             config["detection_data"]["process_base_urls"],
             {
-                "1": "http://127.0.0.1:8068",
+                "1": "http://127.0.0.1:8076",
                 "2": "http://127.0.0.1:8078",
+                "3": "http://127.0.0.1:8079",
+                "4": "http://127.0.0.1:8080",
             },
         )
         self.assertEqual(
             config["detection_data"]["process_protocols"],
             {
-                "1": "legacy",
+                "1": "mfddt",
                 "2": "mfddt",
+                "3": "mfddt",
+                "4": "mfddt",
             },
+        )
+        self.assertTrue(config["knowledge_graph"]["enabled"])
+        self.assertEqual(
+            config["knowledge_graph"]["base_url"],
+            "http://127.0.0.1:8081",
         )
         self.assertEqual(
             config["detection_data"]["history_points"],

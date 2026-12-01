@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>生产调度实时监控</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/kg_panel.css">
 </head>
 <body>
   <header class="topbar">
@@ -201,6 +202,16 @@
             >
               物料库存看板
             </button>
+            <button
+              id="kg-board-tab"
+              class="view-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="kg-board-view"
+            >
+              知识图谱
+            </button>
           </div>
           <div id="clock-readout" class="clock-readout">T+0000</div>
         </div>
@@ -273,6 +284,78 @@
           <div class="empty-state">等待运行开始</div>
         </div>
       </div>
+
+      <div
+        id="kg-board-view"
+        class="kg-board-view hidden"
+        role="tabpanel"
+        aria-labelledby="kg-board-tab"
+      >
+        <div id="kg-board-toolbar" class="kg-board-toolbar">
+          <div class="kg-toolbar-left">
+            <div class="kg-mode-switch" role="group" aria-label="图谱模式">
+              <button
+                id="kg-mode-reasoning"
+                class="kg-mode-btn active"
+                type="button"
+              >
+                实时推理路径
+              </button>
+              <button
+                id="kg-mode-panorama"
+                class="kg-mode-btn"
+                type="button"
+              >
+                工艺全景图谱
+              </button>
+            </div>
+            <label class="kg-inline-select">
+              <span>等级</span>
+              <select id="kg-severity-filter">
+                <option value="all">全部 (L1–L4)</option>
+                <option value="L1">L1 轻微</option>
+                <option value="L2">L2 一般</option>
+                <option value="L3">L3 严重</option>
+                <option value="L4">L4 重大</option>
+              </select>
+            </label>
+            <label class="kg-inline-select kg-event-select-wrap">
+              <span>推理事件</span>
+              <select id="kg-event-select">
+                <option value="">暂无推理事件（可切换工艺全景浏览）</option>
+              </select>
+            </label>
+          </div>
+          <div class="kg-toolbar-right">
+            <span id="kg-board-summary" class="kg-board-summary">载入知识图谱中...</span>
+            <span id="kg-connection-badge" class="status-pill idle">KG 待连接</span>
+          </div>
+        </div>
+
+        <div class="kg-board-body">
+          <div class="kg-graph-stage">
+            <div id="kg-board-chart" class="kg-graph-canvas"></div>
+            <div class="kg-graph-legend">
+              <span class="kg-dot" style="--c:#30d8d2"><i></i>设备/工艺</span>
+              <span class="kg-dot" style="--c:#4fe0a4"><i></i>L1 / 证据匹配</span>
+              <span class="kg-dot" style="--c:#4a9fff"><i></i>L2 / 产线上下文</span>
+              <span class="kg-dot" style="--c:#ffbd59"><i></i>L3 / 处置中</span>
+              <span class="kg-dot" style="--c:#ff667d"><i></i>L4 重大</span>
+              <span class="kg-dot" style="--c:#b497ff"><i></i>4步SOP措施</span>
+              <span class="kg-legend-tip">支持滚轮缩放、拖拽及点击节点查看明细</span>
+            </div>
+          </div>
+
+          <aside id="kg-detail-drawer" class="kg-detail-drawer">
+            <div id="kg-decision-card" class="kg-drawer-card">
+              <div class="kg-empty-drawer">尚未选中推理事件。点击右侧“异常列表”中的“查看推理图谱”，或切换至“工艺全景图谱”点选任意案例。</div>
+            </div>
+            <div id="kg-evidence-section" class="kg-drawer-card hidden"></div>
+            <div id="kg-sop-section" class="kg-drawer-card hidden"></div>
+            <div id="kg-node-inspector" class="kg-drawer-card hidden"></div>
+          </aside>
+        </div>
+      </div>
     </section>
 
     <aside class="panel event-panel">
@@ -335,6 +418,16 @@
           aria-controls="construction-model-panel"
         >
           IAC 调度模型
+        </button>
+        <button
+          id="kg-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="kg-model-panel"
+        >
+          知识图谱推理
         </button>
         <span id="model-test-status" class="status-pill idle">等待测试</span>
       </div>
@@ -539,6 +632,71 @@
         </div>
       </section>
 
+      <section
+        id="kg-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="kg-model-tab"
+      >
+        <div class="model-test-controls kg-model-controls">
+          <div class="model-test-parameters kg-test-parameters">
+            <label class="model-test-field">
+              <span>所属工艺</span>
+              <small>选择冲压 / 焊装 / 涂装 / 总装知识图谱</small>
+              <select id="kg-test-process-select">
+                <option value="1">工艺 1 · 冲压（液压站）</option>
+                <option value="2">工艺 2 · 焊装（输送电机）</option>
+                <option value="3">工艺 3 · 涂装（空压机组）</option>
+                <option value="4">工艺 4 · 总装（螺钉拧紧）</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>检测故障类别</span>
+              <small>对应检测模型输出 raw_fault_class</small>
+              <select id="kg-test-fault-select"></select>
+            </label>
+            <label class="model-test-field">
+              <span>设备现场状态</span>
+              <small>产线上下文 machine_status</small>
+              <select id="kg-test-machine-status">
+                <option value="busy">busy（正在加工）</option>
+                <option value="idle">idle（空载待料）</option>
+                <option value="scheduled">scheduled（已排程待开）</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>待加工队列数</span>
+              <small>pending_count（≥4 触发积压升级）</small>
+              <input id="kg-test-pending-count" type="number" min="0" max="50" value="1">
+            </label>
+            <label class="model-test-field">
+              <span>同工艺并发异常</span>
+              <small>active_anomalies_in_stage</small>
+              <input id="kg-test-active-anomalies" type="number" min="0" max="20" value="0">
+            </label>
+            <label class="model-test-field kg-checkbox-field">
+              <span>异常时段已有转序工件</span>
+              <small>涂装 L3 / 追溯触发条件</small>
+              <div class="kg-checkbox-row">
+                <input id="kg-test-transferred" type="checkbox">
+                <span>has_transferred_workpieces</span>
+              </div>
+            </label>
+          </div>
+          <div class="kg-sensor-preset-bar">
+            <span>物理传感器摘要（实测输入）：</span>
+            <button id="kg-fill-fault-sensors" class="secondary-button" type="button">填入典型故障物理值</button>
+            <button id="kg-fill-normal-sensors" class="secondary-button" type="button">填入健康基准值</button>
+          </div>
+          <div id="kg-test-sensor-inputs" class="kg-test-sensor-inputs"></div>
+          <div class="model-test-actions">
+            <button id="run-kg-model-test-button" type="button">
+              运行知识图谱推理
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section class="model-test-result">
         <div class="model-test-result-heading">
           <h3>测试结果</h3>
@@ -632,6 +790,24 @@
           </div>
           <div id="hls-gantt-chart" class="model-test-gantt-chart"></div>
           <div id="hls-gantt-tooltip" class="hls-gantt-tooltip hidden"></div>
+        </section>
+        <section id="kg-model-visualization" class="kg-model-visualization hidden">
+          <div class="kg-model-vis-grid">
+            <article class="anomaly-evidence-card kg-model-graph-card">
+              <div class="anomaly-card-heading">
+                <div>
+                  <h3>知识图谱三元融合推理路径</h3>
+                  <span>检测故障 × 物理证据校验 × 产线上下文 → 分级与 4 步 SOP</span>
+                </div>
+                <strong id="kg-test-verdict-badge">--</strong>
+              </div>
+              <div id="kg-test-graph-chart" class="kg-test-graph-chart"></div>
+            </article>
+            <aside class="kg-model-side">
+              <div id="kg-test-evidence-card" class="kg-drawer-card"></div>
+              <div id="kg-test-sop-card" class="kg-drawer-card"></div>
+            </aside>
+          </div>
         </section>
         <details id="model-test-raw-details" class="model-test-raw-details">
           <summary>完整运行结果</summary>
@@ -786,5 +962,6 @@
   <div id="error-banner" class="error-banner hidden"></div>
   <script src="/vendor/echarts.min.js"></script>
   <script src="/app.js"></script>
+  <script src="/kg_panel.js"></script>
 </body>
 </html>

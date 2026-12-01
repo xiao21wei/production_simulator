@@ -1434,7 +1434,11 @@ class WebAppTest(unittest.TestCase):
 
         self.assertEqual(
             manager.detection_data_for_process(1).base_url,
-            "http://127.0.0.1:8068",
+            "http://127.0.0.1:8076",
+        )
+        self.assertEqual(
+            manager.detection_data_for_process(1).protocol,
+            "mfddt",
         )
         self.assertEqual(
             manager.detection_data_for_process(2).base_url,
@@ -1444,10 +1448,16 @@ class WebAppTest(unittest.TestCase):
             manager.detection_data_for_process(2).protocol,
             "mfddt",
         )
+        self.assertEqual(
+            manager.detection_data_for_process(3).base_url,
+            "http://127.0.0.1:8079",
+        )
+        self.assertEqual(
+            manager.detection_data_for_process(4).base_url,
+            "http://127.0.0.1:8080",
+        )
         with self.assertRaises(ValueError):
-            manager.detection_data_for_process(3)
-        with self.assertRaises(ValueError):
-            manager.detection_data_for_process(4)
+            manager.detection_data_for_process(5)
 
     def test_hls_reoptimization_http_endpoint(self):
         calls = []
