@@ -5,7 +5,9 @@ from system.order import Order, OrderBatch
 from simulator.event import *
 from simulator.anomaly import (
     DEGRADED_PROCESSING_FACTOR,
+    MachineAnomalyDisposal,
     MachineAnomalyType,
+    normalize_machine_anomaly_disposal,
     validate_machine_anomaly_duration,
 )
 from simulator.clock import SimulationClock
@@ -1510,9 +1512,21 @@ class Simulator:
         anomaly_type,
         duration,
         current_time=None,
+        disposal_method=None,
+        insert_source=None,
     ):
-        """Apply a machine anomaly and prepare the affected operations."""
+        """Apply a machine anomaly and prepare the affected operations.
+
+        ``disposal_method`` is the knowledge-graph assisted handling strategy.
+        It can be ``no_action``, ``wait``, ``migrate``, ``reoptimize`` or
+        ``degraded_continue``.  When omitted, the legacy mapping based on the
+        anomaly type is used.
+        """
         anomaly = MachineAnomalyType.normalize(anomaly_type)
+        disposal = normalize_machine_anomaly_disposal(
+            disposal_method,
+            anomaly,
+        )
         try:
             machine_id = int(machine_id)
         except (TypeError, ValueError) as exc:
@@ -1538,14 +1552,15 @@ class Simulator:
             )
         # A machine may receive another anomaly while it is degraded. Remove
         # the old recovery event so it cannot clear the newer anomaly state.
-        self.event_queue = [
-            event
-            for event in self.event_queue
-            if not (
-                isinstance(event, MachineRecoveryEvent)
-                and event.machine_id == machine_id
-            )
-        ]
+        if disposal != MachineAnomalyDisposal.NO_ACTION:
+            self.event_queue = [
+                event
+                for event in self.event_queue
+                if not (
+                    isinstance(event, MachineRecoveryEvent)
+                    and event.machine_id == machine_id
+                )
+            ]
 
         current_tasks = [
             task
@@ -1558,7 +1573,11 @@ class Simulator:
             )
         ]
         affected = []
-        if anomaly != MachineAnomalyType.DEGRADED:
+        if disposal in {
+            MachineAnomalyDisposal.WAIT,
+            MachineAnomalyDisposal.MIGRATE,
+            MachineAnomalyDisposal.REOPTIMIZE,
+        }:
             for task in current_tasks:
                 affected.append(self._interruptTask(task, now))
         else:
@@ -1573,7 +1592,34 @@ class Simulator:
                 for task in current_tasks
             ]
 
-        if anomaly == MachineAnomalyType.DEGRADED:
+        if disposal == MachineAnomalyDisposal.NO_ACTION:
+            for item in affected:
+                item.update(
+                    {
+                        "action": "no_action",
+                        "delay": 0,
+                    }
+                )
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "success": True,
+                "machine_id": machine_id,
+                "anomaly_type": anomaly.value,
+                "disposal_method": disposal.value,
+                "insert_source": insert_source,
+                "machine_status": machine.machine_status,
+                "anomaly_started_at": now,
+                "recovery_time": None,
+                "processing_time_factor": getattr(
+                    machine,
+                    "performance_factor",
+                    1.0,
+                ),
+                "affected_operations": affected,
+                "requires_reoptimization": False,
+            }
+        elif disposal == MachineAnomalyDisposal.DEGRADED_CONTINUE:
             machine.machine_status = "degraded"
             machine.anomaly_type = anomaly.value
             machine.anomaly_started_at = now
@@ -1585,7 +1631,14 @@ class Simulator:
                     machine_id,
                     recovery_time,
                 )
-        elif anomaly == MachineAnomalyType.LONG_FAILURE:
+            for item in affected:
+                item.update(
+                    {
+                        "action": "degraded",
+                        "delay": float(duration),
+                    }
+                )
+        elif disposal == MachineAnomalyDisposal.REOPTIMIZE:
             machine.machine_status = "failed"
             machine.anomaly_type = anomaly.value
             machine.anomaly_started_at = now
@@ -1602,23 +1655,23 @@ class Simulator:
         self._removeMachinePendingEvents(
             machine_id,
             remove_starts=(
-                anomaly != MachineAnomalyType.DEGRADED
+                disposal != MachineAnomalyDisposal.DEGRADED_CONTINUE
             ),
             # Queued operations may already be in transit to this machine.
             # Their transport events must survive the downtime; otherwise the
             # operation can remain scheduled forever without a wake-up event.
             remove_transports=False,
         )
-        if anomaly == MachineAnomalyType.DEGRADED:
+        if disposal == MachineAnomalyDisposal.DEGRADED_CONTINUE:
             for task in current_tasks:
                 self._ensureDegradedFinishEvent(task, now)
-        elif anomaly in {
-            MachineAnomalyType.SHORT_FAILURE,
-            MachineAnomalyType.MEDIUM_FAILURE,
+        elif disposal in {
+            MachineAnomalyDisposal.WAIT,
+            MachineAnomalyDisposal.MIGRATE,
         }:
             for task in current_tasks:
                 target_machine = machine_id
-                if anomaly == MachineAnomalyType.MEDIUM_FAILURE:
+                if disposal == MachineAnomalyDisposal.MIGRATE:
                     candidates = [
                         candidate
                         for candidate in task.eligible_machines
@@ -1643,6 +1696,24 @@ class Simulator:
                     now,
                     recovery_time,
                 )
+                affected_item = next(
+                    item
+                    for item in affected
+                    if item.get("task_id") == task.task_id
+                )
+                affected_item.update(
+                    {
+                        "action": (
+                            "moved"
+                            if target_machine != machine_id
+                            else "delayed"
+                        ),
+                        "original_machine": machine_id,
+                        "target_machine": target_machine,
+                        "ready_not_before": recovery_time,
+                        "delay": float(recovery_time - now),
+                    }
+                )
 
         self.addEvent(
             MachineRecoveryEvent(
@@ -1651,6 +1722,8 @@ class Simulator:
                 machine_id,
                 anomaly.value,
                 anomaly_started_at=now,
+                disposal_method=disposal.value,
+                insert_source=insert_source,
             )
         )
         self.updateEventQueue()
@@ -1659,17 +1732,19 @@ class Simulator:
             "success": True,
             "machine_id": machine_id,
             "anomaly_type": anomaly.value,
+            "disposal_method": disposal.value,
+            "insert_source": insert_source,
             "machine_status": machine.machine_status,
             "anomaly_started_at": now,
             "recovery_time": recovery_time,
             "processing_time_factor": (
                 DEGRADED_PROCESSING_FACTOR
-                if anomaly == MachineAnomalyType.DEGRADED
+                if disposal == MachineAnomalyDisposal.DEGRADED_CONTINUE
                 else 1.0
             ),
             "affected_operations": affected,
             "requires_reoptimization": (
-                anomaly == MachineAnomalyType.LONG_FAILURE
+                disposal == MachineAnomalyDisposal.REOPTIMIZE
             ),
         }
 
@@ -1721,6 +1796,7 @@ class Simulator:
                 )
                 task.ready_not_before = max(now, recovery_time)
                 if task.stage_id > 1:
+                    task.status = "blocked"
                     self.deferred_process_stage_tasks[key] = {
                         "target_machine": fallback_machine,
                         "recovery_time": recovery_time,
@@ -2102,11 +2178,16 @@ class Simulator:
         else:
             machine.machine_status = "idle"
         recovery_reoptimization = None
-        if (
-            event.anomaly_type
-            == MachineAnomalyType.LONG_FAILURE.value
-            and self.machine_recovery_reoptimizer is not None
-        ):
+        event_disposal = getattr(event, "disposal_method", None)
+        should_reoptimize = (
+            event_disposal == MachineAnomalyDisposal.REOPTIMIZE.value
+            or (
+                event_disposal is None
+                and event.anomaly_type
+                == MachineAnomalyType.LONG_FAILURE.value
+            )
+        )
+        if should_reoptimize and self.machine_recovery_reoptimizer is not None:
             recovery_reoptimization = self.machine_recovery_reoptimizer(
                 event.machine_id,
                 event.timestamp,
@@ -2120,9 +2201,7 @@ class Simulator:
         self.refreshRealtimeObjectives()
         recovery_reschedule_method = None
         if (
-            event.anomaly_type
-            == MachineAnomalyType.LONG_FAILURE.value
-            and recovery_reoptimization is not None
+            recovery_reoptimization is not None
         ):
             recovery_reschedule_method = (
                 recovery_reoptimization.get("reschedule_method")
@@ -2135,6 +2214,7 @@ class Simulator:
             "machine_id": event.machine_id,
             "machine_status": machine.machine_status,
             "anomaly_type": event.anomaly_type,
+            "disposal_method": getattr(event, "disposal_method", None),
             "recovered_at": event.timestamp,
             "reschedule_method": recovery_reschedule_method,
             "reoptimization": recovery_reoptimization,
@@ -3975,6 +4055,8 @@ class Simulator:
             event.anomaly_type,
             event.duration,
             current_time=event.timestamp,
+            disposal_method=event.disposal_method,
+            insert_source=event.insert_source,
         )
         event.machine_status = result["machine_status"]
         event.result = result

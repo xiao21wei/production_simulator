@@ -1,0 +1,449 @@
+{
+  "description": "焊装线车身输送事件影响与调度分级",
+  "processes": {
+    "Welding": "焊装"
+  },
+  "severityPolicy": {
+    "L1": {
+      "number": 1,
+      "name": "轻微",
+      "definition": "计划或局部支持条件的偏差，尚未确认生产中断或产品不合格，允许发布前纠正。"
+    },
+    "L2": {
+      "number": 2,
+      "name": "一般",
+      "definition": "已影响局部设备、任务、物料或支持条件，需要隔离、调整或受控恢复。"
+    },
+    "L3": {
+      "number": 3,
+      "name": "严重",
+      "definition": "产品质量判定、关键工序或重要追溯及授权条件受到明显影响，需专项处置和复核。"
+    },
+    "L4": {
+      "number": 4,
+      "name": "重大",
+      "definition": "关键安全功能失效或存在重大人身、火灾等潜在后果，相关资源须保持受控，不能仅因调度需求恢复。"
+    }
+  },
+  "matrixApplicable": {
+    "Welding": {
+      "L2": 10,
+      "L1": 3,
+      "L3": 9,
+      "L4": 1
+    }
+  },
+  "matrixDirectOnly": {
+    "Welding": {
+      "L2": 10,
+      "L1": 3,
+      "L3": 9,
+      "L4": 1
+    }
+  },
+  "uniqueCases": 23,
+  "cases": [
+    {
+      "caseID": "CASE-20261113-95001",
+      "name": "三相异步电机轴承滚动体缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95002",
+      "name": "三相异步电机轴承滚动体缺陷（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 1,
+      "severityGrade": "L1",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "尚未接入生产车身，空载交接检查存在偏差",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-95003",
+      "name": "三相异步电机轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95004",
+      "name": "三相异步电机轴承内圈滚道缺陷（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95005",
+      "name": "三相异步电机轴承外圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95006",
+      "name": "三相异步电机轴承外圈滚道缺陷（H级）与轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95007",
+      "name": "三相异步电机轴承外圈滚道缺陷（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95008",
+      "name": "三相异步电机轴体弯曲",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95009",
+      "name": "三相异步电机转子导条断裂",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95010",
+      "name": "三相异步电机转子导条断裂与轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95011",
+      "name": "三相异步电机转子导条断裂与轴承外圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95012",
+      "name": "三相异步电机动态气隙偏心",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95013",
+      "name": "三相异步电机动态气隙偏心与轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95014",
+      "name": "三相异步电机动态气隙偏心与轴承外圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95015",
+      "name": "三相异步电机静态气隙偏心（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-95016",
+      "name": "三相异步电机静态气隙偏心（H级）与轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95017",
+      "name": "三相异步电机静态气隙偏心（H级）与轴承外圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95018",
+      "name": "三相异步电机静态气隙偏心（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 1,
+      "severityGrade": "L1",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "尚未接入生产车身，空载交接检查存在偏差",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-95019",
+      "name": "三相异步电机三相供电电压不平衡（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 1,
+      "severityGrade": "L1",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "尚未接入生产车身，空载交接检查存在偏差",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-95020",
+      "name": "三相异步电机定子绕组匝间故障（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 4,
+      "severityGrade": "L4",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "现场另已确认驱动失控且安全停机功能验证失败",
+      "previousSeverityLevel": 4,
+      "riskPriorityNumber": 16
+    },
+    {
+      "caseID": "CASE-20261113-95021",
+      "name": "三相异步电机定子绕组匝间故障（H级）与轴承内圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95022",
+      "name": "三相异步电机定子绕组匝间故障（H级）与轴承外圈滚道缺陷（H级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 3,
+      "severityGrade": "L3",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "输送节拍中断，已转序车身的焊接任务完成状态待核对",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-95023",
+      "name": "三相异步电机定子绕组匝间故障（L级）",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Welding"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "焊装线车身输送",
+      "severityLevel": 2,
+      "severityGrade": "L2",
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "单段驱动已停等，影响限于本段且车身可追溯",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    }
+  ],
+  "representativeSchedulingScenarios": [
+    {
+      "processStage": "Welding",
+      "severityGrade": "L1",
+      "caseID": "CASE-20261113-95002",
+      "name": "三相异步电机轴承滚动体缺陷（L级）",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "尚未接入生产车身，空载交接检查存在偏差。暂缓焊装工位进车，空载复核输送到位信号及联锁后接收车身。"
+    },
+    {
+      "processStage": "Welding",
+      "severityGrade": "L2",
+      "caseID": "CASE-20261113-95001",
+      "name": "三相异步电机轴承滚动体缺陷（H级）",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "单段驱动已停等，影响限于本段且车身可追溯。锁定本段输送资源，按焊装缓冲区容量调整进车节拍并安排维修。"
+    },
+    {
+      "processStage": "Welding",
+      "severityGrade": "L3",
+      "caseID": "CASE-20261113-95006",
+      "name": "三相异步电机轴承外圈滚道缺陷（H级）与轴承内圈滚道缺陷（H级）",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "输送节拍中断，已转序车身的焊接任务完成状态待核对。暂停相关批次转序，按车身编号核对焊接工位记录及焊点完成状态，单列质量评审任务。"
+    },
+    {
+      "processStage": "Welding",
+      "severityGrade": "L4",
+      "caseID": "CASE-20261113-95020",
+      "name": "三相异步电机定子绕组匝间故障（H级）",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "现场另已确认驱动失控且安全停机功能验证失败。保持该段安全隔离，冻结进入该段的任务，由授权人员完成安全功能验证后重新排程。"
+    }
+  ]
+}

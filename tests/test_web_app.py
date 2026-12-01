@@ -2,7 +2,9 @@ import json
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,18 +14,110 @@ from simulator.anomaly import (
 )
 from simulator.event import MachineRecoveryEvent, OperationStartEvent
 from simulator.config import DEFAULT_CONFIG_PATH
+from simulator.reoptimization import build_transport_aware_gantt
 from simulator.simulator import Simulator
 from system.schedule import PlannedOperation
 from web_app import (
     DashboardState,
     SimulationManager,
     create_dashboard_server,
+    resolve_dashboard_host,
     serialize_event,
     serialize_plan,
 )
 
 
 class WebAppTest(unittest.TestCase):
+    def test_transport_aware_gantt_uses_add_transport_matrix(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            raw_path = root / "instance.fjs"
+            add_path = root / "instance-add.fjs"
+            delivery_path = root / "instance-delivery.fjs"
+            raw_path.write_text(
+                "1 2 0\n"
+                "2 1 1 1 1 2 2\n",
+                encoding="utf-8",
+            )
+            add_path.write_text(
+                "2 1 1 1 1 2 1\n"
+                "0 3\n"
+                "3 0\n"
+                "0 5\n"
+                "5 0\n",
+                encoding="utf-8",
+            )
+            delivery_path.write_text(
+                "1 0 20 1 1\n",
+                encoding="utf-8",
+            )
+            schedule, objectives = build_transport_aware_gantt(
+                [
+                    {
+                        "job_id": 0,
+                        "operation_index": 0,
+                        "machine_id": 0,
+                        "processing_time": 1,
+                        "start_time": 0,
+                        "end_time": 1,
+                    },
+                    {
+                        "job_id": 0,
+                        "operation_index": 1,
+                        "machine_id": 1,
+                        "processing_time": 2,
+                        "start_time": 1,
+                        "end_time": 3,
+                    },
+                ],
+                raw_path,
+                add_path,
+                delivery_path,
+            )
+
+        self.assertEqual(schedule[1]["start_time"], 4)
+        self.assertEqual(schedule[1]["end_time"], 6)
+        self.assertEqual(schedule[1]["transport_source_machine_id"], 0)
+        self.assertEqual(schedule[1]["transport_target_machine_id"], 1)
+        self.assertEqual(schedule[1]["transport_start_time"], 1)
+        self.assertEqual(schedule[1]["transport_end_time"], 4)
+        self.assertEqual(schedule[1]["transport_time"], 3)
+        self.assertEqual(objectives["makespan"], 6)
+        self.assertEqual(objectives["transport_time"], 3)
+        self.assertEqual(objectives["transport_segments"], 1)
+
+    def test_dashboard_host_uses_explicit_bind_address(self):
+        self.assertEqual(
+            resolve_dashboard_host("192.168.1.68"),
+            "192.168.1.68",
+        )
+
+    def test_dashboard_host_detects_server_address_for_wildcard_bind(self):
+        probe = SimpleNamespace(
+            connect=lambda _target: None,
+            getsockname=lambda: ("192.168.1.68", 50000),
+            close=lambda: None,
+        )
+
+        with patch("web_app.socket.socket", return_value=probe):
+            self.assertEqual(
+                resolve_dashboard_host("0.0.0.0"),
+                "192.168.1.68",
+            )
+
+    def test_dashboard_host_falls_back_when_detection_fails(self):
+        with (
+            patch("web_app.socket.socket", side_effect=OSError),
+            patch(
+                "web_app.socket.gethostbyname",
+                return_value="127.0.1.1",
+            ),
+        ):
+            self.assertEqual(
+                resolve_dashboard_host("0.0.0.0"),
+                "127.0.0.1",
+            )
+
     def test_initial_dashboard_speed_uses_configured_speed(self):
         manager = SimulationManager(
             config_path=DEFAULT_CONFIG_PATH,
@@ -244,10 +338,25 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="model-test-page"', html)
         self.assertIn('id="anomaly-model-tab"', html)
         self.assertIn('id="hls-model-tab"', html)
+        self.assertIn('id="lns-model-tab"', html)
         self.assertIn('id="construction-model-tab"', html)
         self.assertIn('id="anomaly-model-panel"', html)
         self.assertIn('id="hls-model-panel"', html)
+        self.assertIn('id="lns-model-panel"', html)
         self.assertIn('id="construction-model-panel"', html)
+        self.assertLess(
+            html.index('id="anomaly-model-tab"'),
+            html.index('id="construction-model-tab"'),
+        )
+        self.assertLess(
+            html.index('id="construction-model-tab"'),
+            html.index('id="hls-model-tab"'),
+        )
+        self.assertLess(
+            html.index('id="hls-model-tab"'),
+            html.index('id="lns-model-tab"'),
+        )
+        self.assertIn("LNS 调度模型", html)
         self.assertIn("IAC 调度模型", html)
         self.assertIn('id="anomaly-test-dataset-select"', html)
         self.assertIn('id="anomaly-test-machine-select"', html)
@@ -265,6 +374,11 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="hls-test-max-iter"', html)
         self.assertIn('id="hls-test-population"', html)
         self.assertIn('id="hls-test-tabu-length"', html)
+        self.assertIn('id="lns-test-dataset-select"', html)
+        self.assertIn('id="lns-test-num-samples"', html)
+        self.assertIn('id="lns-test-seed"', html)
+        self.assertIn('id="lns-test-time"', html)
+        self.assertIn('id="lns-test-max-iters"', html)
         self.assertIn('id="construction-test-dataset-select"', html)
         self.assertNotIn('id="construction-test-process-select"', html)
         self.assertIn('id="construction-test-method-select"', html)
@@ -276,6 +390,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('class="model-test-actions"', html)
         self.assertIn('id="run-anomaly-model-test-button"', html)
         self.assertIn('id="run-hls-model-test-button"', html)
+        self.assertIn('id="run-lns-model-test-button"', html)
         self.assertIn('id="run-construction-model-test-button"', html)
         self.assertIn('id="model-test-summary"', html)
         self.assertIn('id="hls-gantt-section"', html)
@@ -285,7 +400,7 @@ class WebAppTest(unittest.TestCase):
         self.assertNotIn("模型验证", html)
         self.assertNotIn("运行异常检测", html)
         self.assertNotIn("运行 HLS 调度测试", html)
-        self.assertEqual(html.count("运行测试"), 3)
+        self.assertEqual(html.count("运行测试"), 4)
         self.assertIn("function setActivePage", javascript)
         self.assertIn("function setModelTestTab", javascript)
         self.assertIn("function runAnomalyModelTest", javascript)
@@ -294,11 +409,30 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("function renderAnomalyEvents", javascript)
         self.assertIn("events[params.dataIndex]", javascript)
         self.assertIn("function runHlsModelTest", javascript)
+        self.assertIn("function runLnsModelTest", javascript)
         self.assertIn("function runConstructionModelTest", javascript)
         self.assertIn("const processId = 1;", javascript)
         self.assertIn("function showHlsModelResult", javascript)
+        self.assertIn("Math.round(runtimeSeconds)", javascript)
+        self.assertIn("function showLnsModelResult", javascript)
+        self.assertIn('title: "LNS 调度甘特图"', javascript)
+        self.assertIn('"优化后 Makespan"', javascript)
+        self.assertIn('"优化后总能耗"', javascript)
+        self.assertIn('"优化后交付成本"', javascript)
+        self.assertIn('"HV"', javascript)
+        self.assertIn("hypervolume.toFixed(4)", javascript)
+        self.assertIn("Math.round(runtimeSeconds)", javascript)
+        self.assertIn("橙黄色条为跨机运输", javascript)
+        self.assertIn("transport_start_time", javascript)
         self.assertIn("function showConstructionModelResult", javascript)
+        self.assertIn('label: "构造方法"', javascript)
+        self.assertIn('label: "作业 / 机器 / 工序"', javascript)
+        self.assertNotIn("甘特图 Makespan（含运输）", javascript)
         self.assertIn("function renderHlsGantt", javascript)
+        self.assertIn("function eventDescription", javascript)
+        self.assertIn("function formatAffectedOperationActions", javascript)
+        self.assertIn("function formatReoptimizationMoves", javascript)
+        self.assertIn("function reoptimizationMethodDisplay", javascript)
         self.assertIn("emphasis: { disabled: true }", javascript)
         self.assertIn("silent: true", javascript)
         self.assertIn("tooltip: { show: false }", javascript)
@@ -332,11 +466,35 @@ class WebAppTest(unittest.TestCase):
             html,
         )
         self.assertIn(
-            'endpoint: "/api/greedy-reoptimize"',
+            '<option value="lns">LNS</option>',
+            html,
+        )
+        self.assertIn(
+            'endpoint: "/api/reoptimize/greedy"',
             javascript,
         )
         self.assertIn(
-            'endpoint: "/api/influence-aware-reoptimize"',
+            'endpoint: "/api/reoptimize/drl"',
+            javascript,
+        )
+        self.assertIn(
+            'endpoint: "/api/reoptimize/hls"',
+            javascript,
+        )
+        self.assertIn(
+            'endpoint: "/api/reoptimize/iac"',
+            javascript,
+        )
+        self.assertIn(
+            'endpoint: "/api/reoptimize/lns"',
+            javascript,
+        )
+        self.assertIn(
+            'buttonLabel: "LNS 重调度"',
+            javascript,
+        )
+        self.assertIn(
+            "timeout: 60",
             javascript,
         )
         self.assertIn('buttonLabel: "IAC 重调度"', javascript)
@@ -345,7 +503,19 @@ class WebAppTest(unittest.TestCase):
             javascript,
         )
         self.assertIn(
+            'function datasetDisplayLabel',
+            javascript,
+        )
+        self.assertIn(
+            'function datasetFamily',
+            javascript,
+        )
+        self.assertIn(
             "/api/model-test/construction",
+            javascript,
+        )
+        self.assertIn(
+            "/api/model-test/lns",
             javascript,
         )
         self.assertIn(
@@ -1221,6 +1391,85 @@ class WebAppTest(unittest.TestCase):
         self.assertTrue(requests[0]["raw_lines"].startswith("15\t8\t5"))
         self.assertIsNone(manager.simulator)
 
+    def test_lns_model_test_runs_without_active_simulation(self):
+        requests = []
+
+        def fake_lns_solver(**request):
+            requests.append(request)
+            return {
+                "success": True,
+                "method": "DRL-LNS",
+                "delivery_cost": 30,
+                "runtime_seconds": 1.2,
+                "n_jobs": 15,
+                "n_machines": 8,
+                "n_operations": 150,
+                "objectives": {
+                    "makespan": 222,
+                    "energy": 1000,
+                    "penalty": 30,
+                },
+                "initial_objectives": {
+                    "makespan": 240,
+                },
+                "lns_iterations": 2,
+                "lns_improvements": 1,
+                "hypervolume": 1.2345,
+                "schedule": [{
+                    "job_id": 0,
+                    "operation_index": 0,
+                    "machine_id": 0,
+                    "start_time": 0,
+                    "end_time": 10,
+                }],
+            }
+
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+            drl_lns_solver_factory=fake_lns_solver,
+        )
+
+        with patch(
+            "simulator.reoptimization.build_transport_aware_gantt",
+            side_effect=lambda schedule, *args, **kwargs: (
+                schedule,
+                {
+                    "makespan": 235,
+                    "transport_time": 13,
+                    "transport_segments": 1,
+                },
+            ),
+        ):
+            result = manager.test_lns_model(
+                dataset_id=manager.default_dataset_id,
+                process_id=1,
+                num_samples=2,
+                seed=9,
+                timeout=60,
+                max_iters=2,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["test_type"], "lns")
+        self.assertEqual(result["process_id"], 1)
+        self.assertEqual(result["result"]["objectives"]["makespan"], 222)
+        self.assertEqual(requests[0]["seed"], 9)
+        self.assertEqual(requests[0]["num_samples"], 2)
+        self.assertEqual(requests[0]["timeout"], 60)
+        self.assertNotIn(
+            "time_limit_sec",
+            requests[0]["lns_options"],
+        )
+        self.assertEqual(requests[0]["lns_options"]["max_iters"], 2)
+        self.assertTrue(requests[0]["raw_file"].endswith(".fjs"))
+        self.assertEqual(
+            result["result"]["gantt_objectives"]["makespan"],
+            235,
+        )
+        self.assertIsNone(manager.simulator)
+
     def test_hls_model_test_http_endpoint(self):
         calls = []
 
@@ -1273,6 +1522,71 @@ class WebAppTest(unittest.TestCase):
                 "seed": 7,
                 "total_time_seconds": 2,
                 "search_mode": 0.4,
+            }],
+        )
+
+    def test_lns_model_test_http_endpoint(self):
+        calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def test_lns_model(self, **kwargs):
+                calls.append(kwargs)
+                return {
+                    "success": True,
+                    "test_type": "lns",
+                    "result": {
+                        "objectives": {
+                            "makespan": 123,
+                            "energy": 456,
+                            "penalty": 7,
+                        },
+                    },
+                }
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        try:
+            request = urllib.request.Request(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/api/model-test/lns"
+                ),
+                data=json.dumps(
+                    {
+                        "dataset_id": "demo",
+                        "process_id": 1,
+                        "num_samples": 2,
+                        "seed": 42,
+                        "timeout": 60,
+                        "max_iters": 2000,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["result"]["objectives"]["makespan"], 123)
+        self.assertEqual(
+            calls,
+            [{
+                "dataset_id": "demo",
+                "process_id": 1,
+                "num_samples": 2,
+                "seed": 42,
+                "timeout": 60,
+                "max_iters": 2000,
             }],
         )
 
@@ -1480,7 +1794,7 @@ class WebAppTest(unittest.TestCase):
             request = urllib.request.Request(
                 (
                     "http://127.0.0.1:"
-                    f"{server.server_address[1]}/api/hls-reoptimize"
+                    f"{server.server_address[1]}/api/reoptimize/hls"
                 ),
                 data=json.dumps(
                     {
@@ -1513,6 +1827,185 @@ class WebAppTest(unittest.TestCase):
             ],
         )
 
+    def test_lns_reoptimization_http_endpoint(self):
+        calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def lns_reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+                **options,
+            ):
+                calls.append(
+                    {
+                        "process_id": process_id,
+                        "options": options,
+                    }
+                )
+                return {"success": True, "optimizer": "drl_lns"}
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        try:
+            request = urllib.request.Request(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/api/reoptimize/lns"
+                ),
+                data=json.dumps(
+                    {
+                        "process_id": 3,
+                        "num_samples": 1,
+                        "seed": 11,
+                        "max_iters": 2,
+                        "timeout": 60,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(payload["optimizer"], "drl_lns")
+        self.assertEqual(
+            calls,
+            [
+                {
+                    "process_id": 3,
+                    "options": {
+                        "num_samples": 1,
+                        "seed": 11,
+                        "max_iters": 2,
+                        "timeout": 60,
+                    },
+                }
+            ],
+        )
+
+    def test_canonical_reoptimization_http_endpoints(self):
+        calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def greedy_reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+            ):
+                calls.append(("greedy", process_id))
+                return {"success": True, "optimizer": "greedy"}
+
+            def reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+                **options,
+            ):
+                calls.append(("drl", process_id))
+                return {"success": True, "optimizer": "drl"}
+
+            def hls_reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+                **options,
+            ):
+                calls.append(("hls", process_id))
+                return {"success": True, "optimizer": "hls"}
+
+            def construction_reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+                **options,
+            ):
+                calls.append(("iac", process_id))
+                return {"success": True, "optimizer": "construction"}
+
+            def lns_reoptimize(
+                self,
+                process_id=1,
+                wait_for_animation=False,
+                **options,
+            ):
+                calls.append(("lns", process_id))
+                return {"success": True, "optimizer": "drl_lns"}
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            for method, process_id in (
+                ("greedy", 1),
+                ("drl", 2),
+                ("hls", 3),
+                ("iac", 4),
+                ("lns", 5),
+            ):
+                request = urllib.request.Request(
+                    f"{base}/api/reoptimize/{method}",
+                    data=json.dumps(
+                        {"process_id": process_id}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(
+                    request,
+                    timeout=5,
+                ) as response:
+                    self.assertEqual(
+                        response.status,
+                        200,
+                    )
+            for old_endpoint in (
+                "/api/greedy-reoptimize",
+                "/api/reoptimize",
+                "/api/hls-reoptimize",
+                "/api/influence-aware-reoptimize",
+                "/api/construction-reoptimize",
+                "/api/drl-lns-reoptimize",
+            ):
+                request = urllib.request.Request(
+                    f"{base}{old_endpoint}",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(error.exception.code, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(
+            calls,
+            [
+                ("greedy", 1),
+                ("drl", 2),
+                ("hls", 3),
+                ("iac", 4),
+                ("lns", 5),
+            ],
+        )
+
     def test_greedy_reoptimization_http_endpoint(self):
         calls = []
 
@@ -1536,7 +2029,7 @@ class WebAppTest(unittest.TestCase):
             request = urllib.request.Request(
                 (
                     "http://127.0.0.1:"
-                    f"{server.server_address[1]}/api/greedy-reoptimize"
+                    f"{server.server_address[1]}/api/reoptimize/greedy"
                 ),
                 data=json.dumps({"process_id": 3}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
@@ -1634,6 +2127,64 @@ class WebAppTest(unittest.TestCase):
             manager.reoptimize_command("HLS", ["invalid"])
         with self.assertRaises(ValueError):
             manager.reoptimize_command("Greedy", {"unsupported": 1})
+
+    def test_drl_lns_reoptimization_command_dispatches_config(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        with patch(
+            "web_app.run_lns_reoptimization",
+            return_value={
+                "success": True,
+                "optimizer": "drl_lns",
+            },
+        ) as reoptimize:
+            result = manager.reoptimize_command(
+                "DRL-LNS",
+                {
+                    "num_samples": 1,
+                    "seed": 11,
+                    "max_iters": 2,
+                },
+                process_id=2,
+            )
+
+        reoptimize.assert_called_once_with(
+            manager,
+            process_id=2,
+            wait_for_animation=False,
+            num_samples=1,
+            seed=11,
+            max_iters=2,
+        )
+        self.assertEqual(result["optimizer"], "drl_lns")
+        self.assertEqual(result["command_config"]["max_iters"], 2)
+
+    def test_long_failure_method_mapping(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        manager.simulator = SimpleNamespace(seed=7)
+        expected = {
+            "DRL": ("DRL", {"num_samples": 1, "seed": 7}),
+            "LNS": ("LNS", {}),
+            "HLS": ("HLS", {}),
+            "IAC": (
+                "InfluenceAwareConstruct",
+                {"method": "InfluenceAwareConstruct"},
+            ),
+            "Greedy": ("Greedy", {}),
+        }
+        for method, request in expected.items():
+            manager.long_failure_reoptimization_method = method
+            self.assertEqual(
+                manager._long_failure_reoptimization_request(),
+                request,
+            )
 
     def test_submit_random_job_http_endpoint(self):
         calls = []

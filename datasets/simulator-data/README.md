@@ -8,8 +8,12 @@
 - 数据集**预生成 + 超量按需确定性扩展**；`t` 取模循环。
 
 > 本目录为**自包含、已实现可运行**的工程：所需数据文件已复制进来，整体打包到别的服务器即可运行（见「自包含 / 打包移植」）。
-> 参考工程 `/home/zhangll24/works/production_simulator` **只读、不改动、不引用其绝对路径**。
+> 参考工程 `/data/luopw/production_simulator` **只读、不改动、不引用其绝对路径**。
 > 当前状态：**后端服务 + 参考前端页 + 3 份文档 + 测试均已交付，18 个单测全通过、HTTP 全端点与真实 uvicorn 启动已实测。**
+
+> **范围说明**：本目录是独立的流式检测数据服务，不属于生产调度主页面。
+> 主模拟器 Web 服务同样默认使用 8000 端口，因此同时运行时应通过
+> `PORT` 环境变量为独立数据服务指定其他端口。
 
 ---
 
@@ -30,7 +34,7 @@
 | [docs/接口文档.md](docs/接口文档.md) | 全部 REST 端点、参数、JSON Schema、示例、错误码、两方对接步骤 |
 | [docs/数据与前端对接说明.md](docs/数据与前端对接说明.md) | 15 特征数据字典、异常字典、前端布局/配色/特征子集/集成方式 |
 
-实现后另具备在线接口文档：`/docs`、`/redoc`、`/openapi.json`。
+服务同时提供在线接口文档：`/docs`、`/redoc`、`/openapi.json`。
 
 ## 核心接口一览
 
@@ -52,7 +56,7 @@
 - 模型输入**不含标签**，标签只在 `/labels`、`/stream` 提供（防泄漏）；
 - `LPS` / `Oil_level` / `Caudal_impulses` 为常量：模型输入保留、前端展示剔除。
 
-## 实现后快速启动（规划）
+## 快速启动
 
 ```bash
 pip install -r requirements.txt      # 仅 fastapi/uvicorn/pydantic/PyYAML，不含 torch/numpy/pandas
@@ -76,7 +80,7 @@ python3 -m unittest discover -s tests -v    # 18 个单测，含契约回归
 - `data/anomaly.csv`：MetroPT 真实故障基底（4040 行）
 - `data/machines/machine_*.csv`：已生成的 15 台机器数据（约 37MB）
 - `docs/`：实施方案、接口文档、数据与前端对接说明
-- `config.yaml` / `requirements.txt` / `start.sh` / `app/` / `frontend/index.html`（实现后）
+- `config.yaml` / `requirements.txt` / `start.sh` / `app/` / `frontend/index.html`
 
 **打包与运行**
 ```bash

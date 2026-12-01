@@ -409,7 +409,7 @@ class ConstructionClientTest(unittest.TestCase):
                     response.read().decode("utf-8")
                 )
             request = urllib.request.Request(
-                f"{base}/api/influence-aware-reoptimize",
+                f"{base}/api/reoptimize/iac",
                 data=json.dumps(
                     {
                         "method": "InfluenceAwareConstruct",

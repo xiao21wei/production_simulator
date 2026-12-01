@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from simulator.config import DEFAULT_CONFIG_PATH, load_simulator_config
 from simulator.anomaly import (
+    DEFAULT_DISPOSAL_BY_ANOMALY,
     MACHINE_ANOMALY_DEFAULT_DURATIONS,
     MACHINE_ANOMALY_DURATION_RANGES,
     MachineAnomalyType,
@@ -25,6 +26,7 @@ from simulator.construction import (
     construct_schedule as run_construction,
 )
 from simulator.detection_data import MachineDetectionDataProvider
+from simulator.drl_lns import DRL_LNS_CONFIG_FIELDS
 from simulator.dataset import (
     list_dataset_sources,
     load_model_additional_text,
@@ -34,31 +36,44 @@ from simulator.event import (
     OrderCancelEvent,
     OrderInsertEvent,
 )
+from simulator.reoptimization import (
+    HLS_OPTION_FIELDS,
+    REOPTIMIZATION_API_ENDPOINTS,
+    build_transport_aware_gantt,
+    drl_reoptimize as run_drl_reoptimization,
+    greedy_reoptimize as run_greedy_reoptimization,
+    hls_reoptimize as run_hls_reoptimization,
+    iac_reoptimize as run_iac_reoptimization,
+    lns_reoptimize as run_lns_reoptimization,
+    test_lns_model as run_test_lns_model,
+)
 from simulator.run_log import SimulationRunLogger
 from simulator.simulator import Simulator
+from knowledge_graph.anomaly_decision import (
+    DisposalMethod,
+    METHOD_LABELS_ZH,
+    decide_anomaly_disposal,
+)
+from knowledge_graph.visualization import build_process_graph
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_ROOT = PROJECT_ROOT / "web"
+KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
 AUTO_MACHINE_ANOMALY_INTERVAL = 50
 MACHINE_ANOMALY_DRL_NUM_SAMPLES = 1
 REOPTIMIZATION_ANIMATION_TIMEOUT = 15.0
-HLS_OPTION_FIELDS = (
-    "total_time_seconds",
-    "search_mode",
-    "random_strategy",
-    "max_repeat_count",
-    "max_iter_count",
-    "population_size",
-    "tabu_length",
-)
 REOPTIMIZATION_COMMAND_ALIASES = {
     "greedy": "greedy",
     "fastest": "greedy",
     "builtin": "greedy",
     "drl": "drl",
     "mofjsp": "drl",
+    "drl_lns": "drl_lns",
+    "drl-lns": "drl_lns",
+    "drllns": "drl_lns",
+    "lns": "drl_lns",
     "hls": "hls",
     "influence_aware": "construction",
     "influenceaware": "construction",
@@ -68,6 +83,7 @@ REOPTIMIZATION_COMMAND_ALIASES = {
 REOPTIMIZATION_COMMAND_CONFIG_FIELDS = {
     "greedy": set(),
     "drl": {"num_samples", "seed"},
+    "drl_lns": DRL_LNS_CONFIG_FIELDS,
     "hls": {"seed", *HLS_OPTION_FIELDS},
     "construction": {"method"},
 }
@@ -89,7 +105,11 @@ EVENT_FIELDS = (
     "transport_end",
     "machine_id",
     "anomaly_type",
+    "disposal_method",
+    "insert_source",
+    "knowledge_decision",
     "anomaly_started_at",
+    "anomaly_duration",
     "duration",
     "machine_status",
     "required_materials",
@@ -114,6 +134,44 @@ def serialize_event(event, simulator):
     for field in EVENT_FIELDS:
         if hasattr(event, field):
             event_data[field] = getattr(event, field)
+
+    result = getattr(event, "result", None)
+    if isinstance(result, dict):
+        for key in (
+            "affected_operations",
+            "requires_reoptimization",
+            "reschedule_method",
+            "optimizer",
+            "reoptimization",
+            "recovery_time",
+            "processing_time_factor",
+            "recovered_at",
+            "disposal_method",
+            "insert_source",
+            "knowledge_decision",
+        ):
+            if key in result:
+                event_data[key] = result[key]
+
+    if (
+        hasattr(event, "machine_id")
+        and event.machine_id is not None
+    ):
+        try:
+            event_data["stage_id"] = simulator.machines[
+                int(event.machine_id)
+            ].stage_id
+        except (AttributeError, IndexError, TypeError):
+            pass
+    if (
+        type(event).__name__ == "MachineRecoveryEvent"
+        and getattr(event, "anomaly_started_at", None) is not None
+    ):
+        event_data["anomaly_duration"] = max(
+            0.0,
+            float(event.timestamp)
+            - float(event.anomaly_started_at),
+        )
 
     if type(event).__name__ == "OperationStartEvent":
         event_data["processing_time"] = simulator.jobs[
@@ -590,8 +648,11 @@ class SimulationManager:
         realtime=None,
         scheduler_factory=None,
         hls_scheduler_factory=None,
+        drl_lns_solver_factory=None,
+        drl_lns_config=None,
         influence_aware_executable=None,
         anomaly_handling_enabled=None,
+        anomaly_disposal_mode=None,
         log_dir=None,
     ):
         self.config_path = Path(config_path).resolve()
@@ -608,6 +669,32 @@ class SimulationManager:
             if anomaly_handling_enabled is None
             else bool(anomaly_handling_enabled)
         )
+        configured_anomaly_disposal_mode = str(
+            config.get("anomaly_handling", {}).get(
+                "disposal_mode",
+                "knowledge_graph",
+            )
+        ).strip().lower()
+        self.anomaly_disposal_mode = (
+            configured_anomaly_disposal_mode
+            if anomaly_disposal_mode is None
+            else str(anomaly_disposal_mode).strip().lower()
+        )
+        self._pending_anomaly_insert_source = None
+        if self.anomaly_disposal_mode not in {
+            "knowledge_graph",
+            "type_mapping",
+        }:
+            raise ValueError(
+                "anomaly_disposal_mode must be one of: "
+                "knowledge_graph, type_mapping."
+            )
+        self.long_failure_reoptimization_method = str(
+            config.get("anomaly_handling", {}).get(
+                "long_failure_reoptimization_method",
+                "DRL",
+            )
+        ).strip().upper()
         self.state = DashboardState(
             display_percent,
             speed=self.speed,
@@ -621,6 +708,10 @@ class SimulationManager:
         self.scheduler_lock = threading.Lock()
         self.scheduler_factory = scheduler_factory
         self.hls_scheduler_factory = hls_scheduler_factory
+        self.drl_lns_solver_factory = drl_lns_solver_factory
+        self.drl_lns_config = dict(config.get("drl_lns", {}))
+        if drl_lns_config is not None:
+            self.drl_lns_config.update(drl_lns_config)
         self.influence_aware_executable = influence_aware_executable
         self._scheduler = None
         self._hls_scheduler = None
@@ -1245,6 +1336,18 @@ class SimulationManager:
             method=method,
             process_id=process_id,
         )
+        request = result.get("request", {})
+        schedule = result.get("schedule", {})
+        operations = schedule.get("operations", [])
+        if operations and request.get("raw_file"):
+            operations, gantt_objectives = build_transport_aware_gantt(
+                operations,
+                request["raw_file"],
+                request["additional_file"],
+                request.get("delivery_cost_file"),
+            )
+            schedule["operations"] = operations
+            result["gantt_objectives"] = gantt_objectives
         return {
             "success": True,
             "test_type": "construction",
@@ -1261,88 +1364,14 @@ class SimulationManager:
         process_id=1,
         wait_for_animation=False,
     ):
-        """Use the mofjsp model to reassign all unfinished operations."""
-        with self.mutation_lock:
-            with self.state.lock:
-                if self.simulator is None:
-                    raise ValueError("Simulation has not been started.")
-                if self.state.status != "running":
-                    raise ValueError("Simulation must be running to reoptimize.")
-                self.state.status = "reoptimizing"
-
-            self.simulator.pause()
-            try:
-                model_result, assignments = (
-                    self._request_drl_assignments(
-                        num_samples=num_samples,
-                        seed=seed,
-                        process_id=process_id,
-                    )
-                )
-                reoptimization = (
-                    self.simulator.reoptimizeUnfinishedOperations(
-                        assignments,
-                        current_time=max(
-                            self.simulator.curr_time,
-                            self.simulator.clock.current_simulation_time,
-                            self.simulator.pending_event_timestamp
-                            or self.simulator.curr_time,
-                        ),
-                        stage_ids={int(process_id)},
-                    )
-                )
-                with self.state.lock:
-                    self.state.plan = serialize_plan(
-                        self.simulator.planned_operations
-                    )
-                    self.state.plan_revision += 1
-                    self.state._update_simulator(self.simulator)
-            except Exception as exc:
-                with self.state.lock:
-                    self.state.status = "running"
-                self.simulator.resume()
-                if self.run_logger is not None:
-                    self.run_logger.record_reoptimization(
-                        {
-                            "num_samples": int(num_samples),
-                            "seed": int(seed),
-                            "simulation_time": self.simulator.curr_time,
-                        },
-                        {
-                            "success": False,
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        },
-                        self.simulator,
-                    )
-                raise
-
-            animation_state = (
-                self._defer_resume_for_reoptimization_animation(
-                    reoptimization,
-                    wait_for_animation,
-                )
-            )
-            response = {
-                "success": True,
-                "model": model_result.get("model"),
-                "num_samples": model_result.get("num_samples"),
-                "model_objectives": model_result.get("objectives"),
-                "process_ids": [int(process_id)],
-                **reoptimization,
-                **animation_state,
-            }
-            if self.run_logger is not None:
-                self.run_logger.record_reoptimization(
-                    {
-                        "num_samples": int(num_samples),
-                        "seed": int(seed),
-                        "simulation_time": self.simulator.curr_time,
-                    },
-                    response,
-                    self.simulator,
-                )
-            return response
+        """Backward-compatible entry for MOFJSP DRL reoptimization."""
+        return run_drl_reoptimization(
+            self,
+            num_samples=num_samples,
+            seed=seed,
+            process_id=process_id,
+            wait_for_animation=wait_for_animation,
+        )
 
     def hls_reoptimize(
         self,
@@ -1351,167 +1380,46 @@ class SimulationManager:
         wait_for_animation=False,
         **hls_options,
     ):
-        """
-        Use HLS to optimize makespan and apply only its machine assignments.
+        """Backward-compatible entry for HLS reoptimization."""
+        return run_hls_reoptimization(
+            self,
+            seed=seed,
+            process_id=process_id,
+            wait_for_animation=wait_for_animation,
+            **hls_options,
+        )
 
-        HLS does not model transport time, so its returned schedule timestamps
-        are intentionally ignored. The simulator rebuilds every remaining
-        operation's start time, transport interval and transport energy.
-        """
-        with self.mutation_lock:
-            with self.state.lock:
-                if self.simulator is None:
-                    raise ValueError("Simulation has not been started.")
-                if self.state.status != "running":
-                    raise ValueError("Simulation must be running to reoptimize.")
-                process_id = int(process_id)
-                process_source = next(
-                    (
-                        source
-                        for source in self.selected_source.get(
-                            "processes",
-                            [],
-                        )
-                        if int(source["id"]) == process_id
-                    ),
-                    None,
-                )
-                source = process_source or self.selected_source
-                self.state.status = "reoptimizing"
+    def lns_reoptimize(
+        self,
+        process_id=1,
+        wait_for_animation=False,
+        **options,
+    ):
+        """Use DRL construction plus large-neighborhood search."""
+        return run_lns_reoptimization(
+            self,
+            process_id=process_id,
+            wait_for_animation=wait_for_animation,
+            **options,
+        )
 
-            self.simulator.pause()
-            try:
-                request = {
-                    "raw_lines": Path(source["raw_file"]).read_text(
-                        encoding="utf-8"
-                    ),
-                    "additional_lines": load_model_additional_text(
-                        source["raw_file"],
-                        source["additional_file"],
-                        source.get("delivery_cost_file"),
-                    ),
-                    "instance_name": source["id"],
-                    "seed": int(seed),
-                }
-                request.update(
-                    {
-                        key: hls_options[key]
-                        for key in HLS_OPTION_FIELDS
-                        if key in hls_options
-                    }
-                )
-                scheduler = self._get_hls_scheduler()
-                model_result = scheduler.predict(request)
-                unfinished_key_map = {
-                    (
-                        job.job_id,
-                        task.stage_operation_id,
-                    ): task.operation_id
-                    for job in self.simulator.jobs
-                    for task in job.tasks
-                    if (
-                        task.status in {"pending", "scheduled"}
-                        and task.stage_id == process_id
-                    )
-                }
-                assignments = {
-                    (
-                        row["job_id"],
-                        unfinished_key_map[
-                            (
-                                row["job_id"],
-                                row["operation_index"],
-                            )
-                        ],
-                    ): int(row["machine_id"])
-                    + int(source.get("machine_offset", 0))
-                    for row in model_result["schedule"]
-                    if (
-                        row["job_id"],
-                        row["operation_index"],
-                    )
-                    in unfinished_key_map
-                }
-                assignments = self._completeUnfinishedAssignments(
-                    assignments,
-                    stage_ids={process_id},
-                )
-                reoptimization = (
-                    self.simulator.reoptimizeUnfinishedOperations(
-                        assignments,
-                        current_time=max(
-                            self.simulator.curr_time,
-                            self.simulator.clock.current_simulation_time,
-                            self.simulator.pending_event_timestamp
-                            or self.simulator.curr_time,
-                        ),
-                        stage_ids={process_id},
-                    )
-                )
-                with self.state.lock:
-                    self.state.plan = serialize_plan(
-                        self.simulator.planned_operations
-                    )
-                    self.state.plan_revision += 1
-                    self.state._update_simulator(self.simulator)
-            except Exception as exc:
-                with self.state.lock:
-                    self.state.status = "running"
-                self.simulator.resume()
-                if self.run_logger is not None:
-                    self.run_logger.record_reoptimization(
-                        {
-                            "optimizer": "hls",
-                            "seed": int(seed),
-                            "simulation_time": self.simulator.curr_time,
-                            "options": dict(hls_options),
-                        },
-                        {
-                            "success": False,
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        },
-                        self.simulator,
-                    )
-                raise
+    def drl_lns_reoptimize(self, *args, **kwargs):
+        """Backward-compatible alias for :meth:`lns_reoptimize`."""
+        return self.lns_reoptimize(*args, **kwargs)
 
-            animation_state = (
-                self._defer_resume_for_reoptimization_animation(
-                    reoptimization,
-                    wait_for_animation,
-                )
-            )
-            response = {
-                "success": True,
-                "optimizer": "hls",
-                "model": model_result.get("model"),
-                "hls_objectives": model_result.get("objectives"),
-                "hls_runtime_seconds": model_result.get("runtime_seconds"),
-                "hls_seed": model_result.get("seed"),
-                "hls_schedule_times_used": False,
-                "transport_time_recalculated": True,
-                "assignment_scope": "pending_and_scheduled_operations",
-                "process_ids": [process_id],
-                "hls_assignment_count": len(assignments),
-                "additional_data_used": model_result.get(
-                    "additional_data_used",
-                    False,
-                ),
-                **reoptimization,
-                **animation_state,
-            }
-            if self.run_logger is not None:
-                self.run_logger.record_reoptimization(
-                    {
-                        "optimizer": "hls",
-                        "seed": int(seed),
-                        "simulation_time": self.simulator.curr_time,
-                        "options": dict(hls_options),
-                    },
-                    response,
-                    self.simulator,
-                )
-            return response
+    def test_lns_model(
+        self,
+        dataset_id=None,
+        process_id=1,
+        **options,
+    ):
+        """Run LNS inference without changing the active schedule."""
+        return run_test_lns_model(
+            self,
+            dataset_id=dataset_id,
+            process_id=process_id,
+            **options,
+        )
 
     def construction_reoptimize(
         self,
@@ -1519,238 +1427,25 @@ class SimulationManager:
         process_id=1,
         wait_for_animation=False,
     ):
-        """Apply construction-method machine assignments to unfinished work."""
-        with self.mutation_lock:
-            with self.state.lock:
-                if self.simulator is None:
-                    raise ValueError("Simulation has not been started.")
-                if self.state.status != "running":
-                    raise ValueError(
-                        "Simulation must be running to reoptimize."
-                    )
-                process_id = int(process_id)
-                source = self.selected_source
-                if source is None:
-                    raise ValueError("No dataset has been selected.")
-                process_source = next(
-                    (
-                        item
-                        for item in source.get("processes", [])
-                        if int(item["id"]) == process_id
-                    ),
-                    None,
-                )
-                if process_source is None:
-                    if process_id != 1:
-                        raise ValueError(
-                            f"Unknown process_id: {process_id}"
-                        )
-                    process_source = source
-                self.state.status = "reoptimizing"
-
-            self.simulator.pause()
-            try:
-                model_result = self.construct_schedule(
-                    dataset_id=source["id"],
-                    process_id=process_id,
-                    method=method,
-                )
-                schedule_operations = (
-                    model_result.get("schedule", {}).get(
-                        "operations",
-                        [],
-                    )
-                )
-                unfinished_key_map = {
-                    (
-                        job.job_id,
-                        task.stage_operation_id,
-                    ): task.operation_id
-                    for job in self.simulator.jobs
-                    for task in job.tasks
-                    if (
-                        task.status in {"pending", "scheduled"}
-                        and task.stage_id == process_id
-                    )
-                }
-                assignments = {}
-                for row in schedule_operations:
-                    stage_key = (
-                        int(row["job_id"]),
-                        int(row["operation_id"]),
-                    )
-                    operation_id = unfinished_key_map.get(stage_key)
-                    if operation_id is None:
-                        continue
-                    assignments[(stage_key[0], operation_id)] = (
-                        int(row["machine_id"])
-                        + int(process_source.get("machine_offset", 0))
-                    )
-                assignments = self._completeUnfinishedAssignments(
-                    assignments,
-                    stage_ids={process_id},
-                )
-                reoptimization = (
-                    self.simulator.reoptimizeUnfinishedOperations(
-                        assignments,
-                        current_time=self._current_event_timestamp(),
-                        stage_ids={process_id},
-                    )
-                )
-                with self.state.lock:
-                    self.state.plan = serialize_plan(
-                        self.simulator.planned_operations
-                    )
-                    self.state.plan_revision += 1
-                    self.state._update_simulator(self.simulator)
-            except Exception as exc:
-                with self.state.lock:
-                    self.state.status = "running"
-                self.simulator.resume()
-                if self.run_logger is not None:
-                    self.run_logger.record_reoptimization(
-                        {
-                            "optimizer": "construction",
-                            "method": str(method),
-                            "process_id": process_id,
-                            "simulation_time": self.simulator.curr_time,
-                        },
-                        {
-                            "success": False,
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        },
-                        self.simulator,
-                    )
-                raise
-
-            animation_state = (
-                self._defer_resume_for_reoptimization_animation(
-                    reoptimization,
-                    wait_for_animation,
-                )
-            )
-            response = {
-                "success": True,
-                "optimizer": "construction",
-                "construction_method": model_result.get(
-                    "method",
-                    method,
-                ),
-                "construction_objectives": model_result.get(
-                    "objectives",
-                    {},
-                ),
-                "construction_objective_breakdown": (
-                    model_result.get("objective_breakdown", {})
-                ),
-                "construction_schedule_times_used": False,
-                "transport_time_recalculated": True,
-                "assignment_scope": (
-                    "pending_and_scheduled_operations"
-                ),
-                "process_ids": [process_id],
-                "construction_assignment_count": len(assignments),
-                **reoptimization,
-                **animation_state,
-            }
-            if self.run_logger is not None:
-                self.run_logger.record_reoptimization(
-                    {
-                        "optimizer": "construction",
-                        "method": response["construction_method"],
-                        "process_id": process_id,
-                        "simulation_time": self.simulator.curr_time,
-                    },
-                    response,
-                    self.simulator,
-                )
-            return response
+        """Backward-compatible entry for IAC reoptimization."""
+        return run_iac_reoptimization(
+            self,
+            method=method,
+            process_id=process_id,
+            wait_for_animation=wait_for_animation,
+        )
 
     def greedy_reoptimize(
         self,
         process_id=1,
         wait_for_animation=False,
     ):
-        """Use the built-in fastest-available-machine heuristic."""
-        with self.mutation_lock:
-            with self.state.lock:
-                if self.simulator is None:
-                    raise ValueError("Simulation has not been started.")
-                if self.state.status != "running":
-                    raise ValueError(
-                        "Simulation must be running to reoptimize."
-                    )
-                process_id = int(process_id)
-                self.state.status = "reoptimizing"
-
-            self.simulator.pause()
-            try:
-                now = max(
-                    self.simulator.curr_time,
-                    self.simulator.clock.current_simulation_time,
-                    self.simulator.pending_event_timestamp
-                    or self.simulator.curr_time,
-                )
-                reoptimization = (
-                    self.simulator._greedyRescheduleUnfinished(
-                        now,
-                        stage_ids={process_id},
-                    )
-                )
-                with self.state.lock:
-                    self.state.plan = serialize_plan(
-                        self.simulator.planned_operations
-                    )
-                    self.state.plan_revision += 1
-                    self.state._update_simulator(self.simulator)
-            except Exception as exc:
-                with self.state.lock:
-                    self.state.status = "running"
-                self.simulator.resume()
-                if self.run_logger is not None:
-                    self.run_logger.record_reoptimization(
-                        {
-                            "optimizer": "greedy",
-                            "process_id": process_id,
-                            "simulation_time": self.simulator.curr_time,
-                        },
-                        {
-                            "success": False,
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        },
-                        self.simulator,
-                    )
-                raise
-
-            animation_state = (
-                self._defer_resume_for_reoptimization_animation(
-                    reoptimization,
-                    wait_for_animation,
-                )
-            )
-            response = {
-                "success": True,
-                "optimizer": "greedy",
-                "algorithm": "fastest_available_machine",
-                "assignment_scope": "pending_and_scheduled_operations",
-                "transport_time_recalculated": True,
-                "process_ids": [process_id],
-                **reoptimization,
-                **animation_state,
-            }
-            if self.run_logger is not None:
-                self.run_logger.record_reoptimization(
-                    {
-                        "optimizer": "greedy",
-                        "process_id": process_id,
-                        "simulation_time": self.simulator.curr_time,
-                    },
-                    response,
-                    self.simulator,
-                )
-            return response
+        """Backward-compatible entry for greedy reoptimization."""
+        return run_greedy_reoptimization(
+            self,
+            process_id=process_id,
+            wait_for_animation=wait_for_animation,
+        )
 
     def test_hls_model(
         self,
@@ -2078,19 +1773,29 @@ class SimulationManager:
 
         normalized_config = dict(config)
         if normalized_method == "hls":
-            result = self.hls_reoptimize(
+            result = run_hls_reoptimization(
+                self,
+                process_id=process_id,
+                wait_for_animation=wait_for_animation,
+                **normalized_config,
+            )
+        elif normalized_method == "drl_lns":
+            result = run_lns_reoptimization(
+                self,
                 process_id=process_id,
                 wait_for_animation=wait_for_animation,
                 **normalized_config,
             )
         elif normalized_method == "drl":
-            result = self.reoptimize(
+            result = run_drl_reoptimization(
+                self,
                 process_id=process_id,
                 wait_for_animation=wait_for_animation,
                 **normalized_config,
             )
         elif normalized_method == "construction":
-            result = self.construction_reoptimize(
+            result = run_iac_reoptimization(
+                self,
                 process_id=process_id,
                 method=normalized_config.get(
                     "method",
@@ -2099,7 +1804,8 @@ class SimulationManager:
                 wait_for_animation=wait_for_animation,
             )
         else:
-            result = self.greedy_reoptimize(
+            result = run_greedy_reoptimization(
+                self,
                 process_id=process_id,
                 wait_for_animation=wait_for_animation,
             )
@@ -2291,19 +1997,44 @@ class SimulationManager:
         """Alias using the order terminology exposed in the API."""
         return self.cancel_job(job_id)
 
+    def _long_failure_reoptimization_request(self):
+        method = str(self.long_failure_reoptimization_method).upper()
+        if method == "DRL":
+            return "DRL", {
+                "num_samples": MACHINE_ANOMALY_DRL_NUM_SAMPLES,
+                "seed": int(self.simulator.seed),
+            }
+        if method == "GREEDY":
+            return "Greedy", {}
+        if method == "LNS":
+            return "LNS", {}
+        if method == "HLS":
+            return "HLS", {}
+        if method == "IAC":
+            return "InfluenceAwareConstruct", {
+                "method": "InfluenceAwareConstruct",
+            }
+        raise ValueError(
+            "Unsupported long_failure_reoptimization_method: "
+            f"{self.long_failure_reoptimization_method}"
+        )
+
     def handle_machine_anomaly(
         self,
         machine_id,
         anomaly_type,
         duration,
+        insert_source=None,
     ):
-        """Apply a machine anomaly and reschedule long downtime with DRL."""
+        """Apply an anomaly using the knowledge-graph assisted disposal method."""
+        if insert_source is None:
+            insert_source = self._pending_anomaly_insert_source or "manual"
+        self._pending_anomaly_insert_source = None
         if not self.anomaly_handling_enabled:
             raise ValueError(
                 "Machine anomaly handling is disabled by "
                 "anomaly_handling.enabled=false."
             )
-        from simulator.anomaly import MachineAnomalyType
 
         anomaly = MachineAnomalyType.normalize(anomaly_type)
         with self.mutation_lock:
@@ -2314,14 +2045,107 @@ class SimulationManager:
                     raise ValueError(
                         "Simulation must be running to handle an anomaly."
                     )
-                if anomaly == MachineAnomalyType.LONG_FAILURE:
-                    self.state.status = "reoptimizing"
             if self.simulator.machine_recovery_reoptimizer is None:
                 self.simulator.machine_recovery_reoptimizer = (
                     self._reoptimize_after_machine_recovery
                 )
 
-            if anomaly == MachineAnomalyType.LONG_FAILURE:
+            machine = self.simulator.machines[int(machine_id)]
+            process_id = machine.stage_id
+            current_tasks = [
+                task
+                for job in self.simulator.jobs
+                for task in job.tasks
+                if (
+                    task.status == "processing"
+                    and task.actual_end is None
+                    and task.assigned_machine == int(machine_id)
+                )
+            ]
+            has_alternative_machine = any(
+                any(
+                    candidate != int(machine_id)
+                    and self.simulator.machines[candidate].machine_status
+                    not in {"failed", "repairing"}
+                    for candidate in task.eligible_machines
+                )
+                for task in current_tasks
+            )
+            impact_scope = (
+                "current_station" if current_tasks else "none"
+            )
+            if self.anomaly_disposal_mode == "type_mapping":
+                disposal_method = DEFAULT_DISPOSAL_BY_ANOMALY[
+                    anomaly
+                ].value
+                knowledge_summary = {
+                    "source": "type_mapping",
+                    "recommended_method": disposal_method,
+                    "recommended_label_zh": METHOD_LABELS_ZH.get(
+                        disposal_method,
+                        disposal_method,
+                    ),
+                    "decision_reasons": [
+                        "当前使用类型映射模式，按设备异常类型直接匹配处置方式。"
+                    ],
+                }
+            else:
+                decision = decide_anomaly_disposal(
+                    anomaly.value,
+                    duration,
+                    process=process_id,
+                    has_alternative_machine=has_alternative_machine,
+                    affected_task_count=len(current_tasks),
+                    impact_scope=impact_scope,
+                    machine_id=int(machine_id),
+                    include_case_details=False,
+                )
+                disposal_method = decision["recommended_method"]
+                decision_reasons = next(
+                    (
+                        item.get("reasons", [])
+                        for item in decision.get("candidate_methods", [])
+                        if item.get("method") == disposal_method
+                    ),
+                    [],
+                )
+                knowledge_summary = {
+                    "source": "knowledge_graph",
+                    "recommended_method": disposal_method,
+                    "recommended_label_zh": decision[
+                        "recommended_label_zh"
+                    ],
+                    "severity_grade": decision["knowledge_basis"][
+                        "severity_grade"
+                    ],
+                    "matched_case_count": decision["knowledge_basis"][
+                        "matched_case_count"
+                    ],
+                    "scenario_binding_conditions": decision[
+                        "knowledge_basis"
+                    ].get("scenario_binding_conditions", []),
+                    "matched_cases": [
+                        {
+                            "case_id": item.get("case_id"),
+                            "name": item.get("name"),
+                            "severity_grade": item.get("severity_grade"),
+                        }
+                        for item in decision.get("matched_cases", [])[:3]
+                    ],
+                    "decision_reasons": decision_reasons,
+                    "candidate_methods": [
+                        {
+                            "method": item["method"],
+                            "score": item["score"],
+                            "available": item["available"],
+                        }
+                        for item in decision["candidate_methods"]
+                    ],
+                }
+
+            if disposal_method == DisposalMethod.REOPTIMIZE.value:
+                with self.state.lock:
+                    self.state.status = "reoptimizing"
                 self.simulator.pause()
                 try:
                     now = max(
@@ -2336,56 +2160,47 @@ class SimulationManager:
                         machine_id,
                         anomaly,
                         duration,
+                        disposal_method=disposal_method,
+                        insert_source=insert_source,
+                        knowledge_decision=knowledge_summary,
                     )
                     self._dispatch_current_event(anomaly_event)
                     anomaly_result = anomaly_event.result
-                    self.simulator.deferUnavailableTasks(
-                        current_time=now
-                    )
-                    process_id = self.simulator.machines[
-                        int(machine_id)
-                    ].stage_id
-                    model_result, assignments = (
-                        self._request_drl_assignments(
-                            num_samples=MACHINE_ANOMALY_DRL_NUM_SAMPLES,
-                            seed=int(self.simulator.seed),
-                            excluded_machines={int(machine_id)},
-                            process_id=process_id,
-                        )
-                    )
-                    reoptimization = (
-                        self.simulator.reoptimizeUnfinishedOperations(
-                            assignments,
-                            current_time=now,
-                            excluded_machines={int(machine_id)},
-                            stage_ids={process_id},
-                        )
+                    method_name, method_config = (
+                        self._long_failure_reoptimization_request()
                     )
                     with self.state.lock:
-                        self.state.plan = serialize_plan(
-                            self.simulator.planned_operations
-                        )
-                        self.state.plan_revision += 1
                         self.state.status = "running"
-                        self.state._update_simulator(self.simulator)
+                    self.simulator.resume()
+                    reoptimize_result = self.reoptimize_command(
+                        method_name,
+                        method_config,
+                        process_id=process_id,
+                    )
+                    reoptimize_result["reschedule_method"] = (
+                        self.long_failure_reoptimization_method
+                    )
                     result = {
                         **anomaly_result,
-                        "reschedule_method": "DRL",
-                        "optimizer": "drl",
-                        "model": model_result.get("model"),
-                        "num_samples": model_result.get("num_samples"),
-                        "model_objectives": model_result.get(
-                            "objectives"
+                        "reschedule_method": (
+                            self.long_failure_reoptimization_method
                         ),
                         "event_id": anomaly_event.id,
                         "event_type": type(anomaly_event).__name__,
                         "event_timestamp": anomaly_event.timestamp,
-                        "reoptimization": reoptimization,
+                        "reoptimization": reoptimize_result,
+                        "disposal_method": disposal_method,
+                        "knowledge_decision": knowledge_summary,
+                        **reoptimize_result,
                     }
+                    anomaly_event.result = result
                     if self.run_logger is not None:
                         self.run_logger.record_reoptimization(
                             {
-                                "optimizer": "machine_anomaly_drl",
+                                "optimizer": (
+                                    "machine_anomaly_"
+                                    + self.long_failure_reoptimization_method.lower()
+                                ),
                                 "machine_id": int(machine_id),
                                 "process_id": int(process_id),
                                 "anomaly_type": anomaly.value,
@@ -2408,6 +2223,9 @@ class SimulationManager:
                 machine_id,
                 anomaly,
                 duration,
+                disposal_method=disposal_method,
+                insert_source=insert_source,
+                knowledge_decision=knowledge_summary,
             )
             self._dispatch_current_event(anomaly_event)
             result = anomaly_event.result
@@ -2418,13 +2236,17 @@ class SimulationManager:
                 self.state.plan_revision += 1
                 self.state.status = "running"
                 self.state._update_simulator(self.simulator)
-            return {
+            result = {
                 **result,
                 "reschedule_method": None,
+                "disposal_method": disposal_method,
+                "knowledge_decision": knowledge_summary,
                 "event_id": anomaly_event.id,
                 "event_type": type(anomaly_event).__name__,
                 "event_timestamp": anomaly_event.timestamp,
             }
+            anomaly_event.result = result
+            return result
 
     def _choose_prediction_anomaly(self, machine_id, prediction_t):
         """Choose a reproducible random anomaly and its default duration."""
@@ -2626,6 +2448,7 @@ class SimulationManager:
                         prediction_t,
                     )
                 try:
+                    self._pending_anomaly_insert_source = "detection"
                     result = self.handle_machine_anomaly(
                         machine_id,
                         anomaly.value,
@@ -2654,6 +2477,11 @@ class SimulationManager:
                         ),
                         "machine_status": result.get("machine_status"),
                         "recovery_time": result.get("recovery_time"),
+                        "disposal_method": result.get("disposal_method"),
+                        "insert_source": result.get("insert_source"),
+                        "knowledge_decision": result.get(
+                            "knowledge_decision"
+                        ),
                     }
                 )
 
@@ -2671,7 +2499,7 @@ class SimulationManager:
         machine_id,
         recovery_time,
     ):
-        """Run DRL after a long-failure machine recovers."""
+        """Run the configured method after a long-failure machine recovers."""
         with self.state.lock:
             self.state.status = "reoptimizing"
         self.simulator.pause()
@@ -2682,43 +2510,35 @@ class SimulationManager:
             process_id = self.simulator.machines[
                 int(machine_id)
             ].stage_id
-            model_result, assignments = (
-                self._request_drl_assignments(
-                    num_samples=MACHINE_ANOMALY_DRL_NUM_SAMPLES,
-                    seed=int(self.simulator.seed),
-                    process_id=process_id,
-                )
-            )
-            reoptimization = (
-                self.simulator.reoptimizeUnfinishedOperations(
-                    assignments,
-                    current_time=max(
-                        self.simulator.curr_time,
-                        float(recovery_time),
-                    ),
-                    stage_ids={process_id},
-                )
+            method_name, method_config = (
+                self._long_failure_reoptimization_request()
             )
             with self.state.lock:
-                self.state.plan = serialize_plan(
-                    self.simulator.planned_operations
-                )
-                self.state.plan_revision += 1
                 self.state.status = "running"
-                self.state._update_simulator(self.simulator)
+            self.simulator.resume()
+            reoptimize_result = self.reoptimize_command(
+                method_name,
+                method_config,
+                process_id=process_id,
+            )
+            reoptimize_result["reschedule_method"] = (
+                self.long_failure_reoptimization_method
+            )
             response = {
                 "success": True,
-                "reschedule_method": "DRL",
-                "optimizer": "drl",
-                "model": model_result.get("model"),
-                "num_samples": model_result.get("num_samples"),
-                "model_objectives": model_result.get("objectives"),
-                **reoptimization,
+                "reschedule_method": (
+                    self.long_failure_reoptimization_method
+                ),
+                "reoptimization": reoptimize_result,
+                **reoptimize_result,
             }
             if self.run_logger is not None:
                 self.run_logger.record_reoptimization(
                     {
-                        "optimizer": "machine_recovery_drl",
+                        "optimizer": (
+                            "machine_recovery_"
+                            + self.long_failure_reoptimization_method.lower()
+                        ),
                         "machine_id": int(machine_id),
                         "process_id": int(process_id),
                         "simulation_time": float(recovery_time),
@@ -2898,6 +2718,7 @@ class SimulationManager:
             )
             self.state.last_auto_machine_anomaly = dict(last_anomaly)
 
+        self._pending_anomaly_insert_source = "auto"
         self.handle_machine_anomaly(
             machine.machine_id,
             anomaly.value,
@@ -2908,7 +2729,7 @@ class SimulationManager:
     def _normalize_reoptimization_method(method):
         if not isinstance(method, str) or not method.strip():
             raise ValueError(
-                "method must be one of: Greedy, DRL, HLS, "
+                "method must be one of: Greedy, DRL, DRL-LNS, HLS, "
                 "InfluenceAwareConstruct."
             )
         normalized_method = REOPTIMIZATION_COMMAND_ALIASES.get(
@@ -2916,7 +2737,7 @@ class SimulationManager:
         )
         if normalized_method is None:
             raise ValueError(
-                "method must be one of: Greedy, DRL, HLS, "
+                "method must be one of: Greedy, DRL, DRL-LNS, HLS, "
                 "InfluenceAwareConstruct."
             )
         return normalized_method
@@ -3302,6 +3123,28 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=502,
                 )
             return
+        if parsed.path == "/api/knowledge-graph/graph":
+            try:
+                query = parse_qs(parsed.query)
+                process = query.get("process", ["1"])[0]
+                self._send_json(build_process_graph(process))
+            except (TypeError, ValueError, FileNotFoundError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
+            return
+        if parsed.path == "/knowledge-graph/guide":
+            query = parse_qs(parsed.query)
+            process = query.get("process", ["冲压"])[0]
+            self._serve_knowledge_graph_guide(process)
+            return
         self._serve_static(parsed.path)
 
     def do_POST(self):
@@ -3401,16 +3244,21 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/anomalies/machine":
             try:
-                result = self.server.manager.handle_machine_anomaly(
-                    machine_id=body.get("machine_id"),
-                    anomaly_type=body.get(
+                command = {
+                    "machine_id": body.get("machine_id"),
+                    "anomaly_type": body.get(
                         "anomaly_type",
                         body.get("type"),
                     ),
-                    duration=body.get(
+                    "duration": body.get(
                         "duration",
                         body.get("repair_duration"),
                     ),
+                }
+                if "insert_source" in body:
+                    command["insert_source"] = body["insert_source"]
+                result = self.server.manager.handle_machine_anomaly(
+                    **command,
                 )
                 self._send_json(result)
             except (TypeError, ValueError) as exc:
@@ -3474,7 +3322,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
             return
-        if parsed.path == "/api/reoptimize":
+        if parsed.path == REOPTIMIZATION_API_ENDPOINTS["drl"]:
             try:
                 result = self.server.manager.reoptimize(
                     num_samples=body.get("num_samples", 1),
@@ -3497,7 +3345,34 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=500,
                 )
             return
-        if parsed.path == "/api/hls-reoptimize":
+        if parsed.path == REOPTIMIZATION_API_ENDPOINTS["lns"]:
+            try:
+                options = {
+                    key: body[key]
+                    for key in DRL_LNS_CONFIG_FIELDS
+                    if key in body
+                }
+                result = self.server.manager.lns_reoptimize(
+                    process_id=body.get("process_id", 1),
+                    wait_for_animation=bool(
+                        body.get("wait_for_animation", False)
+                    ),
+                    **options,
+                )
+                self._send_json(result)
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
+            return
+        if parsed.path == REOPTIMIZATION_API_ENDPOINTS["hls"]:
             try:
                 options = {
                     key: body[key]
@@ -3525,10 +3400,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=500,
                 )
             return
-        if parsed.path in {
-            "/api/construction-reoptimize",
-            "/api/influence-aware-reoptimize",
-        }:
+        if parsed.path == REOPTIMIZATION_API_ENDPOINTS["iac"]:
             try:
                 result = self.server.manager.construction_reoptimize(
                     method=(
@@ -3567,7 +3439,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
             return
-        if parsed.path == "/api/greedy-reoptimize":
+        if parsed.path == REOPTIMIZATION_API_ENDPOINTS["greedy"]:
             try:
                 result = self.server.manager.greedy_reoptimize(
                     process_id=body.get("process_id", 1),
@@ -3635,6 +3507,31 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"success": False, "error": str(exc)},
                     status=502,
+                )
+            return
+        if parsed.path == "/api/model-test/lns":
+            try:
+                options = {
+                    key: body[key]
+                    for key in DRL_LNS_CONFIG_FIELDS
+                    if key in body
+                }
+                result = self.server.manager.test_lns_model(
+                    dataset_id=body.get("dataset_id"),
+                    process_id=body.get("process_id", 1),
+                    **options,
+                )
+                self._send_json(result)
+            except (TypeError, ValueError, FileNotFoundError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
                 )
             return
         if parsed.path == "/api/model-test/hls":
@@ -3760,6 +3657,46 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def _serve_knowledge_graph_guide(self, process):
+        process_aliases = {
+            "1": "冲压",
+            "冲压": "冲压",
+            "stamping": "冲压",
+            "2": "焊装",
+            "焊装": "焊装",
+            "welding": "焊装",
+            "3": "涂装",
+            "涂装": "涂装",
+            "painting": "涂装",
+            "4": "总装",
+            "总装": "总装",
+            "assembly": "总装",
+        }
+        normalized_process = str(process or "").strip().lower()
+        process_dir = process_aliases.get(normalized_process)
+        if process_dir is None:
+            self.send_error(404)
+            return
+        candidate = (
+            KNOWLEDGE_GRAPH_ROOT
+            / process_dir
+            / "制造异常知识图谱_参考指南.html"
+        ).resolve()
+        try:
+            candidate.relative_to(KNOWLEDGE_GRAPH_ROOT.resolve())
+        except ValueError:
+            self.send_error(403)
+            return
+        if not candidate.is_file():
+            self.send_error(404)
+            return
+        content = candidate.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
     def _read_json_body(self):
         content_length = int(self.headers.get("Content-Length", "0"))
         if content_length == 0:
@@ -3794,6 +3731,33 @@ def create_dashboard_server(host, port, manager):
     return server, thread
 
 
+def resolve_dashboard_host(bind_host):
+    """Return the address clients should use for the running server."""
+    if bind_host not in {"", "0.0.0.0", "::"}:
+        return bind_host
+
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("8.8.8.8", 80))
+            address = probe.getsockname()[0]
+            if address and not address.startswith("127."):
+                return address
+        finally:
+            probe.close()
+    except OSError:
+        pass
+
+    try:
+        address = socket.gethostbyname(socket.gethostname())
+        if address and not address.startswith("127."):
+            return address
+    except OSError:
+        pass
+
+    return "127.0.0.1"
+
+
 def serve_dashboard(
     config_path,
     host,
@@ -3826,17 +3790,7 @@ def serve_dashboard(
         realtime=realtime,
     )
     server, thread = create_dashboard_server(host, port, manager)
-    display_host = visualization.get("public_host") or host
-    if not visualization.get("public_host") and host in {"0.0.0.0", "::"}:
-        try:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                probe.connect(("8.8.8.8", 80))
-                display_host = probe.getsockname()[0]
-            finally:
-                probe.close()
-        except OSError:
-            display_host = "127.0.0.1"
+    display_host = resolve_dashboard_host(host)
     print(f"WEB_DASHBOARD=http://{display_host}:{port}", flush=True)
     try:
         manager.preload_scheduler()

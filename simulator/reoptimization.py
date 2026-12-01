@@ -1,0 +1,936 @@
+"""Reoptimization functions shared by the dashboard APIs."""
+
+from dataclasses import asdict
+from pathlib import Path
+
+from simulator.dataset import (
+    load_model_additional_text,
+    load_multi_objective_dataset,
+)
+from simulator.drl_lns import (
+    DRL_LNS_CONFIG_FIELDS,
+    LNS_OPTION_FIELDS,
+    solve_drl_lns,
+)
+
+
+HLS_OPTION_FIELDS = (
+    "total_time_seconds",
+    "search_mode",
+    "random_strategy",
+    "max_repeat_count",
+    "max_iter_count",
+    "population_size",
+    "tabu_length",
+)
+REOPTIMIZATION_API_ENDPOINTS = {
+    "greedy": "/api/reoptimize/greedy",
+    "drl": "/api/reoptimize/drl",
+    "hls": "/api/reoptimize/hls",
+    "iac": "/api/reoptimize/iac",
+    "lns": "/api/reoptimize/lns",
+}
+
+
+def _current_event_timestamp(manager):
+    return max(
+        manager.simulator.curr_time,
+        manager.simulator.clock.current_simulation_time,
+        manager.simulator.pending_event_timestamp
+        or manager.simulator.curr_time,
+    )
+
+
+def _serialize_plan(planned_operations):
+    return [asdict(operation) for operation in planned_operations]
+
+
+def _enter_reoptimization(manager, process_id):
+    with manager.state.lock:
+        if manager.simulator is None:
+            raise ValueError("Simulation has not been started.")
+        if manager.state.status != "running":
+            raise ValueError(
+                "Simulation must be running to reoptimize."
+            )
+        try:
+            process_id = int(process_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("process_id must be an integer.") from exc
+        manager.state.status = "reoptimizing"
+    manager.simulator.pause()
+    return process_id
+
+
+def _leave_reoptimization_failed(manager, log_request, exc):
+    with manager.state.lock:
+        manager.state.status = "running"
+    manager.simulator.resume()
+    if manager.run_logger is not None:
+        manager.run_logger.record_reoptimization(
+            {
+                **log_request,
+                "simulation_time": manager.simulator.curr_time,
+            },
+            {
+                "success": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+            manager.simulator,
+        )
+
+
+def _apply_assignments(manager, assignments, process_id):
+    reoptimization = manager.simulator.reoptimizeUnfinishedOperations(
+        assignments,
+        current_time=_current_event_timestamp(manager),
+        stage_ids={int(process_id)},
+    )
+    with manager.state.lock:
+        manager.state.plan = _serialize_plan(
+            manager.simulator.planned_operations
+        )
+        manager.state.plan_revision += 1
+        manager.state._update_simulator(manager.simulator)
+    return reoptimization
+
+
+def _defer_resume(manager, reoptimization, wait_for_animation):
+    return manager._defer_resume_for_reoptimization_animation(
+        reoptimization,
+        wait_for_animation,
+    )
+
+
+def _record_success(manager, log_request, response):
+    if manager.run_logger is not None:
+        manager.run_logger.record_reoptimization(
+            {
+                **log_request,
+                "simulation_time": manager.simulator.curr_time,
+            },
+            response,
+            manager.simulator,
+        )
+
+
+def _select_process_source(manager, process_id):
+    source = manager.selected_source
+    if source is None:
+        raise ValueError("No dataset has been selected.")
+    process_source = next(
+        (
+            item
+            for item in source.get("processes", [])
+            if int(item["id"]) == process_id
+        ),
+        None,
+    )
+    if process_source is None:
+        if process_id != 1:
+            raise ValueError(f"Unknown process_id: {process_id}")
+        process_source = source
+    return source, process_source
+
+
+def _unfinished_operation_map(manager, process_id):
+    return {
+        (
+            job.job_id,
+            task.stage_operation_id,
+        ): task.operation_id
+        for job in manager.simulator.jobs
+        for task in job.tasks
+        if (
+            task.status in {"pending", "scheduled"}
+            and task.stage_id == process_id
+        )
+    }
+
+
+def build_transport_aware_gantt(
+    schedule,
+    raw_file,
+    additional_file,
+    delivery_cost_file=None,
+):
+    """Return schedule rows with transport-adjusted times and segments."""
+    dataset = load_multi_objective_dataset(
+        raw_file,
+        additional_file,
+        delivery_cost_file,
+    )
+    rows = [dict(row) for row in schedule]
+    if not rows:
+        return rows, {
+            "makespan": 0,
+            "transport_time": 0,
+            "transport_segments": 0,
+        }
+
+    jobs_by_id = {
+        int(job.job_id): job
+        for job in dataset.jobs
+    }
+    rows_by_job = {}
+    for row in rows:
+        job_id = int(row["job_id"])
+        operation_index = int(
+            row.get("operation_index", row.get("operation_id", -1))
+        )
+        if job_id not in jobs_by_id:
+            raise ValueError(f"Unknown job in schedule: {job_id}")
+        job = jobs_by_id[job_id]
+        if not 0 <= operation_index < job.operation_count:
+            raise ValueError(
+                f"Invalid operation {operation_index} for job {job_id}"
+            )
+        machine_id = int(row["machine_id"])
+        processing_time = float(
+            row.get(
+                "processing_time",
+                job.tasks[operation_index].processing_times[machine_id],
+            )
+        )
+        row["job_id"] = job_id
+        row["operation_index"] = operation_index
+        row["machine_id"] = machine_id
+        row["processing_time"] = processing_time
+        row.pop("operation_id", None)
+        rows_by_job.setdefault(job_id, {})[operation_index] = row
+
+    nodes = []
+    processing = {}
+    machine_id_by_node = {}
+    rows_by_node = {}
+    initial_start = {}
+    for job_id, operations in rows_by_job.items():
+        job = jobs_by_id[job_id]
+        if set(operations) != set(range(job.operation_count)):
+            raise ValueError(
+                f"Schedule is incomplete for job {job_id}."
+            )
+        for operation_index, row in operations.items():
+            node = (job_id, operation_index)
+            nodes.append(node)
+            rows_by_node[node] = row
+            processing[node] = row["processing_time"]
+            machine_id_by_node[node] = row["machine_id"]
+            if operation_index == 0:
+                initial_start[node] = float(job.ready_time)
+
+    edges = {node: {} for node in nodes}
+    indegree = {node: 0 for node in nodes}
+
+    def add_edge(source, target, lag):
+        existing = edges[source].get(target)
+        if existing is None:
+            indegree[target] += 1
+            edges[source][target] = float(lag)
+        else:
+            edges[source][target] = max(existing, float(lag))
+
+    for job_id, operations in rows_by_job.items():
+        ordered = sorted(operations)
+        for previous_index, current_index in zip(
+            ordered,
+            ordered[1:],
+        ):
+            previous = (job_id, previous_index)
+            current = (job_id, current_index)
+            source_machine = machine_id_by_node[previous]
+            target_machine = machine_id_by_node[current]
+            transport_time = (
+                float(
+                    dataset.transport_time[
+                        source_machine
+                    ][target_machine]
+                )
+                if source_machine != target_machine
+                else 0.0
+            )
+            add_edge(
+                previous,
+                current,
+                processing[previous] + transport_time,
+            )
+
+    rows_by_machine = {}
+    for row in rows:
+        rows_by_machine.setdefault(row["machine_id"], []).append(row)
+    for machine_rows in rows_by_machine.values():
+        machine_rows.sort(
+            key=lambda row: (
+                float(row.get("start_time", 0)),
+                int(row.get("sequence", 0)),
+                int(row["job_id"]),
+                int(row["operation_index"]),
+            )
+        )
+        for previous_row, current_row in zip(
+            machine_rows,
+            machine_rows[1:],
+        ):
+            previous = (
+                int(previous_row["job_id"]),
+                int(previous_row["operation_index"]),
+            )
+            current = (
+                int(current_row["job_id"]),
+                int(current_row["operation_index"]),
+            )
+            add_edge(previous, current, processing[previous])
+
+    start_times = {
+        node: initial_start.get(node, 0.0)
+        for node in nodes
+    }
+    ready = sorted(
+        (
+            node
+            for node in nodes
+            if indegree[node] == 0
+        ),
+        key=lambda node: (start_times[node], node),
+    )
+    visited = 0
+    while ready:
+        node = ready.pop(0)
+        visited += 1
+        for target, lag in edges[node].items():
+            start_times[target] = max(
+                start_times[target],
+                start_times[node] + lag,
+            )
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                ready.append(target)
+                ready.sort(
+                    key=lambda item: (start_times[item], item)
+                )
+    if visited != len(nodes):
+        raise ValueError(
+            "Transport-aware schedule contains a precedence cycle."
+        )
+
+    result = []
+    total_transport_time = 0.0
+    transport_segments = 0
+    for node in nodes:
+        row = rows_by_node[node]
+        row["solver_start_time"] = row.get("start_time")
+        row["solver_end_time"] = row.get("end_time")
+        row["start_time"] = start_times[node]
+        row["end_time"] = start_times[node] + processing[node]
+        row["processing_time"] = processing[node]
+        result.append(row)
+
+    for job_id, operations in rows_by_job.items():
+        ordered = sorted(operations)
+        for previous_index, current_index in zip(
+            ordered,
+            ordered[1:],
+        ):
+            previous = (job_id, previous_index)
+            current = (job_id, current_index)
+            source_machine = machine_id_by_node[previous]
+            target_machine = machine_id_by_node[current]
+            if source_machine == target_machine:
+                continue
+            transport_time = float(
+                dataset.transport_time[
+                    source_machine
+                ][target_machine]
+            )
+            transport_start = (
+                start_times[previous] + processing[previous]
+            )
+            row = rows_by_node[current]
+            row["transport_source_machine_id"] = source_machine
+            row["transport_target_machine_id"] = target_machine
+            row["transport_start_time"] = transport_start
+            row["transport_end_time"] = (
+                transport_start + transport_time
+            )
+            row["transport_time"] = transport_time
+            total_transport_time += transport_time
+            transport_segments += 1
+
+    result.sort(
+        key=lambda row: (
+            row["start_time"],
+            row["machine_id"],
+            row["job_id"],
+            row["operation_index"],
+        )
+    )
+    makespan = max(
+        (float(row["end_time"]) for row in result),
+        default=0.0,
+    )
+    return result, {
+        "makespan": makespan,
+        "transport_time": total_transport_time,
+        "transport_segments": transport_segments,
+    }
+
+
+def greedy_reoptimize(
+    manager,
+    process_id=1,
+    wait_for_animation=False,
+):
+    """Reassign unfinished operations to the fastest available machine."""
+    with manager.mutation_lock:
+        process_id = _enter_reoptimization(manager, process_id)
+        log_request = {
+            "optimizer": "greedy",
+            "process_id": process_id,
+        }
+        try:
+            reoptimization = (
+                manager.simulator._greedyRescheduleUnfinished(
+                    _current_event_timestamp(manager),
+                    stage_ids={process_id},
+                )
+            )
+            with manager.state.lock:
+                manager.state.plan = _serialize_plan(
+                    manager.simulator.planned_operations
+                )
+                manager.state.plan_revision += 1
+                manager.state._update_simulator(manager.simulator)
+        except Exception as exc:
+            _leave_reoptimization_failed(
+                manager,
+                log_request,
+                exc,
+            )
+            raise
+
+        animation_state = _defer_resume(
+            manager,
+            reoptimization,
+            wait_for_animation,
+        )
+        response = {
+            "success": True,
+            "optimizer": "greedy",
+            "algorithm": "fastest_available_machine",
+            "assignment_scope": "pending_and_scheduled_operations",
+            "transport_time_recalculated": True,
+            "process_ids": [process_id],
+            **reoptimization,
+            **animation_state,
+        }
+        _record_success(manager, log_request, response)
+        return response
+
+
+def drl_reoptimize(
+    manager,
+    num_samples=1,
+    seed=0,
+    process_id=1,
+    wait_for_animation=False,
+):
+    """Use the MOFJSP DRL scheduler to reassign unfinished operations."""
+    try:
+        num_samples = int(num_samples)
+        seed = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "num_samples and seed must be integers."
+        ) from exc
+    with manager.mutation_lock:
+        process_id = _enter_reoptimization(manager, process_id)
+        log_request = {
+            "optimizer": "drl",
+            "num_samples": num_samples,
+            "seed": seed,
+            "process_id": process_id,
+        }
+        try:
+            model_result, assignments = manager._request_drl_assignments(
+                num_samples=num_samples,
+                seed=seed,
+                process_id=process_id,
+            )
+            reoptimization = _apply_assignments(
+                manager,
+                assignments,
+                process_id,
+            )
+        except Exception as exc:
+            _leave_reoptimization_failed(
+                manager,
+                log_request,
+                exc,
+            )
+            raise
+
+        animation_state = _defer_resume(
+            manager,
+            reoptimization,
+            wait_for_animation,
+        )
+        response = {
+            "success": True,
+            "optimizer": "drl",
+            "model": model_result.get("model"),
+            "num_samples": model_result.get("num_samples"),
+            "model_objectives": model_result.get("objectives"),
+            "process_ids": [process_id],
+            **reoptimization,
+            **animation_state,
+        }
+        _record_success(manager, log_request, response)
+        return response
+
+
+def _build_lns_request(manager, source, process_id, options):
+    configured = dict(manager.drl_lns_config)
+    unknown = sorted(
+        set(options) - DRL_LNS_CONFIG_FIELDS
+    )
+    if unknown:
+        raise ValueError(
+            "Unsupported LNS config fields: "
+            + ", ".join(unknown)
+        )
+
+    lns_options = dict(configured.get("lns_options", {}))
+    for key, value in configured.items():
+        if key in LNS_OPTION_FIELDS and key != "seed":
+            lns_options[key] = value
+    nested_options = options.get("lns_options")
+    if nested_options is not None:
+        if not isinstance(nested_options, dict):
+            raise ValueError("lns_options must be a JSON object.")
+        lns_options.update(nested_options)
+
+    for key, value in options.items():
+        if key == "lns_options":
+            continue
+        if key in LNS_OPTION_FIELDS and key != "seed":
+            lns_options[key] = value
+        else:
+            configured[key] = value
+    configured["lns_options"] = lns_options
+    configured.update(
+        {
+            "raw_file": source["raw_file"],
+            "additional_file": source["additional_file"],
+            "delivery_cost_file": source.get("delivery_cost_file"),
+            "dataset_root": str(manager.dataset_root),
+            "process_id": int(process_id),
+        }
+    )
+    return configured
+
+
+def lns_reoptimize(
+    manager,
+    process_id=1,
+    wait_for_animation=False,
+    **options,
+):
+    """Use DRL construction plus large-neighborhood search."""
+    with manager.mutation_lock:
+        process_id = _enter_reoptimization(manager, process_id)
+        try:
+            _, process_source = _select_process_source(
+                manager,
+                process_id,
+            )
+        except Exception:
+            with manager.state.lock:
+                manager.state.status = "running"
+            manager.simulator.resume()
+            raise
+
+        log_request = {
+            "optimizer": "drl_lns",
+            "process_id": process_id,
+            "options": dict(options),
+        }
+        try:
+            request = _build_lns_request(
+                manager,
+                process_source,
+                process_id,
+                options,
+            )
+            if manager.drl_lns_solver_factory is not None:
+                model_result = manager.drl_lns_solver_factory(
+                    **request
+                )
+            else:
+                model_result = solve_drl_lns(**request)
+
+            unfinished_key_map = _unfinished_operation_map(
+                manager,
+                process_id,
+            )
+            assignments = {}
+            for row in model_result.get("schedule", []):
+                stage_key = (
+                    int(row["job_id"]),
+                    int(row["operation_index"]),
+                )
+                operation_id = unfinished_key_map.get(stage_key)
+                if operation_id is None:
+                    continue
+                assignments[(stage_key[0], operation_id)] = (
+                    int(row["machine_id"])
+                    + int(process_source.get("machine_offset", 0))
+                )
+            assignments = manager._completeUnfinishedAssignments(
+                assignments,
+                stage_ids={process_id},
+            )
+            reoptimization = _apply_assignments(
+                manager,
+                assignments,
+                process_id,
+            )
+        except Exception as exc:
+            _leave_reoptimization_failed(
+                manager,
+                log_request,
+                exc,
+            )
+            raise
+
+        animation_state = _defer_resume(
+            manager,
+            reoptimization,
+            wait_for_animation,
+        )
+        response = {
+            "success": True,
+            "optimizer": "drl_lns",
+            "method": model_result.get("method", "DRL-LNS"),
+            "model": model_result.get("model"),
+            "lns_policy": model_result.get("lns_policy"),
+            "drl_lns_objectives": model_result.get(
+                "objectives",
+                {},
+            ),
+            "drl_lns_delivery_cost": model_result.get(
+                "delivery_cost"
+            ),
+            "drl_lns_runtime_seconds": model_result.get(
+                "runtime_seconds"
+            ),
+            "drl_lns_schedule_times_used": False,
+            "delivery_cost_used": model_result.get(
+                "delivery_cost_used",
+                bool(process_source.get("delivery_cost_file")),
+            ),
+            "transport_time_recalculated": True,
+            "assignment_scope": (
+                "pending_and_scheduled_operations"
+            ),
+            "process_ids": [process_id],
+            "drl_lns_assignment_count": len(assignments),
+            **reoptimization,
+            **animation_state,
+        }
+        _record_success(manager, log_request, response)
+        return response
+
+
+def test_lns_model(
+    manager,
+    dataset_id=None,
+    process_id=1,
+    **options,
+):
+    """Run LNS inference for one dataset without changing simulation state."""
+    source = (
+        manager.datasets_by_id.get(dataset_id)
+        if dataset_id
+        else manager.selected_source
+    )
+    if dataset_id and source is None:
+        raise ValueError(f"Unknown dataset ID: {dataset_id}")
+    if source is None:
+        source = manager.datasets_by_id[manager.default_dataset_id]
+
+    try:
+        process_id = int(process_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("process_id must be an integer.") from exc
+    process_source = next(
+        (
+            item
+            for item in source.get("processes", [])
+            if int(item["id"]) == process_id
+        ),
+        None,
+    )
+    if process_source is None:
+        if process_id != 1:
+            raise ValueError(f"Unknown process_id: {process_id}")
+        process_source = source
+
+    request = _build_lns_request(
+        manager,
+        process_source,
+        process_id,
+        options,
+    )
+    if manager.drl_lns_solver_factory is not None:
+        model_result = manager.drl_lns_solver_factory(**request)
+    else:
+        model_result = solve_drl_lns(**request)
+    model_result["schedule"], gantt_objectives = (
+        build_transport_aware_gantt(
+            model_result.get("schedule", []),
+            process_source["raw_file"],
+            process_source["additional_file"],
+            process_source.get("delivery_cost_file"),
+        )
+    )
+    model_result["gantt_objectives"] = gantt_objectives
+    return {
+        "success": True,
+        "test_type": "lns",
+        "dataset_id": source["id"],
+        "process_id": process_id,
+        "parameters": {
+            "num_samples": request.get("num_samples"),
+            "seed": request.get("seed"),
+            "allow_cross_scale": request.get("allow_cross_scale"),
+            "timeout": request.get("timeout"),
+            "lns_options": request.get("lns_options", {}),
+        },
+        "result": model_result,
+    }
+
+
+def hls_reoptimize(
+    manager,
+    seed=0,
+    process_id=1,
+    wait_for_animation=False,
+    **hls_options,
+):
+    """Use HLS machine assignments and rebuild transport-aware timings."""
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("seed must be an integer.") from exc
+    with manager.mutation_lock:
+        process_id = _enter_reoptimization(manager, process_id)
+        try:
+            _, process_source = _select_process_source(
+                manager,
+                process_id,
+            )
+        except Exception:
+            with manager.state.lock:
+                manager.state.status = "running"
+            manager.simulator.resume()
+            raise
+
+        log_request = {
+            "optimizer": "hls",
+            "seed": seed,
+            "process_id": process_id,
+            "options": dict(hls_options),
+        }
+        try:
+            request = {
+                "raw_lines": Path(process_source["raw_file"]).read_text(
+                    encoding="utf-8"
+                ),
+                "additional_lines": load_model_additional_text(
+                    process_source["raw_file"],
+                    process_source["additional_file"],
+                    process_source.get("delivery_cost_file"),
+                ),
+                "instance_name": process_source["id"],
+                "seed": seed,
+            }
+            request.update(
+                {
+                    key: hls_options[key]
+                    for key in HLS_OPTION_FIELDS
+                    if key in hls_options
+                }
+            )
+            scheduler = manager._get_hls_scheduler()
+            model_result = scheduler.predict(request)
+            unfinished_key_map = _unfinished_operation_map(
+                manager,
+                process_id,
+            )
+            assignments = {
+                (
+                    row["job_id"],
+                    unfinished_key_map[
+                        (
+                            row["job_id"],
+                            row["operation_index"],
+                        )
+                    ],
+                ): int(row["machine_id"])
+                + int(process_source.get("machine_offset", 0))
+                for row in model_result["schedule"]
+                if (
+                    row["job_id"],
+                    row["operation_index"],
+                )
+                in unfinished_key_map
+            }
+            assignments = manager._completeUnfinishedAssignments(
+                assignments,
+                stage_ids={process_id},
+            )
+            reoptimization = _apply_assignments(
+                manager,
+                assignments,
+                process_id,
+            )
+        except Exception as exc:
+            _leave_reoptimization_failed(
+                manager,
+                log_request,
+                exc,
+            )
+            raise
+
+        animation_state = _defer_resume(
+            manager,
+            reoptimization,
+            wait_for_animation,
+        )
+        response = {
+            "success": True,
+            "optimizer": "hls",
+            "model": model_result.get("model"),
+            "hls_objectives": model_result.get("objectives"),
+            "hls_runtime_seconds": model_result.get("runtime_seconds"),
+            "hls_seed": model_result.get("seed"),
+            "hls_schedule_times_used": False,
+            "transport_time_recalculated": True,
+            "assignment_scope": "pending_and_scheduled_operations",
+            "process_ids": [process_id],
+            "hls_assignment_count": len(assignments),
+            "additional_data_used": model_result.get(
+                "additional_data_used",
+                False,
+            ),
+            **reoptimization,
+            **animation_state,
+        }
+        _record_success(manager, log_request, response)
+        return response
+
+
+def iac_reoptimize(
+    manager,
+    method="InfluenceAwareConstruct",
+    process_id=1,
+    wait_for_animation=False,
+):
+    """Use an InfluenceAwareConstruct method for unfinished work."""
+    with manager.mutation_lock:
+        process_id = _enter_reoptimization(manager, process_id)
+        try:
+            dataset_source, process_source = _select_process_source(
+                manager,
+                process_id,
+            )
+        except Exception:
+            with manager.state.lock:
+                manager.state.status = "running"
+            manager.simulator.resume()
+            raise
+
+        log_request = {
+            "optimizer": "construction",
+            "method": str(method),
+            "process_id": process_id,
+        }
+        try:
+            model_result = manager.construct_schedule(
+                dataset_id=dataset_source["id"],
+                process_id=process_id,
+                method=method,
+            )
+            schedule_operations = (
+                model_result.get("schedule", {}).get(
+                    "operations",
+                    [],
+                )
+            )
+            unfinished_key_map = _unfinished_operation_map(
+                manager,
+                process_id,
+            )
+            assignments = {}
+            for row in schedule_operations:
+                stage_key = (
+                    int(row["job_id"]),
+                    int(row["operation_id"]),
+                )
+                operation_id = unfinished_key_map.get(stage_key)
+                if operation_id is None:
+                    continue
+                assignments[(stage_key[0], operation_id)] = (
+                    int(row["machine_id"])
+                    + int(process_source.get("machine_offset", 0))
+                )
+            assignments = manager._completeUnfinishedAssignments(
+                assignments,
+                stage_ids={process_id},
+            )
+            reoptimization = _apply_assignments(
+                manager,
+                assignments,
+                process_id,
+            )
+        except Exception as exc:
+            _leave_reoptimization_failed(
+                manager,
+                log_request,
+                exc,
+            )
+            raise
+
+        animation_state = _defer_resume(
+            manager,
+            reoptimization,
+            wait_for_animation,
+        )
+        response = {
+            "success": True,
+            "optimizer": "construction",
+            "construction_method": model_result.get(
+                "method",
+                method,
+            ),
+            "construction_objectives": model_result.get(
+                "objectives",
+                {},
+            ),
+            "construction_objective_breakdown": (
+                model_result.get("objective_breakdown", {})
+            ),
+            "construction_schedule_times_used": False,
+            "transport_time_recalculated": True,
+            "assignment_scope": (
+                "pending_and_scheduled_operations"
+            ),
+            "process_ids": [process_id],
+            "construction_assignment_count": len(assignments),
+            **reoptimization,
+            **animation_state,
+        }
+        log_request["method"] = response["construction_method"]
+        _record_success(manager, log_request, response)
+        return response

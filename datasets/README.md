@@ -5,6 +5,20 @@
 - 用于生产调度的四工艺 FJSP 数据。
 - 用于设备状态和异常检测的流式设备数据。
 
+当前模拟器的五类重调度算法对这些数据的使用方式如下：
+
+| 算法 | 输入 |
+| --- | --- |
+| Greedy | 模拟器已加载的 Task 候选机器和加工时间 |
+| DRL | `raw` + 合并后的 `add`/`delivery_cost` |
+| LNS | `raw` + 合并后的 `add`/`delivery_cost` |
+| HLS | 主要使用 `raw`；`add` 仅做格式校验 |
+| IAC | `raw` + `add` + `delivery_cost` |
+
+标准 API 为 `/api/reoptimize/{greedy|drl|lns|hls|iac}`。实时监控页面的
+LNS 请求只限制 60 秒总计算时间，范围为 DRL 初始解和 LNS 搜索，不包含
+模型加载与结果写入。
+
 ## 1. 四工艺调度数据
 
 当前包含 `309` 组同名调度实例，覆盖冲压、焊装、涂装、总装四个流程。

@@ -18,6 +18,20 @@ const MACHINE_ANOMALY_BADGE_TEXT = {
   degraded: "降额",
 };
 
+const MACHINE_ANOMALY_INSERT_SOURCE_TEXT = {
+  manual: "手动插入",
+  auto: "自动插入",
+  detection: "模型检测",
+};
+
+const DISPOSAL_METHOD_TEXT = {
+  no_action: "不处置/观察",
+  wait: "工序等待原机恢复",
+  migrate: "工序迁移到替代机器",
+  reoptimize: "触发重调度",
+  degraded_continue: "设备降额继续加工",
+};
+
 const EVENT_TEXT = {
   OperationStartEvent: "工序开始",
   OperationFinishEvent: "工序完成",
@@ -260,6 +274,15 @@ const elements = {
   hlsTestSeed: document.querySelector("#hls-test-seed"),
   hlsTestTabuLength: document.querySelector("#hls-test-tabu-length"),
   hlsTestTime: document.querySelector("#hls-test-time"),
+  lnsModelPanel: document.querySelector("#lns-model-panel"),
+  lnsModelTab: document.querySelector("#lns-model-tab"),
+  lnsTestDatasetSelect: document.querySelector(
+    "#lns-test-dataset-select"
+  ),
+  lnsTestMaxIters: document.querySelector("#lns-test-max-iters"),
+  lnsTestNumSamples: document.querySelector("#lns-test-num-samples"),
+  lnsTestSeed: document.querySelector("#lns-test-seed"),
+  lnsTestTime: document.querySelector("#lns-test-time"),
   modelTestOutput: document.querySelector("#model-test-output"),
   modelTestPage: document.querySelector("#model-test-page"),
   modelTestGanttSubtitle: document.querySelector(
@@ -270,6 +293,65 @@ const elements = {
   modelTestSummary: document.querySelector("#model-test-summary"),
   modelTestStatus: document.querySelector("#model-test-status"),
   modelTestViewButton: document.querySelector("#model-test-view-button"),
+  knowledgeGraphCanvas: document.querySelector("#knowledge-graph-canvas"),
+  knowledgeGraphCaseCount: document.querySelector(
+    "#knowledge-graph-case-count"
+  ),
+  knowledgeGraphDetail: document.querySelector("#knowledge-graph-detail"),
+  knowledgeGraphDetailBadge: document.querySelector(
+    "#knowledge-graph-detail-badge"
+  ),
+  knowledgeGraphDetailBody: document.querySelector(
+    "#knowledge-graph-detail-body"
+  ),
+  knowledgeGraphDetailTitle: document.querySelector(
+    "#knowledge-graph-detail-title"
+  ),
+  knowledgeGraphDescription: document.querySelector(
+    "#knowledge-graph-description"
+  ),
+  knowledgeGraphEdgeCount: document.querySelector(
+    "#knowledge-graph-edge-count"
+  ),
+  knowledgeGraphFitButton: document.querySelector(
+    "#knowledge-graph-fit-button"
+  ),
+  knowledgeGraphGuideLink: document.querySelector(
+    "#knowledge-graph-guide-link"
+  ),
+  knowledgeGraphHighSeverityCount: document.querySelector(
+    "#knowledge-graph-high-severity-count"
+  ),
+  knowledgeGraphLegend: document.querySelector("#knowledge-graph-legend"),
+  knowledgeGraphL1Count: document.querySelector(
+    "#knowledge-graph-l1-count"
+  ),
+  knowledgeGraphL2Count: document.querySelector(
+    "#knowledge-graph-l2-count"
+  ),
+  knowledgeGraphL3Count: document.querySelector(
+    "#knowledge-graph-l3-count"
+  ),
+  knowledgeGraphL4Count: document.querySelector(
+    "#knowledge-graph-l4-count"
+  ),
+  knowledgeGraphMatchStatus: document.querySelector(
+    "#knowledge-graph-match-status"
+  ),
+  knowledgeGraphSearch: document.querySelector("#knowledge-graph-search"),
+  knowledgeGraphSearchClear: document.querySelector(
+    "#knowledge-graph-search-clear"
+  ),
+  knowledgeGraphSeverityFilter: document.querySelector(
+    "#knowledge-graph-severity-filter"
+  ),
+  knowledgeGraphSourceCount: document.querySelector(
+    "#knowledge-graph-source-count"
+  ),
+  knowledgeGraphSummary: document.querySelector("#knowledge-graph-summary"),
+  knowledgeGraphTab: document.querySelector("#knowledge-graph-tab"),
+  knowledgeGraphTitle: document.querySelector("#knowledge-graph-title"),
+  knowledgeGraphView: document.querySelector("#knowledge-graph-view"),
   monitorPage: document.querySelector("#monitor-page"),
   monitorViewButton: document.querySelector("#monitor-view-button"),
   manualJobInsertButton: document.querySelector(
@@ -292,6 +374,9 @@ const elements = {
   ),
   runHlsModelTestButton: document.querySelector(
     "#run-hls-model-test-button"
+  ),
+  runLnsModelTestButton: document.querySelector(
+    "#run-lns-model-test-button"
   ),
   clearModelTestResultButton: document.querySelector(
     "#clear-model-test-result-button"
@@ -319,6 +404,13 @@ const app = {
   lastAxisRenderAt: 0,
   lastFrameRenderAt: 0,
   datasetsReady: false,
+  knowledgeGraphChart: null,
+  knowledgeGraphData: null,
+  knowledgeGraphFilter: "all",
+  knowledgeGraphRequestId: 0,
+  knowledgeGraphSearchQuery: "",
+  knowledgeGraphSelectedNodeId: null,
+  knowledgeGraphVisibleData: null,
   datasetCatalog: [],
   constructionMethods: [
     "FIFO_SPT",
@@ -394,6 +486,7 @@ const app = {
   hlsGanttChartInstance: null,
   hlsGanttMachineIds: [],
   hlsGanttRows: [],
+  hlsGanttTransportRows: [],
   reoptimizationAnimationRunning: false,
 };
 let pollTimer = null;
@@ -494,11 +587,13 @@ function setDashboardTab(tab) {
     "schedule",
     "machine-board",
     "material-board",
+    "knowledge-graph",
   ]);
   app.activeTab = validTabs.has(tab) ? tab : "schedule";
   const showingSchedule = app.activeTab === "schedule";
   const showingMachineBoard = app.activeTab === "machine-board";
   const showingMaterialBoard = app.activeTab === "material-board";
+  const showingKnowledgeGraph = app.activeTab === "knowledge-graph";
   elements.scheduleView.classList.toggle("hidden", !showingSchedule);
   elements.machineBoardView.classList.toggle(
     "hidden",
@@ -508,6 +603,10 @@ function setDashboardTab(tab) {
     "hidden",
     !showingMaterialBoard,
   );
+  elements.knowledgeGraphView.classList.toggle(
+    "hidden",
+    !showingKnowledgeGraph,
+  );
   elements.scheduleTab.classList.toggle("active", showingSchedule);
   elements.machineBoardTab.classList.toggle(
     "active",
@@ -516,6 +615,10 @@ function setDashboardTab(tab) {
   elements.materialBoardTab.classList.toggle(
     "active",
     showingMaterialBoard,
+  );
+  elements.knowledgeGraphTab.classList.toggle(
+    "active",
+    showingKnowledgeGraph,
   );
   elements.scheduleTab.setAttribute(
     "aria-selected",
@@ -529,6 +632,10 @@ function setDashboardTab(tab) {
     "aria-selected",
     String(showingMaterialBoard),
   );
+  elements.knowledgeGraphTab.setAttribute(
+    "aria-selected",
+    String(showingKnowledgeGraph),
+  );
   if (showingMachineBoard) {
     syncDetectionWithSimulation(app.status);
     window.requestAnimationFrame(() => {
@@ -537,6 +644,8 @@ function setDashboardTab(tab) {
     });
   } else if (showingMaterialBoard) {
     renderMaterialInventoryBoard();
+  } else if (showingKnowledgeGraph) {
+    updateKnowledgeGraphFrame();
   }
 }
 
@@ -561,6 +670,7 @@ function clearHlsGantt() {
   elements.hlsGanttSection.classList.add("hidden");
   app.hlsGanttMachineIds = [];
   app.hlsGanttRows = [];
+  app.hlsGanttTransportRows = [];
 }
 
 function resetModelTestResult() {
@@ -635,7 +745,29 @@ function handleHlsGanttMouseMove(event) {
     ),
   );
   if (!row) {
-    hideHlsGanttTooltip();
+    const transport = app.hlsGanttTransportRows.find(
+      (item) => (
+        item.source_machine_id === machineId
+        && time >= item.transport_start_time - 1e-9
+        && time <= item.transport_end_time + 1e-9
+      ),
+    );
+    if (!transport) {
+      hideHlsGanttTooltip();
+      return;
+    }
+    const tooltip = elements.hlsGanttTooltip;
+    tooltip.textContent = [
+      `运输 M${transport.source_machine_id}`
+        + ` → M${transport.target_machine_id}`,
+      `作业 J${transport.job_id} · `
+        + `工序 O${transport.operation_index + 1} 前运输`,
+      `开始：${formatTime(transport.transport_start_time)}`,
+      `结束：${formatTime(transport.transport_end_time)}`,
+      `运输时间：${formatTime(transport.transport_time)}`,
+    ].join("\n");
+    tooltip.classList.remove("hidden");
+    positionHlsGanttTooltip(event, tooltip);
     return;
   }
   const tooltip = elements.hlsGanttTooltip;
@@ -647,6 +779,10 @@ function handleHlsGanttMouseMove(event) {
     `加工时间：${formatTime(row.end_time - row.start_time)}`,
   ].join("\n");
   tooltip.classList.remove("hidden");
+  positionHlsGanttTooltip(event, tooltip);
+}
+
+function positionHlsGanttTooltip(event, tooltip) {
   const container = elements.hlsGanttChart;
   const parent = container.parentElement;
   const originX = container.offsetLeft;
@@ -691,9 +827,32 @@ function renderHlsGantt(schedule, options = {}) {
       row.operation_index ?? row.operation_id,
     ),
   }));
+  const transportRows = (schedule || [])
+    .filter(
+      (row) => (
+        Number.isFinite(Number(row.transport_source_machine_id))
+        && Number.isFinite(Number(row.transport_target_machine_id))
+        && Number.isFinite(Number(row.transport_start_time))
+        && Number.isFinite(Number(row.transport_end_time))
+        && Number(row.transport_time) > 0
+      ),
+    )
+    .map((row) => ({
+      ...row,
+      source_machine_id: Number(row.transport_source_machine_id),
+      target_machine_id: Number(row.transport_target_machine_id),
+      transport_start_time: Number(row.transport_start_time),
+      transport_end_time: Number(row.transport_end_time),
+      transport_time: Number(row.transport_time),
+      job_id: Number(row.job_id),
+      operation_index: Number(
+        row.operation_index ?? row.operation_id,
+      ),
+    }));
   clearHlsGantt();
   app.hlsGanttMachineIds = machineIds;
   app.hlsGanttRows = chartRows;
+  app.hlsGanttTransportRows = transportRows;
   elements.modelTestGanttTitle.textContent =
     options.title || "调度甘特图";
   elements.modelTestGanttSubtitle.textContent =
@@ -799,6 +958,67 @@ function renderHlsGantt(schedule, options = {}) {
           row.end_time,
           row.job_id,
           row.operation_index + 1,
+        ],
+        row,
+      })),
+    }, {
+      type: "custom",
+      silent: true,
+      hoverAnimation: false,
+      emphasis: { disabled: true },
+      select: { disabled: true },
+      renderItem: (params, api) => {
+        const machineIndex = api.value(0);
+        const start = api.coord([api.value(1), machineIndex]);
+        const end = api.coord([api.value(2), machineIndex]);
+        const laneHeight = api.size([0, 1])[1];
+        const height = Math.max(2, laneHeight * 0.14);
+        const width = Math.max(1, end[0] - start[0]);
+        const sourceMachine = Number(api.value(3));
+        const targetMachine = Number(api.value(4));
+        const children = [{
+          type: "rect",
+          shape: {
+            x: start[0],
+            y: start[1] + laneHeight * 0.18,
+            width,
+            height,
+            r: 2,
+          },
+          style: {
+            fill: "rgba(246, 174, 74, 0.78)",
+            stroke: "rgba(255, 210, 135, 0.9)",
+            lineWidth: 1,
+          },
+        }];
+        if (width > 46) {
+          children.push({
+            type: "text",
+            silent: true,
+            style: {
+              text: `M${sourceMachine}→M${targetMachine}`,
+              x: start[0] + 3,
+              y: start[1] + laneHeight * 0.18 + height / 2,
+              fill: "#fff4df",
+              font: "8px sans-serif",
+              verticalAlign: "middle",
+            },
+          });
+        }
+        return {
+          type: "group",
+          silent: false,
+          children,
+        };
+      },
+      encode: { x: [1, 2], y: 0 },
+      data: transportRows.map((row) => ({
+        value: [
+          machineIndexes.get(row.source_machine_id),
+          row.transport_start_time,
+          row.transport_end_time,
+          row.source_machine_id,
+          row.target_machine_id,
         ],
         row,
       })),
@@ -1525,9 +1745,15 @@ function showAnomalyModelResult(payload) {
 function showHlsModelResult(payload) {
   const result = payload.result || {};
   const objectives = result.objectives || {};
+  const runtimeSeconds = Number(result.runtime_seconds);
   renderModelTestSummary([
     { label: "优化目标 · Makespan", value: String(objectives.makespan ?? "--") },
-    { label: "求解耗时", value: `${result.runtime_seconds ?? "--"} 秒` },
+    {
+      label: "求解耗时",
+      value: Number.isFinite(runtimeSeconds)
+        ? `${Math.round(runtimeSeconds)} 秒`
+        : "--",
+    },
     { label: "作业数", value: String(result.n_jobs ?? "--") },
     { label: "机器数", value: String(result.n_machines ?? "--") },
     { label: "工序数", value: String(result.n_operations ?? "--") },
@@ -1541,10 +1767,51 @@ function showHlsModelResult(payload) {
   elements.modelTestRawDetails.open = false;
 }
 
+function showLnsModelResult(payload) {
+  const result = payload.result || {};
+  const objectives = result.objectives || {};
+  const schedule = result.schedule || [];
+  const runtimeSeconds = Number(result.runtime_seconds);
+  const hypervolume = Number(result.hypervolume);
+  renderModelTestSummary([
+    {
+      label: "优化后 Makespan",
+      value: String(objectives.makespan ?? "--"),
+    },
+    {
+      label: "优化后总能耗",
+      value: String(objectives.energy ?? "--"),
+    },
+    {
+      label: "优化后交付成本",
+      value: String(
+        result.delivery_cost ?? objectives.penalty ?? "--"
+      ),
+    },
+    {
+      label: "HV",
+      value: Number.isFinite(hypervolume)
+        ? hypervolume.toFixed(4)
+        : "--",
+    },
+    {
+      label: "计算时间",
+      value: Number.isFinite(runtimeSeconds)
+        ? `${Math.round(runtimeSeconds)} 秒`
+        : "--",
+    },
+  ]);
+  renderHlsGantt(schedule, {
+    title: "LNS 调度甘特图",
+    subtitle: "彩色条为加工，橙黄色条为跨机运输；时间包含运输开销",
+  });
+  showModelTestResult(payload);
+  elements.modelTestRawDetails.open = false;
+}
+
 function showConstructionModelResult(payload) {
   const result = payload.result || payload;
   const objectives = result.objectives || {};
-  const breakdown = result.objective_breakdown || {};
   const schedule = result.schedule || {};
   const processName = (
     result.request?.process_id
@@ -1562,9 +1829,8 @@ function showConstructionModelResult(payload) {
       label: "构造方法",
       value: constructionMethodDisplayName(result.method) || "--",
     },
-    { label: "测试工艺", value: processName },
     {
-      label: "优化目标 · Makespan",
+      label: "Makespan",
       value: String(objectives.makespan ?? "--"),
     },
     {
@@ -1574,14 +1840,6 @@ function showConstructionModelResult(payload) {
     {
       label: "总能耗",
       value: String(objectives.total_energy ?? "--"),
-    },
-    {
-      label: "加工时间",
-      value: String(breakdown.processing_time ?? "--"),
-    },
-    {
-      label: "运输时间",
-      value: String(breakdown.transport_time ?? "--"),
     },
     {
       label: "作业 / 机器 / 工序",
@@ -1594,10 +1852,1060 @@ function showConstructionModelResult(payload) {
     title: `${
       constructionMethodDisplayName(result.method) || "构造方法"
     } 调度甘特图`,
-    subtitle: `${processName} · 仅展示加工工序，运输开销计入优化目标`,
+    subtitle: `${processName} · 彩色条为加工，橙黄色条为跨机运输`,
   });
   showModelTestResult(payload);
   elements.modelTestRawDetails.open = false;
+}
+
+function updateKnowledgeGraphFrame() {
+  void renderKnowledgeGraph();
+}
+
+async function renderKnowledgeGraph() {
+  const process = app.processCatalog.find(
+    (item) => Number(item.id) === Number(app.activeProcessId),
+  ) || app.processCatalog[0];
+  const processId = process?.id ?? app.activeProcessId ?? 1;
+  const requestId = ++app.knowledgeGraphRequestId;
+  app.knowledgeGraphFilter = "all";
+  app.knowledgeGraphSearchQuery = "";
+  app.knowledgeGraphSelectedNodeId = null;
+  elements.knowledgeGraphSearch.value = "";
+  elements.knowledgeGraphSearchClear.classList.add("hidden");
+  elements.knowledgeGraphCanvas.replaceChildren();
+  const loading = document.createElement("div");
+  loading.className = "empty-state";
+  loading.textContent = "正在加载知识图谱...";
+  elements.knowledgeGraphCanvas.append(loading);
+  showKnowledgeGraphLoadingDetail();
+
+  try {
+    const response = await fetch(
+      `/api/knowledge-graph/graph?process=${encodeURIComponent(processId)}`,
+      { cache: "no-store" },
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const data = await response.json();
+    if (requestId !== app.knowledgeGraphRequestId) {
+      return;
+    }
+    if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+      throw new Error("知识图谱数据为空");
+    }
+    app.knowledgeGraphData = data;
+    syncKnowledgeGraphChrome(data);
+    renderKnowledgeGraphCurrentView();
+  } catch (error) {
+    if (requestId !== app.knowledgeGraphRequestId) {
+      return;
+    }
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = `知识图谱加载失败：${error.message}`;
+    elements.knowledgeGraphCanvas.replaceChildren(empty);
+  }
+}
+
+function renderKnowledgeGraphCurrentView() {
+  if (!app.knowledgeGraphData) {
+    return;
+  }
+  const data = filterKnowledgeGraphData(
+    app.knowledgeGraphData,
+    app.knowledgeGraphFilter,
+  );
+  app.knowledgeGraphVisibleData = data;
+  app.knowledgeGraphSelectedNodeId = null;
+  if (window.echarts) {
+    renderKnowledgeGraphWithECharts(data);
+  } else {
+    if (app.knowledgeGraphChart) {
+      app.knowledgeGraphChart.dispose();
+      app.knowledgeGraphChart = null;
+    }
+    elements.knowledgeGraphCanvas.replaceChildren(
+      buildKnowledgeGraphSvg(data),
+    );
+  }
+  showKnowledgeGraphOverview(app.knowledgeGraphData);
+  elements.knowledgeGraphMatchStatus.textContent =
+    "拖拽节点 · 滚轮缩放 · 点击查看详情";
+  if (app.knowledgeGraphSearchQuery) {
+    applyKnowledgeGraphSearch();
+  }
+}
+
+function syncKnowledgeGraphChrome(data) {
+  const statistics = data.statistics || {};
+  const severityDistribution = statistics.severityDistribution || {};
+  const processName = data.process?.name || "制造异常";
+  elements.knowledgeGraphTitle.textContent = `${processName}异常知识图谱`;
+  elements.knowledgeGraphDescription.textContent = (
+    data.process?.description
+    || "汇总工艺异常案例、严重等级、业务域和来源关系"
+  );
+  elements.knowledgeGraphSummary.textContent = [
+    `${statistics.nodeCount ?? data.nodes.length} 个节点`,
+    `${statistics.edgeCount ?? data.edges.length} 条关系`,
+    (
+      statistics.averageRiskPriorityNumber == null
+        ? "平均风险值 --"
+        : `平均风险值 ${statistics.averageRiskPriorityNumber}`
+    ),
+  ].join(" · ");
+  elements.knowledgeGraphCaseCount.textContent =
+    String(statistics.caseCount ?? 0);
+  elements.knowledgeGraphHighSeverityCount.textContent =
+    String(statistics.highSeverityCaseCount ?? 0);
+  elements.knowledgeGraphSourceCount.textContent =
+    String(statistics.sourceCount ?? 0);
+  elements.knowledgeGraphEdgeCount.textContent =
+    String(statistics.edgeCount ?? data.edges.length);
+
+  const severityElements = {
+    L1: elements.knowledgeGraphL1Count,
+    L2: elements.knowledgeGraphL2Count,
+    L3: elements.knowledgeGraphL3Count,
+    L4: elements.knowledgeGraphL4Count,
+  };
+  for (const [severity, element] of Object.entries(severityElements)) {
+    const count = Number(severityDistribution[severity] || 0);
+    element.textContent = String(count);
+    const button = elements.knowledgeGraphSeverityFilter.querySelector(
+      `[data-severity="${severity}"]`,
+    );
+    if (button) {
+      button.disabled = count === 0;
+    }
+  }
+  const allButton = elements.knowledgeGraphSeverityFilter.querySelector(
+    '[data-severity="all"]',
+  );
+  if (allButton) {
+    allButton.disabled = false;
+  }
+  syncKnowledgeGraphSeverityButtons();
+
+  const guideProcess = data.process?.name || "冲压";
+  elements.knowledgeGraphGuideLink.href = (
+    `/knowledge-graph/guide?process=${encodeURIComponent(guideProcess)}`
+  );
+
+  const legendItems = [
+    ["#20c9c2", "工艺"],
+    [
+      "conic-gradient(#36d6c1, #f4c95d, #ff7d5c, #e86fb0)",
+      "异常案例（按等级）",
+    ],
+    ["#5bc6ff", "严重等级"],
+    ["#8e9ee8", "业务域"],
+    ["#b78de8", "来源"],
+  ];
+  elements.knowledgeGraphLegend.replaceChildren();
+  for (const [color, label] of legendItems) {
+    const item = document.createElement("span");
+    const swatch = document.createElement("i");
+    swatch.style.background = color;
+    item.append(swatch, document.createTextNode(label));
+    elements.knowledgeGraphLegend.append(item);
+  }
+}
+
+function syncKnowledgeGraphSeverityButtons() {
+  for (const button of elements.knowledgeGraphSeverityFilter.querySelectorAll(
+    "button[data-severity]",
+  )) {
+    const active = button.dataset.severity === app.knowledgeGraphFilter;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function filterKnowledgeGraphData(data, severity) {
+  if (severity === "all") {
+    return data;
+  }
+  const caseNodes = data.nodes.filter(
+    (node) => node.type === "case" && node.severityGrade === severity,
+  );
+  const caseIds = new Set(caseNodes.map((node) => node.id));
+  const keptIds = new Set(
+    data.nodes
+      .filter(
+        (node) => (
+          node.type === "process"
+          || (node.type === "severity" && node.severityGrade === severity)
+          || caseIds.has(node.id)
+        ),
+      )
+      .map((node) => node.id),
+  );
+  for (const edge of data.edges) {
+    if (!caseIds.has(edge.source)) {
+      continue;
+    }
+    const target = data.nodes.find((node) => node.id === edge.target);
+    if (target && target.type !== "severity") {
+      keptIds.add(target.id);
+    }
+  }
+  return {
+    ...data,
+    nodes: data.nodes.filter((node) => keptIds.has(node.id)),
+    edges: data.edges.filter(
+      (edge) => keptIds.has(edge.source) && keptIds.has(edge.target),
+    ),
+  };
+}
+
+function setKnowledgeGraphSeverityFilter(severity) {
+  if (!["all", "L1", "L2", "L3", "L4"].includes(severity)) {
+    return;
+  }
+  app.knowledgeGraphFilter = severity;
+  syncKnowledgeGraphSeverityButtons();
+  renderKnowledgeGraphCurrentView();
+}
+
+function renderKnowledgeGraphWithECharts(data) {
+  if (app.knowledgeGraphChart) {
+    app.knowledgeGraphChart.dispose();
+    app.knowledgeGraphChart = null;
+  }
+  elements.knowledgeGraphCanvas.replaceChildren();
+
+  const typeColors = {
+    process: "#20c9c2",
+    severity: "#5bc6ff",
+    domain: "#8e9ee8",
+    source: "#b78de8",
+  };
+  const categories = [
+    { name: "工艺", itemStyle: { color: typeColors.process } },
+    { name: "案例", itemStyle: { color: "#3d9c93" } },
+    { name: "严重等级", itemStyle: { color: typeColors.severity } },
+    { name: "业务域", itemStyle: { color: typeColors.domain } },
+    { name: "来源", itemStyle: { color: typeColors.source } },
+  ];
+  const categoryIndex = {
+    process: 0,
+    case: 1,
+    severity: 2,
+    domain: 3,
+    source: 4,
+  };
+  const nodeLookup = new Map(data.nodes.map((node) => [node.id, node]));
+
+  const nodes = data.nodes.map((node) => {
+    const color = knowledgeGraphNodeColor(node);
+    const riskValue = Number(node.data?.riskPriorityNumber);
+    const symbolSize = node.type === "process"
+      ? 50
+      : node.type === "case"
+        ? 17 + Math.max(0, Math.min(riskValue || 0, 20)) * 0.48
+        : node.type === "severity"
+          ? 33
+          : 26;
+    return {
+      id: node.id,
+      name: node.label,
+      displayName: knowledgeGraphDisplayLabel(node),
+      category: categoryIndex[node.type] ?? 0,
+      symbol: node.type === "case"
+        ? "circle"
+        : node.type === "severity"
+          ? "diamond"
+          : "roundRect",
+      symbolSize,
+      itemStyle: {
+        color,
+        borderColor: "rgba(255,255,255,0.72)",
+        borderWidth: node.type === "process" ? 1.8 : 1.1,
+        shadowBlur: node.type === "process" ? 22 : 9,
+        shadowColor: `${color}55`,
+      },
+      value: node.data?.caseCount ?? node.data?.grade ?? node.label,
+      raw: node,
+    };
+  });
+  const relationColors = {
+    hasCase: "#3f9f98",
+    hasSeverity: "#648da8",
+    belongsToDomain: "#6876ab",
+    hasSource: "#8165a4",
+  };
+  const edges = data.edges.map((edge, index) => {
+    const targetNode = nodeLookup.get(edge.target);
+    return {
+      id: `${edge.source}-${edge.target}-${index}`,
+      source: edge.source,
+      target: edge.target,
+      relation: edge.relation,
+      sourceName: nodeLookup.get(edge.source)?.label || edge.source,
+      targetName: nodeLookup.get(edge.target)?.label || edge.target,
+      lineStyle: {
+        color: edge.relation === "hasSeverity"
+          ? knowledgeGraphNodeColor(targetNode)
+          : relationColors[edge.relation] || "#5d8998",
+        opacity: edge.relation === "hasCase" ? 0.58 : 0.36,
+        width: edge.relation === "hasCase" ? 1.3 : 0.9,
+        curveness: edge.relation === "hasCase" ? 0.08 : 0.16,
+      },
+      raw: edge,
+    };
+  });
+
+  const chart = window.echarts.init(elements.knowledgeGraphCanvas);
+  app.knowledgeGraphChart = chart;
+  chart.setOption({
+    animationDuration: 600,
+    tooltip: {
+      backgroundColor: "rgba(5, 18, 26, 0.94)",
+      borderColor: "rgba(48, 216, 210, 0.36)",
+      borderWidth: 1,
+      confine: true,
+      maxWidth: 420,
+      textStyle: { color: "#d8edf1" },
+      extraCssText: (
+        "border-radius:10px;"
+        + "box-shadow:0 10px 28px rgba(0,0,0,.28);"
+        + "white-space:normal;"
+        + "overflow-wrap:anywhere;"
+        + "word-break:break-word;"
+      ),
+      formatter(params) {
+        if (params.dataType === "edge" && params.data?.raw) {
+          return knowledgeGraphEdgeTooltipHtml(params.data.raw);
+        }
+        if (params.dataType === "node" && params.data?.raw) {
+          return knowledgeGraphTooltipHtml(params.data.raw);
+        }
+        return params.name || "";
+      },
+    },
+    series: [
+      {
+        type: "graph",
+        layout: "force",
+        roam: true,
+        draggable: true,
+        selectedMode: "single",
+        categories,
+        data: nodes,
+        links: edges,
+        top: 52,
+        bottom: 55,
+        left: 62,
+        right: 62,
+        zoom: knowledgeGraphZoom(),
+        scaleLimit: { min: 0.18, max: 6 },
+        edgeSymbol: ["none", "arrow"],
+        edgeSymbolSize: 6,
+        force: {
+          initLayout: "circular",
+          repulsion: 680,
+          edgeLength: [88, 155],
+          gravity: 0.13,
+          friction: 0.20,
+          layoutAnimation: true,
+        },
+        label: {
+          show: true,
+          position: "right",
+          distance: 6,
+          color: "#d8edf1",
+          fontSize: 10,
+          fontWeight: 700,
+          backgroundColor: "rgba(5,20,29,0.72)",
+          borderRadius: 4,
+          padding: [2, 5],
+          formatter: ({ data }) => data.displayName,
+        },
+        labelLayout: {
+          hideOverlap: true,
+          moveOverlap: "shiftY",
+        },
+        emphasis: {
+          focus: "adjacency",
+          scale: 1.12,
+          lineStyle: { width: 2.6, color: "#4ce3d2", opacity: 0.92 },
+          itemStyle: {
+            shadowBlur: 20,
+            shadowColor: "rgba(76, 227, 210, 0.55)",
+          },
+        },
+        blur: {
+          itemStyle: { opacity: 0.22 },
+          lineStyle: { opacity: 0.08 },
+          label: { opacity: 0.24 },
+        },
+        lineStyle: {
+          color: "#5d8998",
+          opacity: 0.4,
+          curveness: 0.12,
+        },
+      },
+    ],
+  });
+  chart.on("click", (params) => {
+    if (params.dataType === "node" && params.data?.raw) {
+      focusKnowledgeGraphNode(params.data.raw.id);
+    }
+  });
+  chart.resize();
+}
+
+function knowledgeGraphDisplayLabel(node, maxLength = 18) {
+  const label = String(node?.label || node?.id || "");
+  return label.length > maxLength
+    ? `${label.slice(0, maxLength - 1)}…`
+    : label;
+}
+
+function knowledgeGraphNodeColor(node) {
+  const severityColors = {
+    L1: "#36d6c1",
+    L2: "#f4c95d",
+    L3: "#ff7d5c",
+    L4: "#e86fb0",
+  };
+  const typeColors = {
+    process: "#20c9c2",
+    severity: "#5bc6ff",
+    domain: "#8e9ee8",
+    source: "#b78de8",
+  };
+  if (node?.type === "case") {
+    return severityColors[node.severityGrade] || "#3d9c93";
+  }
+  if (node?.type === "severity") {
+    return severityColors[node.severityGrade] || typeColors.severity;
+  }
+  return typeColors[node?.type] || "#647682";
+}
+
+function knowledgeGraphZoom() {
+  const displayScale = Math.max(
+    0.25,
+    Math.min(3, Number(app.displayPercent) / 100),
+  );
+  return 0.72 * displayScale;
+}
+
+function syncKnowledgeGraphDisplayScale() {
+  if (!app.knowledgeGraphChart) {
+    return;
+  }
+  app.knowledgeGraphChart.setOption({
+    series: [{ zoom: knowledgeGraphZoom() }],
+  });
+}
+
+function knowledgeGraphEdgeTooltipHtml(edge) {
+  return knowledgeGraphTooltipContent([
+      ["关系", edge.relationLabel || edge.relation],
+      ["起点", edge.sourceName || edge.source],
+      ["终点", edge.targetName || edge.target],
+  ]);
+}
+
+function knowledgeGraphTooltipHtml(node) {
+  const rows = [
+    ["类型", knowledgeGraphTypeLabel(node.type)],
+    ["名称", node.label],
+  ];
+  if (node.subLabel && node.subLabel !== node.label) {
+    rows.push(["标记", node.subLabel]);
+  }
+  const data = node.data || {};
+  const keys = [
+    "caseID",
+    "riskPriorityNumber",
+    "candidateID",
+    "sourceLabel",
+    "businessDomain",
+    "severityGrade",
+    "severityAssessmentBasis",
+    "processAssignmentBasis",
+    "scenarioBindingCondition",
+  ];
+  for (const key of keys) {
+    if (data[key] !== undefined && data[key] !== null && data[key] !== "") {
+      rows.push([knowledgeGraphPropertyLabel(key), String(data[key])]);
+    }
+  }
+  return knowledgeGraphTooltipContent(rows);
+}
+
+function knowledgeGraphTooltipContent(rows) {
+  return `<div class="knowledge-graph-tooltip-content">${
+    rows.map(([label, value]) => (
+      '<div class="knowledge-graph-tooltip-row">'
+      + `<strong>${escapeHtml(label)}：</strong>`
+      + `<span>${escapeHtml(value)}</span>`
+      + "</div>"
+    )).join("")
+  }</div>`;
+}
+
+function knowledgeGraphTypeLabel(type) {
+  const labels = {
+    process: "工艺",
+    case: "异常案例",
+    severity: "严重等级",
+    domain: "业务域",
+    source: "异常来源",
+  };
+  return labels[type] || type;
+}
+
+function knowledgeGraphSearchText(node) {
+  const values = [
+    node.label,
+    node.subLabel,
+    knowledgeGraphTypeLabel(node.type),
+    ...Object.values(node.data || {}).flatMap((value) => (
+      Array.isArray(value) ? value : [value]
+    )),
+  ];
+  return values
+    .filter((value) => value !== undefined && value !== null)
+    .join(" ")
+    .toLowerCase();
+}
+
+function applyKnowledgeGraphSearch({ selectFirst = false } = {}) {
+  if (!app.knowledgeGraphChart || !app.knowledgeGraphVisibleData) {
+    return;
+  }
+  const query = app.knowledgeGraphSearchQuery.trim().toLowerCase();
+  clearKnowledgeGraphHighlight();
+  if (!query) {
+    elements.knowledgeGraphMatchStatus.textContent =
+      "拖拽节点 · 滚轮缩放 · 点击查看详情";
+    return;
+  }
+  const matches = app.knowledgeGraphVisibleData.nodes.filter(
+    (node) => knowledgeGraphSearchText(node).includes(query),
+  );
+  if (matches.length === 0) {
+    elements.knowledgeGraphMatchStatus.textContent =
+      "当前视图中没有匹配节点";
+    return;
+  }
+  const indexes = new Map(
+    app.knowledgeGraphVisibleData.nodes.map((node, index) => [node.id, index]),
+  );
+  for (const node of matches) {
+    app.knowledgeGraphChart.dispatchAction({
+      type: "highlight",
+      seriesIndex: 0,
+      dataIndex: indexes.get(node.id),
+    });
+  }
+  elements.knowledgeGraphMatchStatus.textContent =
+    `${matches.length} 个节点匹配 · Enter 定位首个结果`;
+  if (selectFirst) {
+    focusKnowledgeGraphNode(matches[0].id);
+  }
+}
+
+function handleKnowledgeGraphSearch(event) {
+  app.knowledgeGraphSearchQuery = elements.knowledgeGraphSearch.value;
+  elements.knowledgeGraphSearchClear.classList.toggle(
+    "hidden",
+    app.knowledgeGraphSearchQuery.length === 0,
+  );
+  applyKnowledgeGraphSearch({
+    selectFirst: event?.key === "Enter",
+  });
+}
+
+function clearKnowledgeGraphSearch() {
+  app.knowledgeGraphSearchQuery = "";
+  elements.knowledgeGraphSearch.value = "";
+  elements.knowledgeGraphSearchClear.classList.add("hidden");
+  clearKnowledgeGraphHighlight();
+  elements.knowledgeGraphMatchStatus.textContent =
+    "拖拽节点 · 滚轮缩放 · 点击查看详情";
+  if (app.knowledgeGraphData) {
+    showKnowledgeGraphOverview(app.knowledgeGraphData);
+  }
+  elements.knowledgeGraphSearch.focus();
+}
+
+function clearKnowledgeGraphHighlight() {
+  if (!app.knowledgeGraphChart || !app.knowledgeGraphVisibleData) {
+    return;
+  }
+  for (
+    let index = 0;
+    index < app.knowledgeGraphVisibleData.nodes.length;
+    index += 1
+  ) {
+    app.knowledgeGraphChart.dispatchAction({
+      type: "downplay",
+      seriesIndex: 0,
+      dataIndex: index,
+    });
+  }
+}
+
+function focusKnowledgeGraphNode(nodeId) {
+  if (!app.knowledgeGraphChart || !app.knowledgeGraphVisibleData) {
+    return;
+  }
+  const dataIndex = app.knowledgeGraphVisibleData.nodes.findIndex(
+    (node) => node.id === nodeId,
+  );
+  if (dataIndex < 0) {
+    return;
+  }
+  clearKnowledgeGraphHighlight();
+  app.knowledgeGraphChart.dispatchAction({
+    type: "highlight",
+    seriesIndex: 0,
+    dataIndex,
+  });
+  app.knowledgeGraphChart.dispatchAction({
+    type: "focusNodeAdjacency",
+    seriesIndex: 0,
+    dataIndex,
+  });
+  app.knowledgeGraphSelectedNodeId = nodeId;
+  showKnowledgeGraphNodeDetail(
+    app.knowledgeGraphVisibleData.nodes[dataIndex],
+  );
+}
+
+function showKnowledgeGraphLoadingDetail() {
+  elements.knowledgeGraphDetailTitle.textContent = "正在读取知识图谱";
+  elements.knowledgeGraphDetailBadge.textContent = "LOADING";
+  elements.knowledgeGraphDetailBody.replaceChildren();
+  const placeholder = document.createElement("div");
+  placeholder.className = "knowledge-graph-detail-placeholder";
+  placeholder.textContent = "正在汇总当前工艺的案例与关系数据...";
+  elements.knowledgeGraphDetailBody.append(placeholder);
+}
+
+function showKnowledgeGraphOverview(data) {
+  const statistics = data.statistics || {};
+  const distribution = statistics.severityDistribution || {};
+  elements.knowledgeGraphDetailTitle.textContent =
+    `${data.process?.name || "工艺"}图谱概览`;
+  elements.knowledgeGraphDetailBadge.textContent = "OVERVIEW";
+  elements.knowledgeGraphDetailBody.replaceChildren();
+  appendKnowledgeGraphProperty(
+    "图谱说明",
+    data.process?.description || "制造异常知识与调度处置依据",
+  );
+  appendKnowledgeGraphProperty(
+    "严重等级分布",
+    ["L1", "L2", "L3", "L4"]
+      .map((grade) => `${grade} ${distribution[grade] || 0}`)
+      .join("  ·  "),
+  );
+  appendKnowledgeGraphProperty(
+    "关系规模",
+    `${statistics.nodeCount ?? data.nodes.length} 个节点，`
+      + `${statistics.edgeCount ?? data.edges.length} 条关系`,
+  );
+  appendKnowledgeGraphProperty(
+    "风险优先级",
+    (
+      statistics.maxRiskPriorityNumber == null
+        ? "暂无风险值"
+        : `平均 ${statistics.averageRiskPriorityNumber ?? "--"}，`
+          + `最高 ${statistics.maxRiskPriorityNumber}`
+    ),
+  );
+  const placeholder = document.createElement("div");
+  placeholder.className = "knowledge-graph-detail-placeholder";
+  placeholder.textContent = (
+    "选择画布中的节点可查看案例依据和直接关联；"
+    + "使用上方搜索或等级筛选可快速定位异常知识。"
+  );
+  elements.knowledgeGraphDetailBody.append(placeholder);
+}
+
+function appendKnowledgeGraphProperty(labelText, valueText) {
+  const property = document.createElement("div");
+  property.className = "knowledge-graph-property";
+  const label = document.createElement("strong");
+  label.textContent = labelText;
+  const value = document.createElement("span");
+  value.textContent = String(valueText ?? "");
+  property.append(label, value);
+  elements.knowledgeGraphDetailBody.append(property);
+}
+
+function buildKnowledgeGraphSvg(data) {
+  const nodeMap = new Map(data.nodes.map((node) => [node.id, node]));
+  const cases = data.nodes.filter((node) => node.type === "case");
+  const domains = data.nodes.filter((node) => node.type === "domain");
+  const sources = data.nodes.filter((node) => node.type === "source");
+  const severities = data.nodes.filter((node) => node.type === "severity");
+  const processNodes = data.nodes.filter((node) => node.type === "process");
+
+  const width = 1200;
+  const height = Math.max(430, cases.length * 31 + 100);
+  const positions = new Map();
+  const columns = {
+    process: 70,
+    case: 285,
+    severity: 620,
+    domain: 825,
+    source: 1010,
+  };
+
+  const place = (nodes, x, step, startY = 56) => {
+    nodes.forEach((node, index) => {
+      positions.set(node.id, {
+        x,
+        y: startY + index * step,
+      });
+    });
+  };
+
+  place(processNodes, columns.process, height / 2, height / 2);
+  place(cases, columns.case, 31, 56);
+  place(severities, columns.severity, (height - 112) / 3, 56);
+  place(
+    domains,
+    columns.domain,
+    domains.length > 1 ? (height - 112) / (domains.length - 1 || 1) : 0,
+    height / 2 - (domains.length - 1) * 20,
+  );
+  place(
+    sources,
+    columns.source,
+    Math.min(28, Math.max(18, (height - 100) / (sources.length || 1))),
+    56,
+  );
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "制造异常知识图谱");
+
+  const defs = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "defs",
+  );
+  defs.innerHTML = `
+    <marker id="kg-arrow" markerWidth="8" markerHeight="8"
+      refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 Z" fill="#7b94a2"></path>
+    </marker>
+  `;
+  svg.append(defs);
+
+  const edgeLayer = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "g",
+  );
+  for (const edge of data.edges) {
+    const source = positions.get(edge.source);
+    const target = positions.get(edge.target);
+    if (!source || !target) {
+      continue;
+    }
+    const line = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "line",
+    );
+    line.setAttribute("x1", source.x + 70);
+    line.setAttribute("y1", source.y);
+    line.setAttribute("x2", target.x - 14);
+    line.setAttribute("y2", target.y);
+    line.setAttribute("stroke", "#b5c9d1");
+    line.setAttribute("stroke-width", "1.1");
+    line.setAttribute("marker-end", "url(#kg-arrow)");
+    line.setAttribute("opacity", "0.72");
+    edgeLayer.append(line);
+  }
+  svg.append(edgeLayer);
+
+  const nodeLayer = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "g",
+  );
+  for (const node of data.nodes) {
+    const pos = positions.get(node.id);
+    if (!pos) {
+      continue;
+    }
+    const color = node.type === "case" || node.type === "severity"
+      ? (node.severityGrade
+        ? {
+            L1: "#3d9c93",
+            L2: "#d99a34",
+            L3: "#d2694a",
+            L4: "#b84c8a",
+          }[node.severityGrade]
+        : "#647682")
+      : node.type === "process"
+        ? "#15796e"
+        : node.type === "domain"
+          ? "#5d6f9f"
+          : "#8a6db0";
+
+    const group = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "g",
+    );
+    group.setAttribute("class", "kg-node");
+    group.style.cursor = "pointer";
+    group.addEventListener("click", () => {
+      if (app.knowledgeGraphChart) {
+        focusKnowledgeGraphNode(node.id);
+      } else {
+        showKnowledgeGraphNodeDetail(node);
+      }
+    });
+
+    const shape = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      node.type === "case" ? "circle" : "rect",
+    );
+    if (node.type === "case") {
+      shape.setAttribute("cx", pos.x);
+      shape.setAttribute("cy", pos.y);
+      shape.setAttribute("r", "8");
+    } else {
+      shape.setAttribute("x", pos.x - 56);
+      shape.setAttribute("y", pos.y - 14);
+      shape.setAttribute("width", "112");
+      shape.setAttribute("height", "28");
+      shape.setAttribute("rx", "14");
+    }
+    shape.setAttribute("fill", color);
+    shape.setAttribute("stroke", "#ffffff");
+    shape.setAttribute("stroke-width", "2");
+    group.append(shape);
+
+    const text = document.createElementNS(
+      "http://www.w3.org/2000/svg",
+      "text",
+    );
+    text.setAttribute(
+      "x",
+      node.type === "case" ? pos.x + 12 : pos.x,
+    );
+    text.setAttribute(
+      "y",
+      node.type === "case" ? pos.y + 4 : pos.y + 4,
+    );
+    text.setAttribute("text-anchor", node.type === "case" ? "start" : "middle");
+    text.setAttribute("fill", node.type === "case" ? "#263b46" : "#ffffff");
+    text.setAttribute("font-size", node.type === "case" ? "11" : "10");
+    text.setAttribute("font-weight", "700");
+    text.textContent = node.label;
+    group.append(text);
+
+    if (node.subLabel) {
+      const sub = document.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "text",
+      );
+      sub.setAttribute(
+        "x",
+        node.type === "case" ? pos.x + 12 : pos.x,
+      );
+      sub.setAttribute(
+        "y",
+        node.type === "case" ? pos.y + 15 : pos.y + 17,
+      );
+      sub.setAttribute(
+        "text-anchor",
+        node.type === "case" ? "start" : "middle",
+      );
+      sub.setAttribute("fill", "#647682");
+      sub.setAttribute("font-size", "8");
+      sub.textContent = node.subLabel;
+      group.append(sub);
+    }
+    nodeLayer.append(group);
+  }
+  svg.append(nodeLayer);
+  return svg;
+}
+
+function showKnowledgeGraphNodeDetail(node) {
+  app.knowledgeGraphSelectedNodeId = node.id;
+  elements.knowledgeGraphDetailTitle.textContent = node.label;
+  elements.knowledgeGraphDetailBadge.textContent = node.severityGrade
+    ? `${node.severityGrade} · ${knowledgeGraphTypeLabel(node.type)}`
+    : knowledgeGraphTypeLabel(node.type);
+  elements.knowledgeGraphDetailBody.replaceChildren();
+
+  const data = node.data || {};
+  const propertyOrder = [
+    "caseID",
+    "name",
+    "riskPriorityNumber",
+    "candidateID",
+    "sourceLabel",
+    "businessDomain",
+    "displayName",
+    "severityGrade",
+    "severityAssessmentBasis",
+    "severityAssessmentMethod",
+    "previousSeverityLevel",
+    "processAssignmentKind",
+    "processAssignmentBasis",
+    "processStages",
+    "scenarioBindingCondition",
+    "process",
+    "processCode",
+    "description",
+    "caseCount",
+    "grade",
+    "definition",
+    "sourceValue",
+  ];
+  const seen = new Set();
+  for (const key of propertyOrder) {
+    const value = data[key];
+    if (
+      key in data
+      && !seen.has(key)
+      && value !== undefined
+      && value !== null
+      && value !== ""
+    ) {
+      seen.add(key);
+      appendKnowledgeGraphProperty(
+        knowledgeGraphPropertyLabel(key),
+        knowledgeGraphPropertyValue(key, value),
+      );
+    }
+  }
+  appendKnowledgeGraphRelatedNodes(node);
+}
+
+function knowledgeGraphPropertyValue(key, value) {
+  if (Array.isArray(value)) {
+    return value.join(" · ");
+  }
+  if (key === "processAssignmentKind") {
+    return {
+      DirectProcess: "直接关联工艺",
+      IndirectProcess: "间接关联工艺",
+    }[value] || String(value);
+  }
+  if (key === "severityGrade") {
+    const severityName = {
+      L1: "轻微",
+      L2: "一般",
+      L3: "严重",
+      L4: "重大",
+    }[value];
+    return severityName ? `${value} · ${severityName}` : String(value);
+  }
+  if (key === "businessDomain") {
+    return {
+      EquipmentTooling: "设备与工装",
+      QualityMeasurement: "质量与测量",
+      UtilityEnvironment: "能源与环境",
+    }[value] || String(value);
+  }
+  return String(value);
+}
+
+function appendKnowledgeGraphRelatedNodes(node) {
+  const graph = app.knowledgeGraphData;
+  if (!graph) {
+    return;
+  }
+  const nodeLookup = new Map(graph.nodes.map((item) => [item.id, item]));
+  const related = [];
+  for (const edge of graph.edges) {
+    let relatedId = null;
+    let direction = "";
+    if (edge.source === node.id) {
+      relatedId = edge.target;
+      direction = "→";
+    } else if (edge.target === node.id) {
+      relatedId = edge.source;
+      direction = "←";
+    }
+    if (!relatedId || !nodeLookup.has(relatedId)) {
+      continue;
+    }
+    related.push({
+      node: nodeLookup.get(relatedId),
+      relation: edge.relationLabel || edge.relation,
+      direction,
+    });
+  }
+  if (related.length === 0) {
+    return;
+  }
+  const section = document.createElement("div");
+  section.className = "knowledge-graph-related";
+  const heading = document.createElement("div");
+  heading.className = "knowledge-graph-related-heading";
+  const title = document.createElement("span");
+  title.textContent = "直接关联";
+  const count = document.createElement("span");
+  count.textContent = `${related.length} 个节点`;
+  heading.append(title, count);
+  section.append(heading);
+  for (const item of related.slice(0, 8)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "knowledge-graph-related-link";
+    const label = document.createElement("span");
+    label.textContent = (
+      `${item.direction} ${knowledgeGraphDisplayLabel(item.node, 22)}`
+    );
+    const relation = document.createElement("span");
+    relation.textContent = item.relation;
+    button.append(label, relation);
+    button.addEventListener("click", () => {
+      focusKnowledgeGraphNode(item.node.id);
+    });
+    section.append(button);
+  }
+  if (related.length > 8) {
+    const more = document.createElement("div");
+    more.className = "knowledge-graph-related-heading";
+    more.textContent = `另有 ${related.length - 8} 个关联节点未展开`;
+    section.append(more);
+  }
+  elements.knowledgeGraphDetailBody.append(section);
+}
+
+function knowledgeGraphPropertyLabel(key) {
+  const labels = {
+    caseID: "案例编号",
+    name: "名称",
+    riskPriorityNumber: "风险优先级",
+    candidateID: "候选类别",
+    sourceLabel: "来源标签",
+    businessDomain: "业务域",
+    displayName: "业务域名称",
+    severityGrade: "严重等级",
+    severityAssessmentBasis: "分级依据",
+    severityAssessmentMethod: "分级方法",
+    previousSeverityLevel: "原严重等级",
+    processAssignmentKind: "工艺关联类型",
+    processAssignmentBasis: "工艺关联依据",
+    processStages: "工艺阶段",
+    scenarioBindingCondition: "调度场景条件",
+    process: "工艺",
+    processCode: "工艺代码",
+    description: "图谱说明",
+    caseCount: "案例数",
+    grade: "等级",
+    definition: "等级定义",
+    sourceValue: "来源值",
+  };
+  return labels[key] || key;
 }
 
 function setActivePage(page) {
@@ -1638,11 +2946,12 @@ function setActivePage(page) {
 }
 
 function setModelTestTab(tab) {
-  const normalized = ["hls", "construction"].includes(tab)
+  const normalized = ["hls", "lns", "construction"].includes(tab)
     ? tab
     : "anomaly";
   app.activeModelTestTab = normalized;
   const showingHls = normalized === "hls";
+  const showingLns = normalized === "lns";
   const showingConstruction = normalized === "construction";
   const showingAnomaly = normalized === "anomaly";
   elements.anomalyModelPanel.classList.toggle(
@@ -1650,12 +2959,14 @@ function setModelTestTab(tab) {
     !showingAnomaly,
   );
   elements.hlsModelPanel.classList.toggle("hidden", !showingHls);
+  elements.lnsModelPanel.classList.toggle("hidden", !showingLns);
   elements.constructionModelPanel.classList.toggle(
     "hidden",
     !showingConstruction,
   );
   elements.anomalyModelTab.classList.toggle("active", showingAnomaly);
   elements.hlsModelTab.classList.toggle("active", showingHls);
+  elements.lnsModelTab.classList.toggle("active", showingLns);
   elements.constructionModelTab.classList.toggle(
     "active",
     showingConstruction,
@@ -1667,6 +2978,10 @@ function setModelTestTab(tab) {
   elements.hlsModelTab.setAttribute(
     "aria-selected",
     String(showingHls),
+  );
+  elements.lnsModelTab.setAttribute(
+    "aria-selected",
+    String(showingLns),
   );
   elements.constructionModelTab.setAttribute(
     "aria-selected",
@@ -1693,6 +3008,23 @@ function fillSelectOptions(select, options, selectedValue) {
   ) {
     select.value = String(selectedValue);
   }
+}
+
+function datasetDisplayLabel(dataset) {
+  const source = String(dataset.id || dataset.name || "");
+  const parts = source.split(".").filter(Boolean);
+  const target = parts[0] === "fjsp"
+    ? parts.slice(1, 3)
+    : parts.slice(0, 2);
+  return target.length > 0
+    ? target.join(".")
+    : source;
+}
+
+function datasetFamily(dataset) {
+  const source = String(dataset.id || dataset.name || "");
+  const parts = source.split(".").filter(Boolean);
+  return parts[0] === "fjsp" ? parts[1] : parts[0] || "";
 }
 
 function constructionMethodDisplayName(method) {
@@ -1724,23 +3056,57 @@ function syncModelTestDatasets() {
     });
   }
   if (elements.hlsTestDatasetSelect.options.length === 0) {
+    const hlsDatasets = app.datasetCatalog.filter(
+      (dataset) => datasetFamily(dataset) === "brandimarte",
+    );
+    const hlsSelectedValue = hlsDatasets.some(
+      (dataset) => dataset.id === elements.datasetSelect.value,
+    )
+      ? elements.datasetSelect.value
+      : hlsDatasets[0]?.id;
     fillSelectOptions(
       elements.hlsTestDatasetSelect,
-      app.datasetCatalog.map((dataset) => ({
+      hlsDatasets.map((dataset) => ({
         value: dataset.id,
-        label: dataset.label || dataset.name || dataset.id,
+        label: datasetDisplayLabel(dataset),
       })),
-      elements.datasetSelect.value,
+      hlsSelectedValue,
+    );
+  }
+  if (elements.lnsTestDatasetSelect.options.length === 0) {
+    const lnsDatasets = app.datasetCatalog.filter(
+      (dataset) => datasetFamily(dataset) === "barnes",
+    );
+    const lnsSelectedValue = lnsDatasets.some(
+      (dataset) => dataset.id === elements.datasetSelect.value,
+    )
+      ? elements.datasetSelect.value
+      : lnsDatasets[0]?.id;
+    fillSelectOptions(
+      elements.lnsTestDatasetSelect,
+      lnsDatasets.map((dataset) => ({
+        value: dataset.id,
+        label: datasetDisplayLabel(dataset),
+      })),
+      lnsSelectedValue,
     );
   }
   if (elements.constructionTestDatasetSelect.options.length === 0) {
+    const iacDatasets = app.datasetCatalog.filter(
+      (dataset) => datasetFamily(dataset) === "dauzere",
+    );
+    const iacSelectedValue = iacDatasets.some(
+      (dataset) => dataset.id === elements.datasetSelect.value,
+    )
+      ? elements.datasetSelect.value
+      : iacDatasets[0]?.id;
     fillSelectOptions(
       elements.constructionTestDatasetSelect,
-      app.datasetCatalog.map((dataset) => ({
+      iacDatasets.map((dataset) => ({
         value: dataset.id,
-        label: dataset.label || dataset.name || dataset.id,
+        label: datasetDisplayLabel(dataset),
       })),
-      elements.datasetSelect.value,
+      iacSelectedValue,
     );
   }
   fillSelectOptions(
@@ -2008,6 +3374,56 @@ async function runHlsModelTest() {
   }
 }
 
+async function runLnsModelTest() {
+  const datasetId = elements.lnsTestDatasetSelect.value;
+  const datasetLabel = elements.lnsTestDatasetSelect.selectedOptions[0]
+    ?.textContent || datasetId;
+  const totalTime = Number(elements.lnsTestTime.value || 60);
+  if (!datasetId) {
+    setModelTestStatus("参数无效", "failed");
+    showModelTestResult("请选择 LNS 测试数据集。");
+    return;
+  }
+  resetModelTestResult();
+  elements.runLnsModelTestButton.disabled = true;
+  setModelTestStatus("LNS 测试中", "running");
+  showModelTestResult(
+    `正在执行 DRL-LNS 调度模型 · ${datasetLabel} · `
+      + `总预算 ${totalTime} 秒 ...`,
+  );
+  try {
+    const response = await fetch("/api/model-test/lns", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dataset_id: datasetId,
+        process_id: 1,
+        num_samples: Number(
+          elements.lnsTestNumSamples.value || 2
+        ),
+        seed: Number(elements.lnsTestSeed.value || 42),
+        timeout: totalTime,
+        max_iters: Number(
+          elements.lnsTestMaxIters.value || 2000
+        ),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) {
+      throw new Error(result.error || `HTTP ${response.status}`);
+    }
+    setModelTestStatus("测试完成", "finished");
+    showLnsModelResult(result);
+  } catch (error) {
+    setModelTestStatus("测试失败", "failed");
+    renderModelTestSummary([]);
+    clearHlsGantt();
+    showModelTestResult(`LNS 调度模型测试失败：${error.message}`);
+  } finally {
+    elements.runLnsModelTestButton.disabled = false;
+  }
+}
+
 async function runConstructionModelTest() {
   const datasetId = elements.constructionTestDatasetSelect.value;
   const processId = 1;
@@ -2243,6 +3659,10 @@ function setActiveProcess(processId) {
     !elements.materialBoardView.classList.contains("hidden")
   ) {
     renderMaterialInventoryBoard();
+  } else if (
+    !elements.knowledgeGraphView.classList.contains("hidden")
+  ) {
+    updateKnowledgeGraphFrame();
   }
 }
 
@@ -2714,6 +4134,10 @@ function applyDisplayPercent(percent) {
     !elements.materialBoardView.classList.contains("hidden")
   ) {
     renderMaterialInventoryBoard();
+  } else if (
+    !elements.knowledgeGraphView.classList.contains("hidden")
+  ) {
+    syncKnowledgeGraphDisplayScale();
   }
 }
 
@@ -4280,35 +5704,59 @@ function eventDescription(event) {
   if (event.job_ids?.length) {
     return `作业 ${event.job_ids.join("、")}`;
   }
-  if (
-    event.type === "MaterialReplenishmentEvent"
-    || event.type === "MaterialRecoveryEvent"
-  ) {
-    const shortageText = formatMaterialEventMap(
-      event.shortage_materials,
-    );
-    const orderText = formatMaterialEventMap(
-      event.replenishment_materials,
-    );
-    const targetText = formatMaterialEventMap(event.target_materials);
-    const addedText = formatMaterialEventMap(event.added_materials);
-    const availableText = formatMaterialEventMap(
-      event.available_materials,
-    );
+  if (event.type === "MaterialReplenishmentEvent") {
+    const missing = (
+      event.shortage_materials
+      && Object.keys(event.shortage_materials).length > 0
+    )
+      ? event.shortage_materials
+      : event.required_materials;
+    return `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / 缺少 ${materialNameList(missing)}`;
+  }
+  if (event.type === "MaterialRecoveryEvent") {
+    const added = (
+      event.added_materials
+      && Object.keys(event.added_materials).length > 0
+    )
+      ? event.added_materials
+      : event.replenishment_materials;
+    return `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / 补充 ${formatMaterialEventMap(added)}`;
+  }
+  if (event.type === "MachineAnomalyEvent") {
     const details = [
-      shortageText ? `缺口 ${shortageText}` : "",
-      targetText ? `阈值 ${targetText}` : "",
-      orderText ? `待补 ${orderText}` : "",
-      addedText ? `已补 ${addedText}` : "",
-      availableText ? `当前 ${availableText}` : "",
-    ].filter(Boolean).join(" / ");
-    return `作业 ${event.job_id} / S${event.stage_id ?? 1}-O${operationDisplayIndex(event)} / M${event.machine_id}${details ? ` / ${details}` : ""}`;
+      `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / ${machineAnomalyDisplayName(event.anomaly_type)}`,
+    ];
+    const actions = formatAffectedOperationActions(event.affected_operations);
+    if (actions) {
+      details.push(`处置：${actions}`);
+    }
+    if (event.requires_reoptimization) {
+      details.push(
+        `触发重调度：${reoptimizationMethodDisplay(
+          event.reschedule_method,
+          event.optimizer,
+        )}`,
+      );
+    }
+    return details.join(" / ");
+  }
+  if (event.type === "MachineRecoveryEvent") {
+    const duration = event.anomaly_duration ?? event.duration;
+    const durationText = Number.isFinite(Number(duration))
+      ? ` / 异常时长 ${formatTime(duration)}`
+      : "";
+    return `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / ${machineAnomalyDisplayName(event.anomaly_type)}${durationText}`
+      + (
+        event.reoptimization
+          ? ` / 触发重调度：${reoptimizationMethodDisplay(
+            event.reschedule_method,
+            event.optimizer,
+          )}`
+          : ""
+      );
   }
   if (event.job_id !== undefined && event.operation_id !== undefined) {
     return `作业 ${event.job_id} / S${event.stage_id ?? 1}-O${operationDisplayIndex(event)} / M${event.machine_id ?? "-"}`;
-  }
-  if (event.machine_id !== undefined && event.anomaly_type) {
-    return `机器 M${event.machine_id} / ${event.anomaly_type}`;
   }
   if (event.machine_id !== undefined) {
     return `机器 M${event.machine_id}`;
@@ -4328,6 +5776,217 @@ function formatMaterialEventMap(materials) {
     .join("、");
 }
 
+function processDisplayName(stageId) {
+  const process = app.processCatalog.find(
+    (item) => Number(item.id) === Number(stageId),
+  );
+  return process?.name || `工艺${stageId || 1}`;
+}
+
+function machineAnomalyDisplayName(anomalyType) {
+  return MACHINE_ANOMALY_BADGE_TEXT[anomalyType]
+    || anomalyType
+    || "未知异常";
+}
+
+function materialNameList(materials) {
+  if (!materials || typeof materials !== "object") {
+    return "";
+  }
+  return Object.keys(materials)
+    .map((materialId) => materialDisplayInfo(materialId).name)
+    .filter(Boolean)
+    .join("、");
+}
+
+function formatAffectedOperationActions(affectedOperations) {
+  if (!Array.isArray(affectedOperations)) {
+    return "";
+  }
+  return affectedOperations.slice(0, 3).map((item) => {
+    const label = `J${item.job_id}-O${item.operation_id}`;
+    if (item.action === "moved") {
+      return `${label} 由 M${item.original_machine} → M${item.target_machine}`;
+    }
+    if (item.action === "degraded") {
+      return `${label} 降额延长 ${formatTime(item.delay)}`;
+    }
+    if (item.action === "delayed") {
+      return `${label} 在 M${item.target_machine ?? item.machine_id} 延迟 ${formatTime(item.delay)}`;
+    }
+    return `${label} 在 M${item.machine_id ?? "-"} 中断`;
+  }).join("；");
+}
+
+function formatReoptimizationMoves(reoptimization) {
+  if (!reoptimization || typeof reoptimization !== "object") {
+    return "";
+  }
+  const moves = reoptimization.moved_operations || [];
+  if (!Array.isArray(moves) || moves.length === 0) {
+    return "";
+  }
+  return moves.slice(0, 3).map((item) => (
+    `J${item.job_id}-O${item.operation_id}：`
+      + `M${item.old_machine_id ?? "-"} → M${item.new_machine_id}`
+  )).join("；");
+}
+
+function reoptimizationMethodDisplay(method, optimizer) {
+  const value = String(method || optimizer || "").toLowerCase();
+  const display = {
+    drl: "DRL",
+    drl_lns: "LNS",
+    hls: "HLS",
+    iac: "IAC",
+    construction: "IAC",
+    greedy: "Greedy",
+  };
+  return display[value] || method || optimizer || "重调度";
+}
+
+function machineAnomalyInsertSourceText(source) {
+  return MACHINE_ANOMALY_INSERT_SOURCE_TEXT[source]
+    || source
+    || "设备异常";
+}
+
+function disposalMethodDisplayText(method) {
+  return DISPOSAL_METHOD_TEXT[method] || method || "未确定";
+}
+
+function buildMachineAnomalyDisposalDetail(event, methodKey, affected) {
+  if (methodKey === "no_action") {
+    return "无需处理";
+  }
+  if (methodKey === "wait") {
+    return affected
+      ? `工序延迟，等待原机恢复 · ${affected}`
+      : "工序延迟，等待原机恢复";
+  }
+  if (methodKey === "migrate") {
+    return affected
+      ? `工序迁移到其他机器 · ${affected}`
+      : "工序迁移到其他机器 · 无替代机器时等待恢复";
+  }
+  if (methodKey === "reoptimize") {
+    const scheduler = reoptimizationMethodDisplay(
+      event.reschedule_method,
+      event.optimizer,
+    );
+    return affected
+      ? `触发重调度 ${scheduler} · ${affected}`
+      : `触发重调度 ${scheduler}`;
+  }
+  if (methodKey === "degraded_continue") {
+    return affected
+      ? `设备降额继续加工，加工时间 ×1.5 · ${affected}`
+      : "设备降额继续加工，加工时间 ×1.5";
+  }
+  return affected
+    ? `${disposalMethodDisplayText(methodKey)} · ${affected}`
+    : disposalMethodDisplayText(methodKey);
+}
+
+function knowledgeGraphBasisItems(decision, decisionSource) {
+  const items = [];
+  if (decisionSource === "类型映射") {
+    const reasons = Array.isArray(decision.decision_reasons)
+      ? decision.decision_reasons
+      : [];
+    if (reasons.length > 0) {
+      items.push(`决策依据：${reasons.join("；")}`);
+    } else {
+      items.push("决策依据：直接按异常类型匹配处置方式");
+    }
+    return items;
+  }
+
+  const reasons = Array.isArray(decision.decision_reasons)
+    ? decision.decision_reasons
+    : [];
+  if (reasons.length > 0) {
+    items.push(`决策依据：${reasons.join("；")}`);
+  }
+
+  if (decision.severity_grade) {
+    items.push(`严重等级：${decision.severity_grade}`);
+  }
+
+  const matchedCases = Array.isArray(decision.matched_cases)
+    ? decision.matched_cases
+    : [];
+  const firstCase = matchedCases[0];
+  if (firstCase) {
+    const caseItem = firstCase;
+    const caseLabel = caseItem.name || caseItem.case_id;
+    if (caseLabel) {
+      items.push(
+        `参考案例：${caseLabel}${
+          caseItem.severity_grade
+            ? `（${caseItem.severity_grade}）`
+            : ""
+        }`,
+      );
+    }
+  }
+
+  return items.length > 0 ? items : ["知识图谱匹配"];
+}
+
+function buildMachineAnomalyEventMarkup(event) {
+  const decision = event.knowledge_decision || {};
+  const decisionSource = decision.source === "type_mapping"
+    ? "类型映射"
+    : "知识图谱";
+  const methodKey = event.disposal_method || decision.recommended_method;
+  const method = disposalMethodDisplayText(methodKey);
+  const basisItems = knowledgeGraphBasisItems(decision, decisionSource);
+  const source = machineAnomalyInsertSourceText(event.insert_source);
+  const anomalyType = machineAnomalyDisplayName(event.anomaly_type);
+  const processName = processDisplayName(event.stage_id);
+  const machineLabel = event.machine_id !== undefined
+    ? `M${event.machine_id}`
+    : "未知设备";
+  const affected = formatAffectedOperationActions(event.affected_operations);
+  const disposalText = buildMachineAnomalyDisposalDetail(
+    event,
+    methodKey,
+    affected,
+  );
+
+  return `
+    <div class="anomaly-pipeline-card">
+      <div class="anomaly-pipeline-step">
+        <span class="anomaly-pipeline-step-label">异常检测</span>
+        <div class="anomaly-pipeline-copy">
+          <span class="anomaly-source-badge">${escapeHtml(source)}</span>
+          <span>${escapeHtml(processName)} · ${escapeHtml(machineLabel)} · ${escapeHtml(anomalyType)}</span>
+        </div>
+      </div>
+      <div class="anomaly-pipeline-step anomaly-kg-step">
+        <span class="anomaly-pipeline-step-label">知识图谱</span>
+        <div class="anomaly-pipeline-copy">
+          <span class="anomaly-pipeline-method">${escapeHtml(method)}</span>
+          <div class="anomaly-pipeline-basis-list">
+            ${basisItems
+              .map((item) => (
+                `<div class="anomaly-pipeline-basis-item">${escapeHtml(item)}</div>`
+              ))
+              .join("")}
+          </div>
+        </div>
+      </div>
+      <div class="anomaly-pipeline-step">
+        <span class="anomaly-pipeline-step-label">异常处置</span>
+        <div class="anomaly-pipeline-copy">
+          <span class="anomaly-disposal-method">${escapeHtml(disposalText)}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function addAnomalyEvent(event) {
   const empty = elements.anomalyList.querySelector(".empty-state");
   if (empty) {
@@ -4343,14 +6002,26 @@ function addAnomalyEvent(event) {
     row.classList.add("material-event");
   }
   const typeLabel = EVENT_TEXT[event.type] || event.type;
-  row.innerHTML = `
-    <span class="event-time">T+${formatTime(event.timestamp)}</span>
-    <i class="event-dot"></i>
-    <div class="event-copy">
-      <strong>${escapeHtml(typeLabel)}</strong>
-      <span>${escapeHtml(eventDescription(event))}</span>
-    </div>
-  `;
+  if (event.type === "MachineAnomalyEvent") {
+    row.classList.add("machine-anomaly-pipeline-row");
+    row.innerHTML = `
+      <span class="event-time">T+${formatTime(event.timestamp)}</span>
+      <i class="event-dot"></i>
+      <div class="event-copy">
+        <strong>${escapeHtml(typeLabel)}</strong>
+        ${buildMachineAnomalyEventMarkup(event)}
+      </div>
+    `;
+  } else {
+    row.innerHTML = `
+      <span class="event-time">T+${formatTime(event.timestamp)}</span>
+      <i class="event-dot"></i>
+      <div class="event-copy">
+        <strong>${escapeHtml(typeLabel)}</strong>
+        <span>${escapeHtml(eventDescription(event))}</span>
+      </div>
+    `;
+  }
   elements.anomalyList.prepend(row);
   while (elements.anomalyList.children.length > 320) {
     elements.anomalyList.lastElementChild.remove();
@@ -4446,28 +6117,39 @@ function setStatus(status) {
 
 const REOPTIMIZERS = {
   greedy: {
-    endpoint: "/api/greedy-reoptimize",
+    endpoint: "/api/reoptimize/greedy",
     label: "Greedy",
     buttonLabel: "Greedy 重调度",
     busyLabel: "Greedy 重调度中...",
     payload: {},
   },
   mofjsp: {
-    endpoint: "/api/reoptimize",
+    endpoint: "/api/reoptimize/drl",
     label: "DRL",
     buttonLabel: "DRL 重调度",
     busyLabel: "DRL 重调度中...",
     payload: { num_samples: 1, seed: 0 },
   },
+  lns: {
+    endpoint: "/api/reoptimize/lns",
+    label: "LNS",
+    buttonLabel: "LNS 重调度",
+    busyLabel: "LNS 重调度中...",
+    payload: {
+      num_samples: 2,
+      seed: 42,
+      timeout: 60,
+    },
+  },
   hls: {
-    endpoint: "/api/hls-reoptimize",
+    endpoint: "/api/reoptimize/hls",
     label: "HLS",
     buttonLabel: "HLS 重调度",
     busyLabel: "HLS 重调度中...",
     payload: { seed: 0 },
   },
   influence_aware: {
-    endpoint: "/api/influence-aware-reoptimize",
+    endpoint: "/api/reoptimize/iac",
     label: "IAC",
     buttonLabel: "IAC 重调度",
     busyLabel: "IAC 重调度中...",
@@ -4934,7 +6616,7 @@ async function loadDatasets() {
     for (const dataset of result.datasets) {
       const option = document.createElement("option");
       option.value = dataset.id;
-      option.textContent = dataset.label;
+      option.textContent = datasetDisplayLabel(dataset);
       option.title = dataset.id;
       option.selected = dataset.id === result.default_dataset;
       elements.datasetSelect.append(option);
@@ -5289,6 +6971,42 @@ elements.materialBoardTab.addEventListener(
   "click",
   () => setDashboardTab("material-board"),
 );
+elements.knowledgeGraphTab.addEventListener(
+  "click",
+  () => setDashboardTab("knowledge-graph"),
+);
+elements.knowledgeGraphSeverityFilter.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-severity]");
+  if (!button || button.disabled) {
+    return;
+  }
+  setKnowledgeGraphSeverityFilter(button.dataset.severity);
+});
+elements.knowledgeGraphSearch.addEventListener(
+  "input",
+  handleKnowledgeGraphSearch,
+);
+elements.knowledgeGraphSearch.addEventListener(
+  "search",
+  handleKnowledgeGraphSearch,
+);
+elements.knowledgeGraphSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    clearKnowledgeGraphSearch();
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    handleKnowledgeGraphSearch(event);
+  }
+});
+elements.knowledgeGraphSearchClear.addEventListener(
+  "click",
+  clearKnowledgeGraphSearch,
+);
+elements.knowledgeGraphFitButton.addEventListener("click", () => {
+  renderKnowledgeGraphCurrentView();
+});
 elements.startButton.addEventListener("click", startSimulation);
 elements.autoJobSubmit.addEventListener(
   "change",
@@ -5318,6 +7036,10 @@ elements.hlsModelTab.addEventListener(
   "click",
   () => setModelTestTab("hls"),
 );
+elements.lnsModelTab.addEventListener(
+  "click",
+  () => setModelTestTab("lns"),
+);
 elements.constructionModelTab.addEventListener(
   "click",
   () => setModelTestTab("construction"),
@@ -5343,6 +7065,14 @@ elements.runAnomalyModelTestButton.addEventListener(
 elements.runHlsModelTestButton.addEventListener(
   "click",
   runHlsModelTest,
+);
+elements.lnsTestDatasetSelect.addEventListener("change", () => {
+  resetModelTestResult();
+  setModelTestStatus("等待测试", "idle");
+});
+elements.runLnsModelTestButton.addEventListener(
+  "click",
+  runLnsModelTest,
 );
 elements.constructionTestDatasetSelect.addEventListener("change", () => {
   resetModelTestResult();
@@ -5438,6 +7168,9 @@ window.addEventListener("resize", () => {
   resizeMachineCharts();
   resizeHlsGanttChart();
   resizeAnomalyTestCharts();
+  if (app.knowledgeGraphChart) {
+    app.knowledgeGraphChart.resize();
+  }
 });
 elements.timelineBody.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "PageDown") {

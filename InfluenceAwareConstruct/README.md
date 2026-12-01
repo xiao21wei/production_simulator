@@ -108,18 +108,21 @@ The simulator exposes this entry point through:
 
 ```text
 POST /api/model-test/construction
-POST /api/influence-aware-reoptimize
-POST /api/construction-reoptimize
+POST /api/reoptimize/iac
 ```
 
 The model-test endpoint returns the complete construction result for visual
-inspection. Reoptimization endpoints apply the generated machine assignments
-only to pending and scheduled operations in the selected process; the
+inspection. The reoptimization endpoint applies the generated machine
+assignments only to pending and scheduled operations in the selected process; the
 simulator then recalculates transport, waiting and processing times from the
 current simulation state. When manual reoptimization changes machine
 assignments, the simulator remains paused while the dashboard animates each
 operation from its pre-schedule pending-queue slot to its post-schedule slot,
 then resumes only after the animation-complete acknowledgement.
+
+`/api/influence-aware-reoptimize` and `/api/construction-reoptimize` were
+removed from the simulator. The active IAC implementation is
+`iac_reoptimize` in `simulator/reoptimization.py`.
 
 ## Reproduce the ten-instance report table
 

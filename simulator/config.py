@@ -122,6 +122,100 @@ def _validate_config(config):
         raise ValueError("anomaly_handling must be a JSON object.")
     if not isinstance(anomaly_handling.get("enabled", False), bool):
         raise ValueError("anomaly_handling.enabled must be a boolean.")
+    disposal_mode = anomaly_handling.get(
+        "disposal_mode",
+        "knowledge_graph",
+    )
+    allowed_disposal_modes = {
+        "knowledge_graph",
+        "type_mapping",
+    }
+    if (
+        not isinstance(disposal_mode, str)
+        or disposal_mode.strip().lower() not in allowed_disposal_modes
+    ):
+        raise ValueError(
+            "anomaly_handling.disposal_mode must be one of: "
+            "knowledge_graph, type_mapping."
+        )
+    long_failure_method = anomaly_handling.get(
+        "long_failure_reoptimization_method",
+        "DRL",
+    )
+    allowed_long_failure_methods = {
+        "DRL",
+        "LNS",
+        "HLS",
+        "IAC",
+        "GREEDY",
+    }
+    if (
+        not isinstance(long_failure_method, str)
+        or not long_failure_method.strip()
+        or long_failure_method.strip().upper()
+        not in allowed_long_failure_methods
+    ):
+        raise ValueError(
+            "anomaly_handling.long_failure_reoptimization_method must be one of: "
+            "DRL, LNS, HLS, IAC, Greedy."
+        )
+
+    drl_lns = config.get("drl_lns")
+    if drl_lns is not None:
+        if not isinstance(drl_lns, dict):
+            raise ValueError("drl_lns must be a JSON object.")
+        for key in (
+            "solver_root",
+            "config_path",
+            "model_path",
+            "lns_policy_path",
+        ):
+            if key in drl_lns and (
+                not isinstance(drl_lns[key], str)
+                or not drl_lns[key]
+            ):
+                raise ValueError(
+                    f"drl_lns.{key} must be a non-empty string."
+                )
+        if "python_executable" in drl_lns and drl_lns[
+            "python_executable"
+        ] is not None and (
+            not isinstance(drl_lns["python_executable"], str)
+            or not drl_lns["python_executable"]
+        ):
+            raise ValueError(
+                "drl_lns.python_executable must be null or a non-empty string."
+            )
+        if "num_samples" in drl_lns and (
+            not isinstance(drl_lns["num_samples"], int)
+            or isinstance(drl_lns["num_samples"], bool)
+            or drl_lns["num_samples"] < 1
+        ):
+            raise ValueError(
+                "drl_lns.num_samples must be a positive integer."
+            )
+        if "seed" in drl_lns and (
+            not isinstance(drl_lns["seed"], int)
+            or isinstance(drl_lns["seed"], bool)
+            or drl_lns["seed"] < 0
+        ):
+            raise ValueError(
+                "drl_lns.seed must be a non-negative integer."
+            )
+        if "allow_cross_scale" in drl_lns and not isinstance(
+            drl_lns["allow_cross_scale"],
+            bool,
+        ):
+            raise ValueError(
+                "drl_lns.allow_cross_scale must be a boolean."
+            )
+        if "timeout" in drl_lns:
+            _require_positive_number(drl_lns, "timeout", "drl_lns")
+        if "lns_options" in drl_lns and not isinstance(
+            drl_lns["lns_options"],
+            dict,
+        ):
+            raise ValueError("drl_lns.lns_options must be a JSON object.")
 
     visualization = config.get("visualization", {})
     if not isinstance(visualization, dict):
@@ -143,13 +237,6 @@ def _validate_config(config):
         or not visualization["host"]
     ):
         raise ValueError("visualization.host must be a non-empty string.")
-    if "public_host" in visualization and (
-        not isinstance(visualization["public_host"], str)
-        or not visualization["public_host"]
-    ):
-        raise ValueError(
-            "visualization.public_host must be a non-empty string."
-        )
     if "port" in visualization and (
         not isinstance(visualization["port"], int)
         or isinstance(visualization["port"], bool)

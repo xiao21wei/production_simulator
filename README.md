@@ -38,7 +38,9 @@ python --version
 | `simulation.material_replenishment_lead_time` | 物料补料到恢复的到达时间，默认 `20.0` 仿真时间单位 |
 | `simulation.material_replenishment_target_factor` | 补料阈值相对当前工序需求的倍数，默认 `3.0` |
 | `anomaly_handling.enabled` | 是否启用设备异常处置，默认 `true` |
-| `visualization.public_host` | 控制台输出的对外访问主机名或 IP；为空时自动探测本地地址 |
+| `anomaly_handling.long_failure_reoptimization_method` | 长故障自动重调度方法，可选 `DRL`、`LNS`、`HLS`、`IAC`、`Greedy`，默认 `Greedy` |
+| `drl_lns.*` | DRL-LNS 求解器路径、采样数、随机种子、超时与 LNS 搜索参数 |
+| `drl_lns.lns_options` | LNS 迭代次数、销毁比例、三目标权重、接受策略等参数 |
 | `visualization.speed` | Web 动画使用的默认倍速 |
 | `visualization.display_percent` | 中央看板显示比例，范围 25–300，默认 100 |
 | `detection_data.base_url` | 流式异常检测服务地址 |
@@ -71,7 +73,8 @@ python --version
 默认实例为 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs`。同名的
 `datasets/add/*.fjs` 保存加工能耗和运输矩阵，
 `datasets/delivery_cost/*.fjs` 保存优先级、就绪时间、交付时间、
-提前成本和延期成本。加载器会自动按文件名关联三份数据；DRL/HLS 请求时会
+提前成本和延期成本。加载器会自动按文件名关联三份数据；DRL/LNS/HLS/IAC
+请求时会
 自动把交付字段重新拼装为模型需要的附加数据格式。
 
 四工艺交付时间按完整工艺链计算，包括各阶段平均加工时间、阶段内运输时间、
@@ -150,7 +153,7 @@ Web 时间轴会在发生缺料的机器上显示整条轨道橙红报警背景�
 该 Job 会重新进入相应工艺的批量调度，重新计算运输、等待和加工时间。
 
 Web 的 `plan_revision` 只在机器分配或计划结构发生变化时递增。批次排程、
-插单、取消订单、DRL/HLS 重调度引起的版本变化只增量刷新受影响的待加工队列
+插单、取消订单以及 Greedy/DRL/LNS/HLS/IAC 重调度引起的版本变化只增量刷新受影响的待加工队列
 和运输段，不再重建整张时间轴。只有首次启动、切换工艺及设备异常/恢复事件
 需要完整重建；普通工序开始、完成和运输状态更新仅刷新对应机器。
 
@@ -301,11 +304,41 @@ curl -X POST http://127.0.0.1:8000/api/construction \
 `InfluenceAwareConstruct/build/influence_aware_scheduler`，也可以通过
 环境变量 `INFLUENCE_AWARE_SCHEDULER_BIN` 指定可执行文件。
 
-模型测试页新增“IAC 调度模型”标签页。选择数据集和构造方法后点击
+模型测试页按“异常检测模型、IAC 调度模型、HLS 调度模型、LNS 调度模型”
+顺序提供四个标签页。LNS 标签页选择数据集后
+可设置候选采样数、随机种子、总计算时间和最大迭代次数；默认总预算为
+60 秒，并通过 `POST /api/model-test/lns` 执行：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-test/lns \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
+    "process_id": 1,
+    "num_samples": 2,
+    "seed": 42,
+    "timeout": 60,
+    "max_iters": 2000
+  }'
+```
+
+LNS 测试结果摘要只显示模型优化后的五个关键值：
+
+- Makespan。
+- 总能耗。
+- 交付成本。
+- 最终方案 HV。
+- 计算时间，四舍五入为整数秒。
+
+HV 来自 DRL-LNS 输出的 `hv_final`。测试结果仍绘制最终方案甘特图，彩色条
+表示加工，橙黄色条表示根据 `datasets/add` 运输时间矩阵计算的跨机运输。
+
+IAC 标签页选择数据集和构造方法后点击
 “运行测试”；页面固定使用所选实例的冲压工艺（`process_id=1`），并调用
-`POST /api/model-test/construction`，展示
-Makespan、交付成本、总能耗、加工时间、运输时间、作业/机器/工序数量，
-并使用与 HLS 测试相同的甘特图组件展示各机器工序顺序和起止时间：
+`POST /api/model-test/construction`。结果摘要只展示构造方法、Makespan、
+交付成本、总能耗和作业/机器/工序数量，并使用与 HLS 测试相同的甘特图组件
+展示各机器工序顺序和起止时间。IAC 的运输段同样读取 `datasets/add`
+运输时间矩阵，并以橙黄色条显示：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/model-test/construction \
@@ -323,7 +356,7 @@ curl -X POST http://127.0.0.1:8000/api/model-test/construction \
 
 ```bash
 curl -X POST \
-  http://127.0.0.1:8000/api/influence-aware-reoptimize \
+  http://127.0.0.1:8000/api/reoptimize/iac \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 1,
@@ -371,13 +404,25 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
 
 ### 方式一：调用算法专用接口
 
+五类重调度实现统一位于 `simulator/reoptimization.py`，Web 页面分别调用：
+
+| 算法 | API |
+| --- | --- |
+| Greedy | `POST /api/reoptimize/greedy` |
+| DRL | `POST /api/reoptimize/drl` |
+| HLS | `POST /api/reoptimize/hls` |
+| IAC | `POST /api/reoptimize/iac` |
+| LNS | `POST /api/reoptimize/lns` |
+
+旧版算法专用接口已移除，上述五个路径是唯一可用的直连重调度 API。
+
 #### Greedy
 
 内置快速机贪心默认用于 Web 手动重调度。它会把所选工艺中所有
 `pending` 和 `scheduled` 工序分配到当前可用且加工时间最短的机器：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/greedy-reoptimize \
+curl -X POST http://127.0.0.1:8000/api/reoptimize/greedy \
   -H 'Content-Type: application/json' \
   -d '{"process_id": 2}'
 ```
@@ -390,7 +435,7 @@ curl -X POST http://127.0.0.1:8000/api/greedy-reoptimize \
 DRL 使用 `mofjsp/model.pt` 优化待加工工序：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize \
+curl -X POST http://127.0.0.1:8000/api/reoptimize/drl \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 2,
@@ -417,12 +462,72 @@ DRL 接口正在进行加工的工序保留原机器和实际开始时间，已�
 响应中的 `moved_operations` 列出换机任务；`processing_operations` 列出
 保持原位、正在加工的任务。
 
+#### LNS（底层为 DRL-LNS）
+
+`simulator/drl_lns.py` 将 `DRL-LNS-code` 的多目标 FJSP 求解流程封装为
+`solve_drl_lns` 函数；`simulator/reoptimization.py` 中的 `lns_reoptimize`
+负责把它接入模拟器的统一重调度流程。函数接收测试实例的 `raw_file` 路径，
+并自动关联同名的
+`datasets/add` 和 `datasets/delivery_cost` 文件；调用求解器前会将交付字段
+合并进模型所需的附加数据。
+
+```python
+from simulator.drl_lns import solve_drl_lns
+
+result = solve_drl_lns(
+    "datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs",
+    num_samples=2,
+    seed=42,
+    timeout=60,
+    lns_options={
+        "max_iters": 2000,
+        "weights": {
+            "makespan": 1.0,
+            "energy": 1.0,
+            "penalty": 1.0,
+        },
+        "repair_mode": "hybrid",
+        "use_drl_accept": True,
+    },
+)
+```
+
+`lns_options` 支持 `max_iters`、`destroy_fraction`、
+`destroy_fraction_boost`、`weights`、`accept_mode`、`elite_size`、
+`no_improve_restart`、`repair_mode`、`drl_repair_every`、
+`intensification_passes`、`intensification_max_targets`、`polish` 等
+`LNSConfig` 字段。默认值来自 `simulator_config.json → drl_lns`，没有覆盖
+的字段继续使用 `DRL-LNS-code/config_lns_benchmark.json`。
+
+仿真运行期间调用：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/reoptimize/lns \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "process_id": 1,
+    "num_samples": 2,
+    "seed": 42,
+    "timeout": 60,
+    "max_iters": 2000
+  }'
+```
+
+接口返回 `drl_lns_objectives`（makespan、energy、penalty）和
+`drl_lns_delivery_cost`。求解器给出的完整静态调度只用于选择机器分配；
+模拟器从当前时刻重新计算运输、等待、开始和结束时间，因此响应中的
+`drl_lns_schedule_times_used=false`。页面“重调度方式”下拉框中也提供
+`LNS` 选项。实时监控页面发起的 LNS 请求将整个求解子进程限制为 `60` 秒；
+该预算是 DRL 初始解生成与 LNS 搜索的总时间，不包含模型加载和结果写入；
+LNS 搜索不再单独设置时间上限。直接 API 调用仍可通过 `timeout` 自定义
+该总计算时间上限。
+
 #### HLS
 
 HLS 使用 `HLS_test` 中的 makespan 优化器选择待加工工序的加工机器：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/hls-reoptimize \
+curl -X POST http://127.0.0.1:8000/api/reoptimize/hls \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 2,
@@ -454,6 +559,9 @@ HLS 求解器需要完整的静态 FJSP 实例，因此请求使用当前数据�
 
 - `method=Greedy`：`config` 必须为空；使用内置快速机贪心。
 - `method=DRL`：`config` 支持 `num_samples`、`seed`。
+- `method=LNS`（兼容 `DRL-LNS`、`DRL_LNS` 或 `DRLLNS`）：`config`
+  支持 `num_samples`、`seed`、`timeout` 和 DRL-LNS `lns_options` 中的
+  搜索参数。
 - `method=HLS`：`config` 支持 `seed`、`total_time_seconds`、
   `search_mode`、`random_strategy`、`max_repeat_count`、
   `max_iter_count`、`population_size`、`tabu_length`。
@@ -613,7 +721,7 @@ curl -X POST http://127.0.0.1:8000/api/orders/cancel \
    `canceled_orders` 列表。
 5. 如果取消的工序位于某台机器队列首位，自动为下一道有效工序补建启动
    事件，保证其他 Job 继续运行。
-6. 后续 DRL/HLS 或插单重调度不会重新分配已取消的工序。
+6. 后续 Greedy/DRL/LNS/HLS/IAC 或插单重调度不会重新分配已取消的工序。
 7. 已完成 Job 也可以转为已取消；已有工序的加工记录会保留，但对应 Order
    会从 `finished_queue` 移入 `canceled_orders`。
 8. 取消完成后自动调用与动态插单相同的模拟器内置贪心启发式：剩余未完成
@@ -1050,13 +1158,13 @@ python run.py
 启动后会首先输出 Web 地址：
 
 ```text
-WEB_DASHBOARD=http://152.136.171.71:8000
+WEB_DASHBOARD=http://<当前服务器IP>:8000
 ```
 
-运行期间浏览器访问：
+其中服务器 IP 在每次启动时自动探测，无需手工配置。运行期间浏览器访问：
 
 ```text
-http://152.136.171.71:8000
+http://<当前服务器IP>:8000
 ```
 
 页面左侧先按提交时间戳显示订单列表，订单内展示该批次全部 Job；下方按

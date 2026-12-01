@@ -18,15 +18,33 @@ class SimulatorConfigTest(unittest.TestCase):
         self.assertTrue(
             config["anomaly_handling"]["enabled"]
         )
+        self.assertEqual(
+            config["anomaly_handling"][
+                "long_failure_reoptimization_method"
+            ],
+            "Greedy",
+        )
+        self.assertEqual(
+            config["drl_lns"]["num_samples"],
+            2,
+        )
+        self.assertEqual(
+            config["drl_lns"]["timeout"],
+            60,
+        )
+        self.assertNotIn(
+            "time_limit_sec",
+            config["drl_lns"]["lns_options"],
+        )
+        self.assertTrue(
+            config["drl_lns"]["lns_options"]["use_drl_accept"]
+        )
         self.assertEqual(config["visualization"]["speed"], 2.0)
         self.assertEqual(
             config["visualization"]["display_percent"], 100
         )
         self.assertEqual(config["visualization"]["host"], "0.0.0.0")
-        self.assertEqual(
-            config["visualization"]["public_host"],
-            "152.136.171.71",
-        )
+        self.assertNotIn("public_host", config["visualization"])
         self.assertEqual(config["visualization"]["port"], 8000)
         self.assertEqual(
             config["detection_data"]["base_url"],
@@ -138,6 +156,36 @@ class SimulatorConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_simulator_config(custom_path)
 
+    def test_invalid_long_failure_reoptimization_method_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_path = (
+                Path(temp_dir) / "invalid-long-failure-method.json"
+            )
+            config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
+            config["anomaly_handling"][
+                "long_failure_reoptimization_method"
+            ] = "UNKNOWN"
+            custom_path.write_text(json.dumps(config), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_simulator_config(custom_path)
+
+    def test_all_supported_long_failure_methods_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_path = Path(temp_dir) / "long-failure-method.json"
+            config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
+            for method in ("DRL", "LNS", "HLS", "IAC", "Greedy"):
+                config["anomaly_handling"][
+                    "long_failure_reoptimization_method"
+                ] = method
+                custom_path.write_text(json.dumps(config), encoding="utf-8")
+                self.assertEqual(
+                    load_simulator_config(custom_path)["anomaly_handling"][
+                        "long_failure_reoptimization_method"
+                    ],
+                    method,
+                )
+
     def test_invalid_process_stage_batch_window_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             custom_path = Path(temp_dir) / "invalid-batch-window.json"
@@ -178,12 +226,15 @@ class SimulatorConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_simulator_config(custom_path)
 
-    def test_invalid_public_host_is_rejected(self):
+    def test_invalid_drl_lns_num_samples_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            custom_path = Path(temp_dir) / "invalid-public-host.json"
+            custom_path = Path(temp_dir) / "invalid-drl-lns.json"
             config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
-            config["visualization"]["public_host"] = ""
-            custom_path.write_text(json.dumps(config), encoding="utf-8")
+            config["drl_lns"]["num_samples"] = 0
+            custom_path.write_text(
+                json.dumps(config),
+                encoding="utf-8",
+            )
 
             with self.assertRaises(ValueError):
                 load_simulator_config(custom_path)

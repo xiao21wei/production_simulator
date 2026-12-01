@@ -384,6 +384,7 @@ class MachineAnomalyTest(unittest.TestCase):
         manager.selected_source = manager.datasets_by_id[
             manager.default_dataset_id
         ]
+        manager.long_failure_reoptimization_method = "DRL"
         manager.state.prepare(5)
         manager.state.selected_dataset = {
             "id": manager.default_dataset_id,
@@ -468,6 +469,40 @@ class MachineAnomalyTest(unittest.TestCase):
             ],
             "DRL",
         )
+
+    def test_long_failure_uses_configured_greedy(self):
+        simulator, task = self._processing_simulator()
+        machine_id = task.assigned_machine
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+            anomaly_handling_enabled=True,
+        )
+        manager.simulator = simulator
+        manager.selected_source = manager.datasets_by_id[
+            manager.default_dataset_id
+        ]
+        manager.long_failure_reoptimization_method = "Greedy"
+        manager.state.prepare(5)
+        manager.state.set_running(simulator)
+
+        result = manager.handle_machine_anomaly(
+            machine_id,
+            "long_failure",
+            30,
+        )
+
+        self.assertEqual(result["reschedule_method"], "Greedy")
+        self.assertEqual(result["optimizer"], "greedy")
+        self.assertEqual(
+            simulator.machines[machine_id].machine_status,
+            "failed",
+        )
+        self.assertFalse(
+            simulator.machines[machine_id].pending_operations
+        )
+        self.assertEqual(manager.state.status, "running")
 
     def test_long_failure_defers_single_machine_task_until_recovery(self):
         simulator = Simulator(realtime=False)

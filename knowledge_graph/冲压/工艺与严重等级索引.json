@@ -1,0 +1,329 @@
+{
+  "description": "冲压液压机动力与控制回路事件分级与管控",
+  "processes": {
+    "Stamping": "冲压"
+  },
+  "severityPolicy": {
+    "L1": {
+      "number": 1,
+      "name": "轻微",
+      "definition": "计划或局部支持条件的偏差，尚未确认生产中断或产品不合格，允许发布前纠正。"
+    },
+    "L2": {
+      "number": 2,
+      "name": "一般",
+      "definition": "已影响局部设备、任务、物料或支持条件，需要隔离、调整或受控恢复。"
+    },
+    "L3": {
+      "number": 3,
+      "name": "严重",
+      "definition": "产品质量判定、关键工序或重要追溯及授权条件受到明显影响，需专项处置和复核。"
+    },
+    "L4": {
+      "number": 4,
+      "name": "重大",
+      "definition": "关键安全功能失效或存在重大人身、火灾等潜在后果，相关资源须保持受控，不能仅因调度需求恢复。"
+    }
+  },
+  "matrixApplicable": {
+    "Stamping": {
+      "L1": 3,
+      "L3": 3,
+      "L2": 3,
+      "L4": 1
+    }
+  },
+  "matrixDirectOnly": {
+    "Stamping": {
+      "L1": 3,
+      "L3": 3,
+      "L2": 3,
+      "L4": 1
+    }
+  },
+  "uniqueCases": 10,
+  "cases": [
+    {
+      "caseID": "CASE-20261113-98001",
+      "name": "冷却器冷却效率降低",
+      "candidateID": "Cooler_20",
+      "sourceLabel": "Cooler_20",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "换模后空载准备阶段发现液压状态偏差，尚未投入板料",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-98002",
+      "name": "冷却器冷却功能接近失效",
+      "candidateID": "Cooler_3",
+      "sourceLabel": "Cooler_3",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "异常期间的冲压件已有转序，相关件成形质量需要复验",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-98003",
+      "name": "换向阀切换轻度滞后",
+      "candidateID": "Valve_90",
+      "sourceLabel": "Valve_90",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "换模后空载准备阶段发现液压状态偏差，尚未投入板料",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-98004",
+      "name": "换向阀切换严重滞后",
+      "candidateID": "Valve_80",
+      "sourceLabel": "Valve_80",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "当前压机单元暂停，工位内在制件和模具均可界定",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-98005",
+      "name": "换向阀切换功能接近失效",
+      "candidateID": "Valve_73",
+      "sourceLabel": "Valve_73",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L4",
+      "severityLevel": 4,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "独立验证发现安全保持或停止功能失效，设备进入安全隔离",
+      "previousSeverityLevel": 4,
+      "riskPriorityNumber": 16
+    },
+    {
+      "caseID": "CASE-20261113-98006",
+      "name": "液压泵轻度内泄",
+      "candidateID": "Pump_1",
+      "sourceLabel": "Pump_1",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "当前压机单元暂停，工位内在制件和模具均可界定",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-98007",
+      "name": "液压泵严重内泄",
+      "candidateID": "Pump_2",
+      "sourceLabel": "Pump_2",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "异常期间的冲压件已有转序，相关件成形质量需要复验",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    },
+    {
+      "caseID": "CASE-20261113-98008",
+      "name": "蓄能器充压状态轻度降低",
+      "candidateID": "Accumulator_115",
+      "sourceLabel": "Accumulator_115",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "换模后空载准备阶段发现液压状态偏差，尚未投入板料",
+      "previousSeverityLevel": 1,
+      "riskPriorityNumber": 4
+    },
+    {
+      "caseID": "CASE-20261113-98009",
+      "name": "蓄能器充压状态显著降低",
+      "candidateID": "Accumulator_100",
+      "sourceLabel": "Accumulator_100",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "当前压机单元暂停，工位内在制件和模具均可界定",
+      "previousSeverityLevel": 2,
+      "riskPriorityNumber": 8
+    },
+    {
+      "caseID": "CASE-20261113-98010",
+      "name": "蓄能器充压状态接近失效",
+      "candidateID": "Accumulator_90",
+      "sourceLabel": "Accumulator_90",
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Stamping"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "冲压液压机动力与控制回路",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
+      "severityAssessmentBasis": "异常期间的冲压件已有转序，相关件成形质量需要复验",
+      "previousSeverityLevel": 3,
+      "riskPriorityNumber": 12
+    }
+  ],
+  "representativeSchedulingScenarios": [
+    {
+      "processStage": "Stamping",
+      "severityGrade": "L1",
+      "caseID": "CASE-20261113-98001",
+      "name": "冷却器冷却效率降低",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "换模后空载准备阶段发现液压状态偏差，尚未投入板料。暂缓首件，复核液压站及压机准备状态。"
+    },
+    {
+      "processStage": "Stamping",
+      "severityGrade": "L2",
+      "caseID": "CASE-20261113-98004",
+      "name": "换向阀切换严重滞后",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "当前压机单元暂停，工位内在制件和模具均可界定。隔离相关液压支路，锁定本工位任务，安排受控复测。"
+    },
+    {
+      "processStage": "Stamping",
+      "severityGrade": "L3",
+      "caseID": "CASE-20261113-98002",
+      "name": "冷却器冷却功能接近失效",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "异常期间的冲压件已有转序，相关件成形质量需要复验。按冲次和料批隔离在制件，追溯已转序件并安排尺寸及外观复检。"
+    },
+    {
+      "processStage": "Stamping",
+      "severityGrade": "L4",
+      "caseID": "CASE-20261113-98005",
+      "name": "换向阀切换功能接近失效",
+      "assignmentKind": "DirectProcess",
+      "scenarioBindingCondition": "独立验证发现安全保持或停止功能失效，设备进入安全隔离。停止进入该压机的生产任务，维持隔离，完成专项安全功能验证后审批复机。"
+    }
+  ],
+  "sourceLabelToCases": {
+    "Cooler_20": [
+      "CASE-20261113-98001"
+    ],
+    "Cooler_3": [
+      "CASE-20261113-98002"
+    ],
+    "Valve_90": [
+      "CASE-20261113-98003"
+    ],
+    "Valve_80": [
+      "CASE-20261113-98004"
+    ],
+    "Valve_73": [
+      "CASE-20261113-98005"
+    ],
+    "Pump_1": [
+      "CASE-20261113-98006"
+    ],
+    "Pump_2": [
+      "CASE-20261113-98007"
+    ],
+    "Accumulator_115": [
+      "CASE-20261113-98008"
+    ],
+    "Accumulator_100": [
+      "CASE-20261113-98009"
+    ],
+    "Accumulator_90": [
+      "CASE-20261113-98010"
+    ]
+  },
+  "sourceLabelMapping": {
+    "Cooler": {
+      "profileColumn": 1,
+      "normalValue": 100,
+      "anomalyValues": {
+        "20": "Cooler_20",
+        "3": "Cooler_3"
+      }
+    },
+    "Valve": {
+      "profileColumn": 2,
+      "normalValue": 100,
+      "anomalyValues": {
+        "90": "Valve_90",
+        "80": "Valve_80",
+        "73": "Valve_73"
+      }
+    },
+    "Pump": {
+      "profileColumn": 3,
+      "normalValue": 0,
+      "anomalyValues": {
+        "1": "Pump_1",
+        "2": "Pump_2"
+      }
+    },
+    "Accumulator": {
+      "profileColumn": 4,
+      "normalValue": 130,
+      "anomalyValues": {
+        "115": "Accumulator_115",
+        "100": "Accumulator_100",
+        "90": "Accumulator_90"
+      }
+    }
+  }
+}

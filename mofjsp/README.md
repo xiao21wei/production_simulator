@@ -34,6 +34,17 @@
 
 部署服务类名为 `FJSPDeploymentService`，API 方法名为 `schedule`。每次请求输入一个 FJSP 实例的原始文件文本和附加信息文件文本，服务使用 DRL-S 随机采样生成多条调度轨迹，在全部可行候选中选择综合目标最优的方案并返回。
 
+当前生产调度模拟器通过
+`simulator/reoptimization.py` 的 `drl_reoptimize` 调用该模型，页面和 API
+入口为：
+
+```text
+POST /api/reoptimize/drl
+```
+
+旧的 `/api/reoptimize` 已移除。模拟器只应用 DRL 返回的机器分配，运输和
+工序时间从当前仿真状态重新计算。
+
 三个优化目标均为越小越好：
 
 - `makespan`：最大完工时间。

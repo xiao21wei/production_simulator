@@ -22,11 +22,40 @@
     "material_replenishment_target_factor": 3.0
   },
   "anomaly_handling": {
-    "enabled": true
+    "enabled": true,
+    "disposal_mode": "knowledge_graph",
+    "long_failure_reoptimization_method": "Greedy"
+  },
+  "drl_lns": {
+    "solver_root": "DRL-LNS-code",
+    "config_path": "DRL-LNS-code/config_lns_benchmark.json",
+    "python_executable": null,
+    "num_samples": 2,
+    "seed": 42,
+    "allow_cross_scale": true,
+    "timeout": 60,
+    "lns_options": {
+      "max_iters": 2000,
+      "destroy_fraction": 0.25,
+      "destroy_fraction_boost": 0.4,
+      "weights": {
+        "makespan": 1.0,
+        "energy": 1.0,
+        "penalty": 1.0
+      },
+      "accept_mode": "mo_total_vs_init",
+      "use_drl_accept": true,
+      "elite_size": 16,
+      "no_improve_restart": 50,
+      "repair_mode": "hybrid",
+      "drl_repair_every": 10,
+      "intensification_passes": 5,
+      "intensification_max_targets": 20,
+      "polish": true
+    }
   },
   "visualization": {
     "host": "0.0.0.0",
-    "public_host": "152.136.171.71",
     "port": 8000,
     "speed": 2.0,
     "display_percent": 100

@@ -311,11 +311,21 @@ class MachineAnomalyEvent(BaseEvent):
         machine_id,
         anomaly_type,
         duration,
+        disposal_method=None,
+        insert_source=None,
+        knowledge_decision=None,
     ):
         super().__init__(id, timestamp)
         self.machine_id = int(machine_id)
         self.anomaly_type = anomaly_type
         self.duration = float(duration)
+        self.disposal_method = (
+            None if disposal_method is None else str(disposal_method)
+        )
+        self.insert_source = (
+            None if insert_source is None else str(insert_source)
+        )
+        self.knowledge_decision = knowledge_decision
         self.machine_status = None
         self.result = None
 
@@ -328,11 +338,19 @@ class MachineRecoveryEvent(BaseEvent):
         machine_id,
         anomaly_type,
         anomaly_started_at=None,
+        disposal_method=None,
+        insert_source=None,
     ):
         super().__init__(id, timestamp)
         self.machine_id = machine_id
         self.anomaly_type = anomaly_type
         self.anomaly_started_at = anomaly_started_at
+        self.disposal_method = (
+            None if disposal_method is None else str(disposal_method)
+        )
+        self.insert_source = (
+            None if insert_source is None else str(insert_source)
+        )
         self.machine_status = None
         self.result = None
 

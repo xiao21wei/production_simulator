@@ -55,7 +55,7 @@ Problem，FJSP）的混合搜索求解器。实例包含多个作业，每个作
 
 ## 1. 数据格式核对结论
 
-当前 HLS C++ 加载器能够读取 `datasets/datasets/raw/*.fjs` 的主体格式：
+当前 HLS C++ 加载器能够读取 `datasets/raw/*.fjs` 的主体格式：
 
 ```text
 num_jobs num_machines metadata
@@ -124,6 +124,16 @@ HLS_test/
 
 服务类为 `HLSDeploymentService`，API 为 `schedule`。必填字段是 `raw_lines`；`additional_lines` 可选，仅用于配对数据校验。
 
+在当前生产调度模拟器中，HLS 重调度统一由
+`simulator/reoptimization.py` 的 `hls_reoptimize` 调用，页面和 API 入口为：
+
+```text
+POST /api/reoptimize/hls
+```
+
+旧的 `/api/hls-reoptimize` 已移除。模拟器只采用 HLS 返回的机器分配，
+开始/结束时间、运输时间及其他目标均由模拟器重新计算。
+
 未提供 `total_time_seconds` 时，默认使用 `20` 秒搜索预算。快速连通性测试可以在请求中显式传入更小值；需要更充分的搜索时，也可以在允许范围内手动提高该值。
 
 ```json
@@ -134,7 +144,9 @@ HLS_test/
 }
 ```
 
-`test_input.json` 已使用 `datasets/datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs` 的真实文件内容，并未设置 `total_time_seconds`，因此测试会实际使用 20 秒默认预算。
+`test_input.json` 已使用 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs`
+的真实文件内容，并未设置 `total_time_seconds`，因此测试会实际使用 20 秒
+默认预算。
 
 返回内容包括：
 
@@ -148,7 +160,7 @@ HLS_test/
 ## 5. 本地检查
 
 ```bash
-cd /home/luopw24/HLS/HLS_test
+cd /data/luopw/production_simulator/HLS_test
 python3.10 -m py_compile service.py hls_engine.py
 python3.10 -m json.tool config.json >/dev/null
 python3.10 -m json.tool input_schema.json >/dev/null
@@ -159,7 +171,7 @@ python3.10 -m json.tool test_input.json >/dev/null
 完整服务启动需要 TGAgent/BentoML 基础镜像。即使本机没有 BentoML，也可以直接测试推理引擎：
 
 ```bash
-cd /home/luopw24/HLS/HLS_test
+cd /data/luopw/production_simulator/HLS_test
 python3.10 - <<'PY'
 import json
 from pathlib import Path

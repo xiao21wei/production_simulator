@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>生产调度实时监控</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -92,6 +93,7 @@
     <select id="reoptimizer-select" aria-label="选择重调度方式">
       <option value="greedy" selected>Greedy</option>
       <option value="mofjsp">DRL</option>
+      <option value="lns">LNS</option>
       <option value="hls">HLS</option>
       <option value="influence_aware">IAC</option>
     </select>
@@ -201,6 +203,16 @@
             >
               物料库存看板
             </button>
+            <button
+              id="knowledge-graph-tab"
+              class="view-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="knowledge-graph-view"
+            >
+              知识图谱
+            </button>
           </div>
           <div id="clock-readout" class="clock-readout">T+0000</div>
         </div>
@@ -273,6 +285,149 @@
           <div class="empty-state">等待运行开始</div>
         </div>
       </div>
+
+      <div
+        id="knowledge-graph-view"
+        class="knowledge-graph-view hidden"
+        role="tabpanel"
+        aria-labelledby="knowledge-graph-tab"
+      >
+        <header class="knowledge-graph-header">
+          <div class="knowledge-graph-heading">
+            <div class="knowledge-graph-kicker">
+              <span>PROCESS KNOWLEDGE MAP</span>
+              <span id="knowledge-graph-summary">正在载入图谱结构</span>
+            </div>
+            <h3 id="knowledge-graph-title">制造异常知识图谱</h3>
+            <p id="knowledge-graph-description">
+              汇总工艺异常案例、严重等级、业务域和来源关系
+            </p>
+          </div>
+          <div class="knowledge-graph-metrics" role="group" aria-label="图谱统计">
+            <div>
+              <span>异常案例</span>
+              <strong id="knowledge-graph-case-count">--</strong>
+            </div>
+            <div>
+              <span>严重案例</span>
+              <strong id="knowledge-graph-high-severity-count">--</strong>
+            </div>
+            <div>
+              <span>来源节点</span>
+              <strong id="knowledge-graph-source-count">--</strong>
+            </div>
+            <div>
+              <span>关系数量</span>
+              <strong id="knowledge-graph-edge-count">--</strong>
+            </div>
+          </div>
+          <div class="knowledge-graph-tools">
+            <div class="knowledge-graph-search">
+              <span class="knowledge-graph-search-icon" aria-hidden="true">⌕</span>
+              <input
+                id="knowledge-graph-search"
+                type="search"
+                placeholder="搜索案例、编号或来源"
+                autocomplete="off"
+                aria-label="搜索知识图谱节点"
+              >
+              <button
+                id="knowledge-graph-search-clear"
+                class="knowledge-graph-icon-button hidden"
+                type="button"
+                aria-label="清除搜索"
+              >
+                ×
+              </button>
+            </div>
+            <div
+              id="knowledge-graph-severity-filter"
+              class="knowledge-graph-severity-filter"
+              role="group"
+              aria-label="按严重等级筛选"
+            >
+              <button
+                class="active"
+                type="button"
+                data-severity="all"
+                aria-pressed="true"
+              >
+                全部
+              </button>
+              <button type="button" data-severity="L1" aria-pressed="false">
+                L1 <span id="knowledge-graph-l1-count">0</span>
+              </button>
+              <button type="button" data-severity="L2" aria-pressed="false">
+                L2 <span id="knowledge-graph-l2-count">0</span>
+              </button>
+              <button type="button" data-severity="L3" aria-pressed="false">
+                L3 <span id="knowledge-graph-l3-count">0</span>
+              </button>
+              <button type="button" data-severity="L4" aria-pressed="false">
+                L4 <span id="knowledge-graph-l4-count">0</span>
+              </button>
+            </div>
+            <button
+              id="knowledge-graph-fit-button"
+              class="knowledge-graph-tool-button"
+              type="button"
+              title="将全部节点重新适配到画布"
+            >
+              适配视图
+            </button>
+            <a
+              id="knowledge-graph-guide-link"
+              class="knowledge-graph-guide-link"
+              href="/knowledge-graph/guide?process=冲压"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              完整参考指南 ↗
+            </a>
+          </div>
+        </header>
+
+        <div class="knowledge-graph-workspace">
+          <div class="knowledge-graph-canvas-shell">
+            <div id="knowledge-graph-canvas" class="knowledge-graph-canvas">
+              <div class="empty-state">正在加载知识图谱...</div>
+            </div>
+            <div class="knowledge-graph-canvas-footer">
+              <div
+                id="knowledge-graph-legend"
+                class="knowledge-graph-legend"
+                aria-label="图例"
+              ></div>
+              <span id="knowledge-graph-match-status">
+                拖拽节点 · 滚轮缩放 · 点击查看详情
+              </span>
+            </div>
+          </div>
+          <aside
+            id="knowledge-graph-detail"
+            class="knowledge-graph-detail"
+            aria-live="polite"
+          >
+            <div class="knowledge-graph-detail-header">
+              <strong id="knowledge-graph-detail-title">图谱概览</strong>
+              <span
+                id="knowledge-graph-detail-badge"
+                class="knowledge-graph-detail-badge"
+              >
+                未选择
+              </span>
+            </div>
+            <div
+              id="knowledge-graph-detail-body"
+              class="knowledge-graph-detail-body"
+            >
+              <div class="knowledge-graph-detail-placeholder">
+                选择画布中的节点，查看案例依据、风险值和关联知识。
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
     </section>
 
     <aside class="panel event-panel">
@@ -317,6 +472,16 @@
           异常检测模型
         </button>
         <button
+          id="construction-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="construction-model-panel"
+        >
+          IAC 调度模型
+        </button>
+        <button
           id="hls-model-tab"
           class="model-test-tab"
           type="button"
@@ -327,14 +492,14 @@
           HLS 调度模型
         </button>
         <button
-          id="construction-model-tab"
+          id="lns-model-tab"
           class="model-test-tab"
           type="button"
           role="tab"
           aria-selected="false"
-          aria-controls="construction-model-panel"
+          aria-controls="lns-model-panel"
         >
-          IAC 调度模型
+          LNS 调度模型
         </button>
         <span id="model-test-status" class="status-pill idle">等待测试</span>
       </div>
@@ -408,6 +573,33 @@
           class="anomaly-feature-strip"
           aria-label="模型输入特征"
         ></div>
+      </section>
+
+      <section
+        id="construction-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="construction-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters hls-test-parameters">
+            <label class="model-test-field">
+              <span>测试数据集</span>
+              <small>默认使用所选实例的冲压工艺数据</small>
+              <select id="construction-test-dataset-select"></select>
+            </label>
+            <label class="model-test-field">
+              <span>构造方法</span>
+              <small>默认选择 IAC，可切换其他对比方法</small>
+              <select id="construction-test-method-select"></select>
+            </label>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-construction-model-test-button" type="button">
+              运行测试
+            </button>
+          </div>
+        </div>
       </section>
 
       <section
@@ -513,26 +705,62 @@
       </section>
 
       <section
-        id="construction-model-panel"
+        id="lns-model-panel"
         class="model-test-panel hidden"
         role="tabpanel"
-        aria-labelledby="construction-model-tab"
+        aria-labelledby="lns-model-tab"
       >
         <div class="model-test-controls">
           <div class="model-test-parameters hls-test-parameters">
             <label class="model-test-field">
               <span>测试数据集</span>
-              <small>默认使用所选实例的冲压工艺数据</small>
-              <select id="construction-test-dataset-select"></select>
+              <small>使用所选实例的冲压工艺数据</small>
+              <select id="lns-test-dataset-select"></select>
             </label>
             <label class="model-test-field">
-              <span>构造方法</span>
-              <small>默认选择 IAC，可切换其他对比方法</small>
-              <select id="construction-test-method-select"></select>
+              <span>候选采样数</span>
+              <small>范围：≥1 · 默认：2</small>
+              <input
+                id="lns-test-num-samples"
+                type="number"
+                min="1"
+                value="2"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>随机种子</span>
+              <small>范围：≥0 · 默认：42</small>
+              <input
+                id="lns-test-seed"
+                type="number"
+                min="0"
+                value="42"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>总计算时间（秒）</span>
+              <small>包含 DRL 初始解和 LNS；默认：60</small>
+              <input
+                id="lns-test-time"
+                type="number"
+                min="1"
+                max="600"
+                value="60"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>最大迭代次数</span>
+              <small>范围：≥1 · 默认：2000</small>
+              <input
+                id="lns-test-max-iters"
+                type="number"
+                min="1"
+                value="2000"
+              >
             </label>
           </div>
           <div class="model-test-actions">
-            <button id="run-construction-model-test-button" type="button">
+            <button id="run-lns-model-test-button" type="button">
               运行测试
             </button>
           </div>

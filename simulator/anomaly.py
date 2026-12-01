@@ -37,6 +37,55 @@ class MachineAnomalyType(str, Enum):
             ) from exc
 
 
+class MachineAnomalyDisposal(str, Enum):
+    NO_ACTION = "no_action"
+    WAIT = "wait"
+    MIGRATE = "migrate"
+    REOPTIMIZE = "reoptimize"
+    DEGRADED_CONTINUE = "degraded_continue"
+
+
+DEFAULT_DISPOSAL_BY_ANOMALY = {
+    MachineAnomalyType.SHORT_FAILURE: MachineAnomalyDisposal.WAIT,
+    MachineAnomalyType.MEDIUM_FAILURE: MachineAnomalyDisposal.MIGRATE,
+    MachineAnomalyType.LONG_FAILURE: MachineAnomalyDisposal.REOPTIMIZE,
+    MachineAnomalyType.DEGRADED: MachineAnomalyDisposal.DEGRADED_CONTINUE,
+}
+
+DISPOSAL_ALIASES = {
+    "no_action": MachineAnomalyDisposal.NO_ACTION,
+    "none": MachineAnomalyDisposal.NO_ACTION,
+    "wait": MachineAnomalyDisposal.WAIT,
+    "delay": MachineAnomalyDisposal.WAIT,
+    "migrate": MachineAnomalyDisposal.MIGRATE,
+    "move": MachineAnomalyDisposal.MIGRATE,
+    "reoptimize": MachineAnomalyDisposal.REOPTIMIZE,
+    "reschedule": MachineAnomalyDisposal.REOPTIMIZE,
+    "degraded_continue": MachineAnomalyDisposal.DEGRADED_CONTINUE,
+    "degraded": MachineAnomalyDisposal.DEGRADED_CONTINUE,
+}
+
+
+def normalize_machine_anomaly_disposal(value, anomaly):
+    anomaly = MachineAnomalyType.normalize(anomaly)
+    if value is None:
+        return DEFAULT_DISPOSAL_BY_ANOMALY[anomaly]
+    if isinstance(value, MachineAnomalyDisposal):
+        return value
+    if isinstance(value, bool):
+        raise ValueError(
+            "disposal_method must be one of: no_action, wait, migrate, "
+            "reoptimize, degraded_continue."
+        )
+    normalized = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized not in DISPOSAL_ALIASES:
+        raise ValueError(
+            "disposal_method must be one of: no_action, wait, migrate, "
+            "reoptimize, degraded_continue."
+        )
+    return DISPOSAL_ALIASES[normalized]
+
+
 DEGRADED_PROCESSING_FACTOR = 1.5
 
 MACHINE_ANOMALY_DURATION_RANGES = {

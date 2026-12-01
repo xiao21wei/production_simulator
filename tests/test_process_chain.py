@@ -250,6 +250,7 @@ class ProcessChainSimulatorTest(unittest.TestCase):
             key,
             self.simulator.deferred_process_stage_tasks,
         )
+        self.assertEqual(task.status, "blocked")
         self.simulator.reoptimizeUnfinishedOperations(
             {},
             current_time=500.0,
@@ -634,6 +635,136 @@ class ProcessChainSimulatorTest(unittest.TestCase):
             requests[0]["raw_lines"].splitlines()[0].split()[1],
             str(process["num_machines"]),
         )
+        scoped_tasks = [
+            task
+            for job in self.simulator.jobs
+            for task in job.tasks
+            if (
+                task.stage_id == 2
+                and task.status in {"pending", "scheduled"}
+            )
+        ]
+        self.assertTrue(scoped_tasks)
+        self.assertTrue(
+            all(
+                offset
+                <= task.assigned_machine
+                < offset + process["num_machines"]
+                for task in scoped_tasks
+            )
+        )
+        self.assertEqual(
+            {
+                machine_id: self.simulator.machines[
+                    machine_id
+                ].pending_operations
+                for machine_id in other_machine_ids
+            },
+            queues_before,
+        )
+
+    def test_drl_lns_reoptimization_uses_selected_process_dataset(self):
+        self._advance_to_first_stage_release(0)
+        process = next(
+            item
+            for item in self.source["processes"]
+            if item["id"] == 2
+        )
+        offset = process["machine_offset"]
+        schedule = []
+        for job in self.simulator.jobs:
+            for task in job.tasks:
+                if (
+                    task.stage_id != 2
+                    or task.status not in {"pending", "scheduled"}
+                ):
+                    continue
+                schedule.append(
+                    {
+                        "job_id": job.job_id,
+                        "operation_index": task.stage_operation_id,
+                        "machine_id": (
+                            min(task.eligible_machines) - offset
+                        ),
+                    }
+                )
+        requests = []
+
+        def fake_drl_lns_solver(**request):
+            requests.append(request)
+            return {
+                "method": "DRL-LNS",
+                "model": "save_best_15_8_110.pt",
+                "lns_policy": "lns_policy_15_8.pt",
+                "objectives": {
+                    "makespan": 100,
+                    "energy": 200,
+                    "penalty": 30,
+                },
+                "delivery_cost": 30,
+                "runtime_seconds": 0.1,
+                "delivery_cost_used": True,
+                "schedule": schedule,
+            }
+
+        other_machine_ids = {
+            machine.machine_id
+            for machine in self.simulator.machines
+            if machine.stage_id != 2
+        }
+        queues_before = {
+            machine_id: list(
+                self.simulator.machines[machine_id].pending_operations
+            )
+            for machine_id in other_machine_ids
+        }
+        manager = SimulationManager(
+            DEFAULT_CONFIG_PATH,
+            speed=2,
+            realtime=False,
+            drl_lns_solver_factory=fake_drl_lns_solver,
+        )
+        manager.simulator = self.simulator
+        manager.selected_source = self.source
+        manager.state.prepare(2)
+        manager.state.set_running(self.simulator)
+
+        result = manager.lns_reoptimize(
+            process_id=2,
+            seed=7,
+            num_samples=1,
+            max_iters=2,
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["optimizer"], "drl_lns")
+        self.assertEqual(result["process_ids"], [2])
+        self.assertTrue(result["delivery_cost_used"])
+        self.assertEqual(
+            result["drl_lns_objectives"]["makespan"],
+            100,
+        )
+        self.assertEqual(
+            result["drl_lns_assignment_count"],
+            result["unfinished_task_count"],
+        )
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["process_id"], 2)
+        self.assertEqual(
+            requests[0]["raw_file"],
+            process["raw_file"],
+        )
+        self.assertEqual(
+            requests[0]["additional_file"],
+            process["additional_file"],
+        )
+        self.assertEqual(
+            requests[0]["delivery_cost_file"],
+            process["delivery_cost_file"],
+        )
+        self.assertEqual(requests[0]["seed"], 7)
+        self.assertEqual(requests[0]["num_samples"], 1)
+        self.assertEqual(requests[0]["lns_options"]["max_iters"], 2)
         scoped_tasks = [
             task
             for job in self.simulator.jobs
