@@ -27,6 +27,7 @@ from simulator.construction import (
 )
 from simulator.detection_data import MachineDetectionDataProvider
 from simulator.drl_lns import DRL_LNS_CONFIG_FIELDS
+from simulator.kg_client import DEFAULT_KG_API_URL, KnowledgeGraphClient
 from simulator.dataset import (
     list_dataset_sources,
     load_model_additional_text,
@@ -122,6 +123,7 @@ EVENT_FIELDS = (
     "lead_time",
     "materials_before_recovery",
     "target_materials",
+    "kg_summary",
 )
 
 
@@ -654,6 +656,7 @@ class SimulationManager:
         anomaly_handling_enabled=None,
         anomaly_disposal_mode=None,
         log_dir=None,
+        kg_client=None,
     ):
         self.config_path = Path(config_path).resolve()
         config = load_simulator_config(self.config_path)
@@ -727,6 +730,15 @@ class SimulationManager:
         self.last_auto_machine_anomaly = None
         self._prediction_alarm_generation = None
         self._prediction_alarm_timestamps = set()
+        self._handled_fault_event_ids = set()
+        self._kg_events_by_event_id = {}
+        self._kg_event_records = []
+        kg_config = config.get("knowledge_graph", {})
+        self.kg_client = kg_client or KnowledgeGraphClient(
+            base_url=kg_config.get("base_url", DEFAULT_KG_API_URL),
+            enabled=kg_config.get("enabled", True),
+            timeout=kg_config.get("timeout", 2.5),
+        )
         detection_config = config.get("detection_data", {})
         detection_provider_options = {
             "timeout": detection_config.get("timeout", 10),
@@ -822,6 +834,9 @@ class SimulationManager:
                 raise ValueError(f"Unknown dataset ID: {dataset_id}")
             self.selected_source = source
             self.state.prepare(self.speed)
+            self._handled_fault_event_ids.clear()
+            self._kg_events_by_event_id.clear()
+            self._kg_event_records.clear()
             self.state.selected_dataset = {
                 "id": source["id"],
                 "name": source["name"],
@@ -2025,6 +2040,7 @@ class SimulationManager:
         anomaly_type,
         duration,
         insert_source=None,
+        kg_summary=None,
     ):
         """Apply an anomaly using the knowledge-graph assisted disposal method."""
         if insert_source is None:
@@ -2164,6 +2180,8 @@ class SimulationManager:
                         insert_source=insert_source,
                         knowledge_decision=knowledge_summary,
                     )
+                    if kg_summary is not None:
+                        anomaly_event.kg_summary = kg_summary
                     self._dispatch_current_event(anomaly_event)
                     anomaly_result = anomaly_event.result
                     method_name, method_config = (
@@ -2227,6 +2245,8 @@ class SimulationManager:
                 insert_source=insert_source,
                 knowledge_decision=knowledge_summary,
             )
+            if kg_summary is not None:
+                anomaly_event.kg_summary = kg_summary
             self._dispatch_current_event(anomaly_event)
             result = anomaly_event.result
             with self.state.lock:
@@ -2311,6 +2331,9 @@ class SimulationManager:
                 if self._prediction_alarm_generation != generation:
                     self._prediction_alarm_generation = generation
                     self._prediction_alarm_timestamps.clear()
+                    self._handled_fault_event_ids.clear()
+                    self._kg_events_by_event_id.clear()
+                    self._kg_event_records.clear()
                 prediction_key = (
                     normalized_process_id,
                     prediction_t,
@@ -2418,11 +2441,131 @@ class SimulationManager:
                     )
                     continue
                 handled_machine_ids.add(machine_id)
+                fault_event_id = prediction.get("fault_event_id")
+                fault_key = (
+                    (normalized_process_id, machine_id, str(fault_event_id))
+                    if fault_event_id
+                    else None
+                )
+                if fault_key is not None and fault_key in self._handled_fault_event_ids:
+                    skipped_machines.append(
+                        {
+                            "machine_id": machine_id,
+                            "process_id": normalized_process_id,
+                            "reason": "duplicate_fault_event",
+                            "fault_event_id": fault_event_id,
+                        }
+                    )
+                    continue
+
                 anomaly = None
                 duration = None
+                kg_reasoning = None
+                raw_fault_class = prediction.get("raw_fault_class")
+                active_fault_labels = prediction.get("active_fault_labels")
+                if not isinstance(active_fault_labels, list):
+                    active_fault_labels = (
+                        [raw_fault_class]
+                        if isinstance(raw_fault_class, str)
+                        and raw_fault_class
+                        and raw_fault_class != "normal"
+                        else []
+                    )
+
+                if (
+                    self.kg_client is not None
+                    and getattr(self.kg_client, "enabled", False)
+                    and (
+                        (
+                            isinstance(raw_fault_class, str)
+                            and raw_fault_class
+                            and raw_fault_class != "normal"
+                        )
+                        or active_fault_labels
+                    )
+                ):
+                    stage_end = min(
+                        len(self.simulator.machines),
+                        machine_offset + process_machine_count,
+                    )
+                    active_in_stage = sum(
+                        1
+                        for idx in range(machine_offset, stage_end)
+                        if (
+                            self.simulator.machines[idx].anomaly_type is not None
+                            or self.simulator.machines[idx].machine_status
+                            in {"failed", "repairing", "degraded"}
+                        )
+                    )
+                    completed_jobs_in_stage = sum(
+                        1
+                        for job in self.simulator.jobs
+                        if any(
+                            getattr(task, "stage_id", 1) == normalized_process_id
+                            and task.status == "completed"
+                            for task in job.tasks
+                        )
+                    )
+                    kg_payload = {
+                        "process_id": normalized_process_id,
+                        "machine_id": machine_id,
+                        "local_machine_id": local_machine_id,
+                        "sim_time": float(self._current_event_timestamp()),
+                        "raw_fault_class": str(
+                            raw_fault_class or "+".join(active_fault_labels)
+                        ),
+                        "active_fault_labels": active_fault_labels,
+                        "confidence": float(
+                            prediction.get(
+                                "probability",
+                                prediction.get("anomaly_score", 0.9),
+                            )
+                        ),
+                        "fault_event_id": fault_event_id,
+                        "sensor_summary": (
+                            prediction.get("sensor_summary")
+                            if isinstance(prediction.get("sensor_summary"), dict)
+                            else {}
+                        ),
+                        "context": {
+                            "machine_status": str(machine.machine_status),
+                            "pending_count": len(machine.pending_operations),
+                            "stage_machine_count": process_machine_count,
+                            "active_anomalies_in_stage": active_in_stage,
+                            "completed_jobs_in_stage": completed_jobs_in_stage,
+                            "has_transferred_workpieces": completed_jobs_in_stage > 0,
+                        },
+                    }
+                    kg_candidate = self.kg_client.infer(kg_payload)
+                    if (
+                        isinstance(kg_candidate, dict)
+                        and isinstance(kg_candidate.get("decision"), dict)
+                        and kg_candidate["decision"].get("anomaly_type") != "normal"
+                    ):
+                        kg_reasoning = kg_candidate
+                        decision = kg_candidate["decision"]
+                        try:
+                            anomaly = MachineAnomalyType.normalize(
+                                decision.get("anomaly_type")
+                            )
+                            duration = validate_machine_anomaly_duration(
+                                anomaly,
+                                decision.get(
+                                    "recommended_duration",
+                                    MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly],
+                                ),
+                            )
+                        except (TypeError, ValueError):
+                            duration = (
+                                MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]
+                                if anomaly is not None
+                                else None
+                            )
+
                 prediction_type = prediction.get("anomaly_type")
                 if (
-                    isinstance(prediction_type, str)
+                    anomaly is None
+                    and isinstance(prediction_type, str)
                     and prediction_type != "normal"
                 ):
                     try:
@@ -2447,13 +2590,46 @@ class SimulationManager:
                         machine_id,
                         prediction_t,
                     )
+                kg_summary = None
+                if kg_reasoning is not None:
+                    matched_case = kg_reasoning.get("matched_case") or {}
+                    ev_summary = kg_reasoning.get("evidence_summary") or {}
+                    kg_summary = {
+                        "event_id": None,
+                        "record_id": kg_reasoning.get("record_id"),
+                        "process_id": normalized_process_id,
+                        "process_name": kg_reasoning.get("process_name"),
+                        "machine_id": machine_id,
+                        "local_machine_id": local_machine_id,
+                        "case_id": matched_case.get("case_id"),
+                        "case_name": matched_case.get("case_name"),
+                        "fault_class": matched_case.get("fault_class"),
+                        "severity_level": kg_reasoning["decision"].get("severity_level"),
+                        "severity_name": kg_reasoning["decision"].get("severity_name"),
+                        "severity_basis": matched_case.get("severity_basis"),
+                        "adjustment_reason": matched_case.get("adjustment_reason"),
+                        "anomaly_type": anomaly.value,
+                        "recommended_duration": duration,
+                        "matched_evidence_count": ev_summary.get("matched_count", 0),
+                        "checked_evidence_count": ev_summary.get("checked_count", 0),
+                        "recovery_time": None,
+                        "feedback_status": "in_progress",
+                    }
                 try:
                     self._pending_anomaly_insert_source = "detection"
-                    result = self.handle_machine_anomaly(
-                        machine_id,
-                        anomaly.value,
-                        duration,
-                    )
+                    if kg_summary is None:
+                        result = self.handle_machine_anomaly(
+                            machine_id,
+                            anomaly.value,
+                            duration,
+                        )
+                    else:
+                        result = self.handle_machine_anomaly(
+                            machine_id,
+                            anomaly.value,
+                            duration,
+                            kg_summary=kg_summary,
+                        )
                 except Exception as exc:
                     skipped_machines.append(
                         {
@@ -2462,6 +2638,23 @@ class SimulationManager:
                         }
                     )
                     continue
+                if fault_key is not None:
+                    self._handled_fault_event_ids.add(fault_key)
+
+                event_id = result.get("event_id")
+                if kg_summary is not None:
+                    kg_summary["event_id"] = event_id
+                    kg_summary["recovery_time"] = result.get("recovery_time")
+                    if event_id is not None:
+                        record_entry = {
+                            **kg_summary,
+                            "kg_reasoning": kg_reasoning,
+                        }
+                        self._kg_events_by_event_id[int(event_id)] = record_entry
+                        self._kg_event_records.insert(0, record_entry)
+                        if len(self._kg_event_records) > 200:
+                            del self._kg_event_records[200:]
+
                 injected_machine_ids.append(machine_id)
                 injected_events.append(
                     {
@@ -2470,7 +2663,7 @@ class SimulationManager:
                         "process_id": normalized_process_id,
                         "anomaly_type": anomaly.value,
                         "anomaly_duration": duration,
-                        "event_id": result.get("event_id"),
+                        "event_id": event_id,
                         "event_type": result.get("event_type"),
                         "event_timestamp": result.get(
                             "event_timestamp"
@@ -2482,6 +2675,8 @@ class SimulationManager:
                         "knowledge_decision": result.get(
                             "knowledge_decision"
                         ),
+                        "kg_summary": kg_summary,
+                        "kg_reasoning": kg_reasoning,
                     }
                 )
 
@@ -2493,6 +2688,59 @@ class SimulationManager:
                 "injected_events": injected_events,
                 "skipped_machines": skipped_machines,
             }
+
+    def _compute_kg_feedback_status(self, entry):
+        """Compute whether the simulator machine for a KG event has recovered."""
+        if not isinstance(entry, dict):
+            return "in_progress"
+        sim = self.simulator
+        machine_id = entry.get("machine_id")
+        recovery_time = entry.get("recovery_time")
+        if sim is None or machine_id is None:
+            return entry.get("feedback_status", "in_progress")
+        try:
+            machine = sim.machines[int(machine_id)]
+        except (IndexError, TypeError, ValueError):
+            return entry.get("feedback_status", "in_progress")
+        if (
+            machine.anomaly_type is None
+            and recovery_time is not None
+            and float(sim.curr_time) >= float(recovery_time) - 1e-6
+        ):
+            return "recovered"
+        return "in_progress"
+
+    def get_kg_event(self, event_id):
+        if event_id is None:
+            return None
+        try:
+            key = int(event_id)
+        except (TypeError, ValueError):
+            return None
+        entry = self._kg_events_by_event_id.get(key)
+        if entry is None:
+            return None
+        return {
+            **entry,
+            "feedback_status": self._compute_kg_feedback_status(entry),
+        }
+
+    def list_kg_events(self, process_id=None, limit=30):
+        items = list(self._kg_event_records)
+        if process_id is not None:
+            pid = int(process_id)
+            items = [
+                item for item in items if int(item.get("process_id", 0)) == pid
+            ]
+        out = []
+        for entry in items[: max(1, min(200, int(limit)))]:
+            out.append(
+                {
+                    **entry,
+                    "feedback_status": self._compute_kg_feedback_status(entry),
+                }
+            )
+        return out
 
     def _reoptimize_after_machine_recovery(
         self,
@@ -3145,6 +3393,94 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             process = query.get("process", ["冲压"])[0]
             self._serve_knowledge_graph_guide(process)
             return
+        if parsed.path == "/api/kg/health":
+            self._send_json(self.server.manager.kg_client.health())
+            return
+        if parsed.path == "/api/kg/overview":
+            payload = self.server.manager.kg_client.overview()
+            if payload is None:
+                self._send_json(
+                    {"success": False, "error": "Knowledge graph service unavailable."},
+                    status=503,
+                )
+                return
+            self._send_json(payload)
+            return
+        if parsed.path == "/api/kg/catalog":
+            query = parse_qs(parsed.query)
+            pid_raw = query.get("process_id", [None])[0]
+            pid = int(pid_raw) if pid_raw not in {None, ""} else None
+            payload = self.server.manager.kg_client.catalog(process_id=pid)
+            if payload is None:
+                self._send_json(
+                    {"success": False, "error": "Knowledge graph service unavailable."},
+                    status=503,
+                )
+                return
+            self._send_json(payload)
+            return
+        if parsed.path == "/api/kg/graph":
+            query = parse_qs(parsed.query)
+            pid = int(query.get("process_id", ["1"])[0])
+            severity = query.get("severity", ["all"])[0]
+            payload = self.server.manager.kg_client.graph(
+                process_id=pid,
+                severity=severity,
+            )
+            if payload is None:
+                self._send_json(
+                    {"success": False, "error": "Knowledge graph service unavailable."},
+                    status=503,
+                )
+                return
+            self._send_json(payload)
+            return
+        if parsed.path == "/api/kg/case":
+            query = parse_qs(parsed.query)
+            case_id = query.get("case_id", [""])[0].strip()
+            if not case_id:
+                self._send_json(
+                    {"success": False, "error": "case_id is required."},
+                    status=400,
+                )
+                return
+            payload = self.server.manager.kg_client.case(case_id)
+            if payload is None:
+                self._send_json(
+                    {"success": False, "error": "Case not found or KG unavailable."},
+                    status=404,
+                )
+                return
+            self._send_json(payload)
+            return
+        if parsed.path == "/api/kg/event":
+            query = parse_qs(parsed.query)
+            event_id = query.get("event_id", [None])[0]
+            record = self.server.manager.get_kg_event(event_id)
+            if record is None:
+                self._send_json(
+                    {"success": False, "error": "KG event record not found."},
+                    status=404,
+                )
+                return
+            self._send_json(record)
+            return
+        if parsed.path == "/api/kg/records":
+            query = parse_qs(parsed.query)
+            pid_raw = query.get("process_id", [None])[0]
+            pid = int(pid_raw) if pid_raw not in {None, ""} else None
+            limit = int(query.get("limit", ["30"])[0])
+            sim_records = self.server.manager.list_kg_events(
+                process_id=pid,
+                limit=limit,
+            )
+            self._send_json(
+                {
+                    "count": len(sim_records),
+                    "records": sim_records,
+                }
+            )
+            return
         self._serve_static(parsed.path)
 
     def do_POST(self):
@@ -3631,6 +3967,22 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     {"success": False, "error": str(exc)},
                     status=500,
                 )
+            return
+        if parsed.path == "/api/kg/infer":
+            if not isinstance(body, dict) or "process_id" not in body or "raw_fault_class" not in body:
+                self._send_json(
+                    {"success": False, "error": "process_id and raw_fault_class are required."},
+                    status=400,
+                )
+                return
+            payload = self.server.manager.kg_client.infer(body, force=True)
+            if payload is None:
+                self._send_json(
+                    {"success": False, "error": "Knowledge graph service unavailable."},
+                    status=503,
+                )
+                return
+            self._send_json(payload)
             return
         self._send_json({"error": "Not found."}, status=404)
 

@@ -192,6 +192,10 @@ const elements = {
   materialBoardSummary: document.querySelector("#material-board-summary"),
   materialBoardTab: document.querySelector("#material-board-tab"),
   materialBoardView: document.querySelector("#material-board-view"),
+  kgBoardTab: document.querySelector("#kg-board-tab"),
+  kgBoardView: document.querySelector("#kg-board-view"),
+  kgModelTab: document.querySelector("#kg-model-tab"),
+  kgModelPanel: document.querySelector("#kg-model-panel"),
   anomalyModelTab: document.querySelector("#anomaly-model-tab"),
   anomalyModelPanel: document.querySelector("#anomaly-model-panel"),
   anomalyContractHorizon: document.querySelector(
@@ -580,6 +584,7 @@ function resetView() {
   elements.jobCount.textContent = "0";
   elements.timelineBody.scrollTop = 0;
   setDashboardTab(app.activeTab);
+  window.KGPanel?.reset?.();
 }
 
 function setDashboardTab(tab) {
@@ -588,12 +593,14 @@ function setDashboardTab(tab) {
     "machine-board",
     "material-board",
     "knowledge-graph",
+    "kg-board",
   ]);
   app.activeTab = validTabs.has(tab) ? tab : "schedule";
   const showingSchedule = app.activeTab === "schedule";
   const showingMachineBoard = app.activeTab === "machine-board";
   const showingMaterialBoard = app.activeTab === "material-board";
   const showingKnowledgeGraph = app.activeTab === "knowledge-graph";
+  const showingKgBoard = app.activeTab === "kg-board";
   elements.scheduleView.classList.toggle("hidden", !showingSchedule);
   elements.machineBoardView.classList.toggle(
     "hidden",
@@ -607,6 +614,7 @@ function setDashboardTab(tab) {
     "hidden",
     !showingKnowledgeGraph,
   );
+  elements.kgBoardView?.classList.toggle("hidden", !showingKgBoard);
   elements.scheduleTab.classList.toggle("active", showingSchedule);
   elements.machineBoardTab.classList.toggle(
     "active",
@@ -620,6 +628,7 @@ function setDashboardTab(tab) {
     "active",
     showingKnowledgeGraph,
   );
+  elements.kgBoardTab?.classList.toggle("active", showingKgBoard);
   elements.scheduleTab.setAttribute(
     "aria-selected",
     String(showingSchedule),
@@ -636,6 +645,10 @@ function setDashboardTab(tab) {
     "aria-selected",
     String(showingKnowledgeGraph),
   );
+  elements.kgBoardTab?.setAttribute(
+    "aria-selected",
+    String(showingKgBoard),
+  );
   if (showingMachineBoard) {
     syncDetectionWithSimulation(app.status);
     window.requestAnimationFrame(() => {
@@ -646,6 +659,8 @@ function setDashboardTab(tab) {
     renderMaterialInventoryBoard();
   } else if (showingKnowledgeGraph) {
     updateKnowledgeGraphFrame();
+  } else if (showingKgBoard) {
+    window.KGPanel?.onTabActivated?.(app.activeProcessId);
   }
 }
 
@@ -676,6 +691,7 @@ function clearHlsGantt() {
 function resetModelTestResult() {
   clearHlsGantt();
   clearAnomalyTestVisualization();
+  window.KGPanel?.resetModelTestResult?.();
   elements.modelTestSummary.replaceChildren();
   elements.modelTestSummary.classList.add("hidden");
   elements.modelTestRawDetails.open = false;
@@ -2936,23 +2952,28 @@ function setActivePage(page) {
     window.requestAnimationFrame(() => {
       resizeHlsGanttChart();
       resizeAnomalyTestCharts();
+      window.KGPanel?.onModelTestTabChanged?.(app.activeModelTestTab);
     });
     return;
   }
   window.requestAnimationFrame(() => {
     resizeMachineCharts();
     renderMachineDetectionCharts();
+    if (app.activeTab === "kg-board") {
+      window.KGPanel?.onTabActivated?.(app.activeProcessId);
+    }
   });
 }
 
 function setModelTestTab(tab) {
-  const normalized = ["hls", "lns", "construction"].includes(tab)
+  const normalized = ["hls", "lns", "construction", "kg"].includes(tab)
     ? tab
     : "anomaly";
   app.activeModelTestTab = normalized;
   const showingHls = normalized === "hls";
   const showingLns = normalized === "lns";
   const showingConstruction = normalized === "construction";
+  const showingKg = normalized === "kg";
   const showingAnomaly = normalized === "anomaly";
   elements.anomalyModelPanel.classList.toggle(
     "hidden",
@@ -2964,6 +2985,7 @@ function setModelTestTab(tab) {
     "hidden",
     !showingConstruction,
   );
+  elements.kgModelPanel?.classList.toggle("hidden", !showingKg);
   elements.anomalyModelTab.classList.toggle("active", showingAnomaly);
   elements.hlsModelTab.classList.toggle("active", showingHls);
   elements.lnsModelTab.classList.toggle("active", showingLns);
@@ -2971,6 +2993,7 @@ function setModelTestTab(tab) {
     "active",
     showingConstruction,
   );
+  elements.kgModelTab?.classList.toggle("active", showingKg);
   elements.anomalyModelTab.setAttribute(
     "aria-selected",
     String(showingAnomaly),
@@ -2987,9 +3010,11 @@ function setModelTestTab(tab) {
     "aria-selected",
     String(showingConstruction),
   );
+  elements.kgModelTab?.setAttribute("aria-selected", String(showingKg));
   syncModelTestDatasets();
   setModelTestStatus("等待测试", "idle");
   resetModelTestResult();
+  window.KGPanel?.onModelTestTabChanged?.(normalized);
 }
 
 function fillSelectOptions(select, options, selectedValue) {
@@ -3664,6 +3689,7 @@ function setActiveProcess(processId) {
   ) {
     updateKnowledgeGraphFrame();
   }
+  window.KGPanel?.onProcessChanged?.(normalizedId);
 }
 
 function enableTimelineWheelScroll() {
@@ -4139,6 +4165,7 @@ function applyDisplayPercent(percent) {
   ) {
     syncKnowledgeGraphDisplayScale();
   }
+  window.KGPanel?.onProcessChanged?.(normalizedId);
 }
 
 function syncAutoJobSubmission(config = {}) {
@@ -4524,6 +4551,9 @@ async function pollDetectionPrediction(timestamp) {
         Number(prediction.machine_id),
         prediction,
       );
+    }
+    if (Array.isArray(payload.injected_events) && payload.injected_events.length > 0) {
+      window.KGPanel?.ingestInjectedEvents?.(payload.injected_events);
     }
     app.detectionPredictionError = null;
     renderDetectionBuffers();
@@ -6002,6 +6032,17 @@ function addAnomalyEvent(event) {
     row.classList.add("material-event");
   }
   const typeLabel = EVENT_TEXT[event.type] || event.type;
+  const kgSummary = event.kg_summary;
+  const kgBlockHtml = kgSummary
+    ? `
+      <div class="kg-anomaly-meta">
+        <span class="kg-sev-badge ${escapeHtml(kgSummary.severity_level || "L2")}">${escapeHtml(kgSummary.severity_level || "")} ${escapeHtml(kgSummary.severity_name || "")}</span>
+        <span class="kg-anomaly-case">${escapeHtml(kgSummary.case_name || kgSummary.fault_class || "")}</span>
+        <button type="button" class="kg-inspect-btn" data-kg-event-id="${escapeHtml(event.id)}" data-kg-process-id="${escapeHtml(kgSummary.process_id || 1)}">查看推理图谱</button>
+        ${kgSummary.severity_basis ? `<span class="kg-anomaly-basis">${escapeHtml(kgSummary.severity_basis)}</span>` : ""}
+      </div>
+    `
+    : "";
   if (event.type === "MachineAnomalyEvent") {
     row.classList.add("machine-anomaly-pipeline-row");
     row.innerHTML = `
@@ -6010,6 +6051,7 @@ function addAnomalyEvent(event) {
       <div class="event-copy">
         <strong>${escapeHtml(typeLabel)}</strong>
         ${buildMachineAnomalyEventMarkup(event)}
+        ${kgBlockHtml}
       </div>
     `;
   } else {
@@ -6019,8 +6061,17 @@ function addAnomalyEvent(event) {
       <div class="event-copy">
         <strong>${escapeHtml(typeLabel)}</strong>
         <span>${escapeHtml(eventDescription(event))}</span>
+        ${kgBlockHtml}
       </div>
     `;
+  }
+  const kgBtn = row.querySelector(".kg-inspect-btn");
+  if (kgBtn) {
+    kgBtn.addEventListener("click", () => {
+      const eid = Number(kgBtn.dataset.kgEventId);
+      const pid = Number(kgBtn.dataset.kgProcessId || 1);
+      window.KGPanel?.openEvent?.(eid, pid);
+    });
   }
   elements.anomalyList.prepend(row);
   while (elements.anomalyList.children.length > 320) {
@@ -6550,6 +6601,7 @@ function applySnapshot(snapshot) {
   if (snapshot.error) {
     elements.errorBanner.textContent = snapshot.error;
   }
+  window.KGPanel?.syncMachineStates?.(snapshot);
 }
 
 async function poll() {
@@ -7007,6 +7059,10 @@ elements.knowledgeGraphSearchClear.addEventListener(
 elements.knowledgeGraphFitButton.addEventListener("click", () => {
   renderKnowledgeGraphCurrentView();
 });
+elements.kgBoardTab?.addEventListener(
+  "click",
+  () => setDashboardTab("kg-board"),
+);
 elements.startButton.addEventListener("click", startSimulation);
 elements.autoJobSubmit.addEventListener(
   "change",
@@ -7043,6 +7099,10 @@ elements.lnsModelTab.addEventListener(
 elements.constructionModelTab.addEventListener(
   "click",
   () => setModelTestTab("construction"),
+);
+elements.kgModelTab?.addEventListener(
+  "click",
+  () => setModelTestTab("kg"),
 );
 elements.anomalyTestDatasetSelect.addEventListener("change", () => {
   const processId = Number(elements.anomalyTestDatasetSelect.value || 1);

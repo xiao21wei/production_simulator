@@ -332,6 +332,24 @@ def _validate_config(config):
                 "between 1 and 100."
             )
 
+    knowledge_graph = config.get("knowledge_graph")
+    if knowledge_graph is not None:
+        if not isinstance(knowledge_graph, dict):
+            raise ValueError("knowledge_graph must be a JSON object.")
+        if not isinstance(knowledge_graph.get("enabled", True), bool):
+            raise ValueError("knowledge_graph.enabled must be a boolean.")
+        if "base_url" in knowledge_graph and (
+            not isinstance(knowledge_graph["base_url"], str)
+            or not knowledge_graph["base_url"]
+        ):
+            raise ValueError("knowledge_graph.base_url must be non-empty.")
+        if "timeout" in knowledge_graph:
+            _require_positive_number(
+                knowledge_graph,
+                "timeout",
+                "knowledge_graph",
+            )
+
 
 def _require_positive_number(section, key, section_name):
     value = section.get(key)
