@@ -156,11 +156,9 @@ const elements = {
   anomalyDialog: document.querySelector("#anomaly-dialog"),
   anomalyDialogClose: document.querySelector("#anomaly-dialog-close"),
   anomalyDialogDismiss: document.querySelector("#anomaly-dialog-dismiss"),
-  anomalyDuration: document.querySelector("#anomaly-duration"),
-  anomalyDurationHint: document.querySelector("#anomaly-duration-hint"),
   anomalyList: document.querySelector("#anomaly-list"),
   anomalyMachineSelect: document.querySelector("#anomaly-machine-select"),
-  anomalyTypeSelect: document.querySelector("#anomaly-type-select"),
+  anomalyProcessSelect: document.querySelector("#anomaly-process-select"),
   autoMachineAnomaly: document.querySelector("#auto-machine-anomaly"),
   autoJobSubmit: document.querySelector("#auto-job-submit"),
   cancelDialogClose: document.querySelector("#cancel-dialog-close"),
@@ -297,65 +295,6 @@ const elements = {
   modelTestSummary: document.querySelector("#model-test-summary"),
   modelTestStatus: document.querySelector("#model-test-status"),
   modelTestViewButton: document.querySelector("#model-test-view-button"),
-  knowledgeGraphCanvas: document.querySelector("#knowledge-graph-canvas"),
-  knowledgeGraphCaseCount: document.querySelector(
-    "#knowledge-graph-case-count"
-  ),
-  knowledgeGraphDetail: document.querySelector("#knowledge-graph-detail"),
-  knowledgeGraphDetailBadge: document.querySelector(
-    "#knowledge-graph-detail-badge"
-  ),
-  knowledgeGraphDetailBody: document.querySelector(
-    "#knowledge-graph-detail-body"
-  ),
-  knowledgeGraphDetailTitle: document.querySelector(
-    "#knowledge-graph-detail-title"
-  ),
-  knowledgeGraphDescription: document.querySelector(
-    "#knowledge-graph-description"
-  ),
-  knowledgeGraphEdgeCount: document.querySelector(
-    "#knowledge-graph-edge-count"
-  ),
-  knowledgeGraphFitButton: document.querySelector(
-    "#knowledge-graph-fit-button"
-  ),
-  knowledgeGraphGuideLink: document.querySelector(
-    "#knowledge-graph-guide-link"
-  ),
-  knowledgeGraphHighSeverityCount: document.querySelector(
-    "#knowledge-graph-high-severity-count"
-  ),
-  knowledgeGraphLegend: document.querySelector("#knowledge-graph-legend"),
-  knowledgeGraphL1Count: document.querySelector(
-    "#knowledge-graph-l1-count"
-  ),
-  knowledgeGraphL2Count: document.querySelector(
-    "#knowledge-graph-l2-count"
-  ),
-  knowledgeGraphL3Count: document.querySelector(
-    "#knowledge-graph-l3-count"
-  ),
-  knowledgeGraphL4Count: document.querySelector(
-    "#knowledge-graph-l4-count"
-  ),
-  knowledgeGraphMatchStatus: document.querySelector(
-    "#knowledge-graph-match-status"
-  ),
-  knowledgeGraphSearch: document.querySelector("#knowledge-graph-search"),
-  knowledgeGraphSearchClear: document.querySelector(
-    "#knowledge-graph-search-clear"
-  ),
-  knowledgeGraphSeverityFilter: document.querySelector(
-    "#knowledge-graph-severity-filter"
-  ),
-  knowledgeGraphSourceCount: document.querySelector(
-    "#knowledge-graph-source-count"
-  ),
-  knowledgeGraphSummary: document.querySelector("#knowledge-graph-summary"),
-  knowledgeGraphTab: document.querySelector("#knowledge-graph-tab"),
-  knowledgeGraphTitle: document.querySelector("#knowledge-graph-title"),
-  knowledgeGraphView: document.querySelector("#knowledge-graph-view"),
   monitorPage: document.querySelector("#monitor-page"),
   monitorViewButton: document.querySelector("#monitor-view-button"),
   manualJobInsertButton: document.querySelector(
@@ -408,13 +347,6 @@ const app = {
   lastAxisRenderAt: 0,
   lastFrameRenderAt: 0,
   datasetsReady: false,
-  knowledgeGraphChart: null,
-  knowledgeGraphData: null,
-  knowledgeGraphFilter: "all",
-  knowledgeGraphRequestId: 0,
-  knowledgeGraphSearchQuery: "",
-  knowledgeGraphSelectedNodeId: null,
-  knowledgeGraphVisibleData: null,
   datasetCatalog: [],
   constructionMethods: [
     "FIFO_SPT",
@@ -592,14 +524,12 @@ function setDashboardTab(tab) {
     "schedule",
     "machine-board",
     "material-board",
-    "knowledge-graph",
     "kg-board",
   ]);
   app.activeTab = validTabs.has(tab) ? tab : "schedule";
   const showingSchedule = app.activeTab === "schedule";
   const showingMachineBoard = app.activeTab === "machine-board";
   const showingMaterialBoard = app.activeTab === "material-board";
-  const showingKnowledgeGraph = app.activeTab === "knowledge-graph";
   const showingKgBoard = app.activeTab === "kg-board";
   elements.scheduleView.classList.toggle("hidden", !showingSchedule);
   elements.machineBoardView.classList.toggle(
@@ -610,10 +540,6 @@ function setDashboardTab(tab) {
     "hidden",
     !showingMaterialBoard,
   );
-  elements.knowledgeGraphView.classList.toggle(
-    "hidden",
-    !showingKnowledgeGraph,
-  );
   elements.kgBoardView?.classList.toggle("hidden", !showingKgBoard);
   elements.scheduleTab.classList.toggle("active", showingSchedule);
   elements.machineBoardTab.classList.toggle(
@@ -623,10 +549,6 @@ function setDashboardTab(tab) {
   elements.materialBoardTab.classList.toggle(
     "active",
     showingMaterialBoard,
-  );
-  elements.knowledgeGraphTab.classList.toggle(
-    "active",
-    showingKnowledgeGraph,
   );
   elements.kgBoardTab?.classList.toggle("active", showingKgBoard);
   elements.scheduleTab.setAttribute(
@@ -641,10 +563,6 @@ function setDashboardTab(tab) {
     "aria-selected",
     String(showingMaterialBoard),
   );
-  elements.knowledgeGraphTab.setAttribute(
-    "aria-selected",
-    String(showingKnowledgeGraph),
-  );
   elements.kgBoardTab?.setAttribute(
     "aria-selected",
     String(showingKgBoard),
@@ -657,8 +575,6 @@ function setDashboardTab(tab) {
     });
   } else if (showingMaterialBoard) {
     renderMaterialInventoryBoard();
-  } else if (showingKnowledgeGraph) {
-    updateKnowledgeGraphFrame();
   } else if (showingKgBoard) {
     window.KGPanel?.onTabActivated?.(app.activeProcessId);
   }
@@ -3684,10 +3600,6 @@ function setActiveProcess(processId) {
     !elements.materialBoardView.classList.contains("hidden")
   ) {
     renderMaterialInventoryBoard();
-  } else if (
-    !elements.knowledgeGraphView.classList.contains("hidden")
-  ) {
-    updateKnowledgeGraphFrame();
   }
   window.KGPanel?.onProcessChanged?.(normalizedId);
 }
@@ -4160,12 +4072,8 @@ function applyDisplayPercent(percent) {
     !elements.materialBoardView.classList.contains("hidden")
   ) {
     renderMaterialInventoryBoard();
-  } else if (
-    !elements.knowledgeGraphView.classList.contains("hidden")
-  ) {
-    syncKnowledgeGraphDisplayScale();
   }
-  window.KGPanel?.onProcessChanged?.(normalizedId);
+  window.KGPanel?.onProcessChanged?.(app.activeProcessId);
 }
 
 function syncAutoJobSubmission(config = {}) {
@@ -4982,17 +4890,30 @@ function renderMachineDetectionCharts() {
       backgroundColor: "transparent",
       color: Object.values(DETECTION_COLORS),
       legend: {
-        top: 1 * scale,
+        type: "scroll",
+        orient: "horizontal",
+        top: 2 * scale,
         left: 4 * scale,
+        right: 4 * scale,
+        itemGap: 8 * scale,
         itemWidth: 10 * scale,
         itemHeight: 5 * scale,
-        textStyle: {
+        pageIconSize: Math.max(7, 9 * scale),
+        pageIconColor: "#8ecbd8",
+        pageIconInactiveColor: "#415d68",
+        pageTextStyle: {
           color: "#8eaab5",
           fontSize: Math.max(7, 9 * scale),
         },
+        textStyle: {
+          color: "#8eaab5",
+          fontSize: Math.max(7, 9 * scale),
+          width: 72 * scale,
+          overflow: "truncate",
+        },
       },
       grid: {
-        top: 32 * scale,
+        top: 38 * scale,
         right: 8 * scale,
         bottom: 18 * scale,
         left: 8 * scale,
@@ -5964,14 +5885,51 @@ function knowledgeGraphBasisItems(decision, decisionSource) {
   return items.length > 0 ? items : ["知识图谱匹配"];
 }
 
+function remoteKnowledgeGraphBasisItems(kgSummary) {
+  const items = [];
+  if (kgSummary.severity_level) {
+    items.push(
+      `严重等级：${kgSummary.severity_level}`
+        + (kgSummary.severity_name
+          ? ` · ${kgSummary.severity_name}`
+          : ""),
+    );
+  }
+  if (kgSummary.case_id || kgSummary.case_name) {
+    items.push(
+      `匹配案例：${kgSummary.case_id || "-"}`
+        + (kgSummary.case_name ? ` · ${kgSummary.case_name}` : ""),
+    );
+  }
+  if (
+    Number.isFinite(Number(kgSummary.checked_evidence_count))
+    && Number(kgSummary.checked_evidence_count) > 0
+  ) {
+    items.push(
+      `物理证据：${kgSummary.matched_evidence_count || 0}`
+        + `/${kgSummary.checked_evidence_count} 项匹配`,
+    );
+  }
+  for (const reason of [
+    kgSummary.severity_basis,
+    kgSummary.adjustment_reason,
+    kgSummary.disposal_summary,
+  ]) {
+    if (reason) {
+      items.push(String(reason));
+    }
+  }
+  return items.length > 0 ? items : ["知识图谱已完成匹配"];
+}
+
 function buildMachineAnomalyEventMarkup(event) {
+  const kgSummary = event.kg_summary;
   const decision = event.knowledge_decision || {};
-  const decisionSource = decision.source === "type_mapping"
-    ? "类型映射"
-    : "知识图谱";
   const methodKey = event.disposal_method || decision.recommended_method;
   const method = disposalMethodDisplayText(methodKey);
-  const basisItems = knowledgeGraphBasisItems(decision, decisionSource);
+  const basisItems = kgSummary
+    ? remoteKnowledgeGraphBasisItems(kgSummary)
+    : knowledgeGraphBasisItems(decision, "类型映射");
   const source = machineAnomalyInsertSourceText(event.insert_source);
   const anomalyType = machineAnomalyDisplayName(event.anomaly_type);
   const processName = processDisplayName(event.stage_id);
@@ -6005,6 +5963,16 @@ function buildMachineAnomalyEventMarkup(event) {
               ))
               .join("")}
           </div>
+          ${kgSummary ? `
+            <button
+              type="button"
+              class="kg-inspect-btn"
+              data-kg-event-id="${escapeHtml(event.id)}"
+              data-kg-process-id="${escapeHtml(kgSummary.process_id || 1)}"
+            >
+              查看推理图谱
+            </button>
+          ` : ""}
         </div>
       </div>
       <div class="anomaly-pipeline-step">
@@ -6033,7 +6001,7 @@ function addAnomalyEvent(event) {
   }
   const typeLabel = EVENT_TEXT[event.type] || event.type;
   const kgSummary = event.kg_summary;
-  const kgBlockHtml = kgSummary
+  const kgBlockHtml = kgSummary && event.type !== "MachineAnomalyEvent"
     ? `
       <div class="kg-anomaly-meta">
         <span class="kg-sev-badge ${escapeHtml(kgSummary.severity_level || "L2")}">${escapeHtml(kgSummary.severity_level || "")} ${escapeHtml(kgSummary.severity_name || "")}</span>
@@ -6838,10 +6806,36 @@ async function insertJobsManually() {
   }
 }
 
-function populateAnomalyMachines() {
-  const selectedValue = elements.anomalyMachineSelect.value;
-  elements.anomalyMachineSelect.replaceChildren();
-  for (const machine of app.machineStates) {
+function populateAnomalyProcesses(select, selectedValue) {
+  select.replaceChildren();
+  for (const process of app.processCatalog) {
+    const option = document.createElement("option");
+    option.value = String(process.id);
+    option.textContent = process.name || `工艺 ${process.id}`;
+    select.append(option);
+  }
+  if (selectedValue && [...select.options].some(
+    (option) => option.value === String(selectedValue),
+  )) {
+    select.value = String(selectedValue);
+  }
+}
+
+function machinesForProcess(processId) {
+  const key = String(processId);
+  return app.processMachineStates.get(key)
+    || app.machineStates.filter(
+      (machine) => String(machine.stage_id ?? 1) === key,
+    );
+}
+
+function populateAnomalyMachines(
+  select = elements.anomalyMachineSelect,
+  processId = elements.anomalyProcessSelect.value,
+  selectedValue = select.value,
+) {
+  select.replaceChildren();
+  for (const machine of machinesForProcess(processId)) {
     const option = document.createElement("option");
     option.value = String(machine.id);
     option.textContent = `M${machine.local_id ?? machine.id}`;
@@ -6849,22 +6843,26 @@ function populateAnomalyMachines() {
       `全局机器 ${machine.id} · 工艺 ${machine.stage_id ?? 1}`;
     option.disabled = machine.status === "failed"
       || machine.status === "repairing";
-    elements.anomalyMachineSelect.append(option);
+    select.append(option);
   }
 
-  const options = [...elements.anomalyMachineSelect.options];
+  const options = [...select.options];
   const preferred = options.find(
     (option) => option.value === selectedValue && !option.disabled,
   ) || options.find((option) => !option.disabled);
   if (preferred) {
-    elements.anomalyMachineSelect.value = preferred.value;
+    select.value = preferred.value;
   }
-  elements.confirmAnomaly.disabled = !preferred;
+  if (select === elements.anomalyMachineSelect) {
+    elements.confirmAnomaly.disabled = !preferred;
+  }
 }
 
 function syncAnomalyMachineAvailability() {
   const machineById = new Map(
-    app.machineStates.map((machine) => [String(machine.id), machine]),
+    machinesForProcess(elements.anomalyProcessSelect.value).map(
+      (machine) => [String(machine.id), machine],
+    ),
   );
   for (const option of elements.anomalyMachineSelect.options) {
     const machine = machineById.get(option.value);
@@ -6890,57 +6888,36 @@ function openAnomalyDialog() {
   if (!app.anomalyHandlingEnabled || app.status !== "running") {
     return;
   }
+  populateAnomalyProcesses(
+    elements.anomalyProcessSelect,
+    app.activeProcessId,
+  );
   populateAnomalyMachines();
-  updateAnomalyDurationDefault();
   elements.anomalyDialog.showModal();
-}
-
-function updateAnomalyDurationDefault() {
-  const option = elements.anomalyTypeSelect.selectedOptions[0];
-  if (option?.dataset.duration) {
-    const minimum = Number(option.dataset.min || 1);
-    const maximum = Number(option.dataset.max || 60);
-    elements.anomalyDuration.min = String(minimum);
-    elements.anomalyDuration.max = String(maximum);
-    elements.anomalyDuration.step = "1";
-    elements.anomalyDuration.value = option.dataset.duration;
-    elements.anomalyDurationHint.textContent =
-      `可选范围：${minimum}–${maximum}，`
-      + `默认持续时间：${option.dataset.duration}`;
-  }
 }
 
 async function insertMachineAnomaly() {
   const machineId = Number(elements.anomalyMachineSelect.value);
-  const anomalyType = elements.anomalyTypeSelect.value;
-  const duration = Number(elements.anomalyDuration.value);
-  const minimum = Number(elements.anomalyDuration.min);
-  const maximum = Number(elements.anomalyDuration.max);
+  const processId = Number(elements.anomalyProcessSelect.value);
   if (
     !Number.isFinite(machineId)
-    || !anomalyType
-    || !Number.isInteger(duration)
-    || !Number.isFinite(minimum)
-    || !Number.isFinite(maximum)
-    || duration < minimum
-    || duration > maximum
+    || !Number.isFinite(processId)
   ) {
     elements.errorBanner.classList.remove("hidden");
-    elements.errorBanner.textContent =
-      `持续时间必须是 ${minimum}–${maximum} 之间的整数。`;
+    elements.errorBanner.textContent = "请选择有效的工艺和机器编号。";
     return;
   }
 
   elements.confirmAnomaly.disabled = true;
-  elements.confirmAnomaly.textContent = "插入中...";
+  elements.confirmAnomaly.textContent = "知识图谱分析中...";
   try {
     const response = await fetch("/api/anomalies/machine", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        process_id: processId,
         machine_id: machineId,
-        anomaly_type: anomalyType,
-        duration,
+        insert_source: "manual",
       }),
     });
     const result = await response.json();
@@ -6953,7 +6930,7 @@ async function insertMachineAnomaly() {
     elements.errorBanner.textContent =
       `插入设备异常失败：${error.message}`;
   } finally {
-    elements.confirmAnomaly.textContent = "插入异常";
+    elements.confirmAnomaly.textContent = "分析并插入异常";
     if (elements.anomalyDialog.open) {
       syncAnomalyMachineAvailability();
     }
@@ -7023,42 +7000,6 @@ elements.materialBoardTab.addEventListener(
   "click",
   () => setDashboardTab("material-board"),
 );
-elements.knowledgeGraphTab.addEventListener(
-  "click",
-  () => setDashboardTab("knowledge-graph"),
-);
-elements.knowledgeGraphSeverityFilter.addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-severity]");
-  if (!button || button.disabled) {
-    return;
-  }
-  setKnowledgeGraphSeverityFilter(button.dataset.severity);
-});
-elements.knowledgeGraphSearch.addEventListener(
-  "input",
-  handleKnowledgeGraphSearch,
-);
-elements.knowledgeGraphSearch.addEventListener(
-  "search",
-  handleKnowledgeGraphSearch,
-);
-elements.knowledgeGraphSearch.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    clearKnowledgeGraphSearch();
-    return;
-  }
-  if (event.key === "Enter") {
-    event.preventDefault();
-    handleKnowledgeGraphSearch(event);
-  }
-});
-elements.knowledgeGraphSearchClear.addEventListener(
-  "click",
-  clearKnowledgeGraphSearch,
-);
-elements.knowledgeGraphFitButton.addEventListener("click", () => {
-  renderKnowledgeGraphCurrentView();
-});
 elements.kgBoardTab?.addEventListener(
   "click",
   () => setDashboardTab("kg-board"),
@@ -7159,9 +7100,9 @@ elements.anomalyDialogDismiss.addEventListener(
   "click",
   () => elements.anomalyDialog.close(),
 );
-elements.anomalyTypeSelect.addEventListener(
+elements.anomalyProcessSelect.addEventListener(
   "change",
-  updateAnomalyDurationDefault,
+  () => populateAnomalyMachines(),
 );
 elements.confirmAnomaly.addEventListener(
   "click",
@@ -7228,9 +7169,6 @@ window.addEventListener("resize", () => {
   resizeMachineCharts();
   resizeHlsGanttChart();
   resizeAnomalyTestCharts();
-  if (app.knowledgeGraphChart) {
-    app.knowledgeGraphChart.resize();
-  }
 });
 elements.timelineBody.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "PageDown") {

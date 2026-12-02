@@ -1,7 +1,5 @@
 import unittest
 from unittest.mock import patch
-
-from simulator.anomaly import MachineAnomalyType
 from simulator.config import DEFAULT_CONFIG_PATH
 from simulator.simulator import Simulator
 from web_app import SimulationManager
@@ -35,15 +33,19 @@ class AutoMachineAnomalyTest(unittest.TestCase):
         simulator.machines[0].machine_status = "failed"
         simulator.machines[0].anomaly_type = "long_failure"
         calls = []
-        manager.handle_machine_anomaly = (
-            lambda machine_id, anomaly_type, duration: calls.append(
-                (machine_id, anomaly_type, duration)
-            )
-        )
+        def insert_kg(machine_id, process_id=None, insert_source="manual"):
+            calls.append((machine_id, process_id, insert_source))
+            return {
+                "anomaly_type": "short_failure",
+                "duration": 5,
+                "disposal_method": "wait",
+                "kg_summary": {"recommended_duration": 5},
+            }
 
         result = manager.set_auto_machine_anomaly(True)
 
         self.assertTrue(result["auto_machine_anomaly"]["enabled"])
+        self.assertNotIn("machine_id", result["auto_machine_anomaly"])
         self.assertEqual(
             manager.next_auto_machine_anomaly_time,
             50,
@@ -52,22 +54,21 @@ class AutoMachineAnomalyTest(unittest.TestCase):
         manager._maybe_auto_insert_machine_anomaly()
         self.assertEqual(calls, [])
 
-        def choose(values):
-            first = values[0]
-            if hasattr(first, "machine_id"):
-                return first
-            return MachineAnomalyType.SHORT_FAILURE
-
-        with patch("web_app.random.Random") as random_cls:
-            random_cls.return_value.choice.side_effect = choose
-            random_cls.return_value.randint.return_value = 5
-
+        with (
+            patch.object(
+                manager,
+                "insert_machine_anomaly_from_kg",
+                side_effect=insert_kg,
+            ),
+            patch("web_app.random.Random") as random_cls,
+        ):
+            random_cls.return_value.choice.side_effect = (
+                lambda values: values[0]
+            )
             simulator.curr_time = 50
             manager._maybe_auto_insert_machine_anomaly()
             self.assertEqual(len(calls), 1)
-            self.assertNotEqual(calls[0][0], 0)
-            self.assertEqual(calls[0][1], "short_failure")
-            self.assertEqual(calls[0][2], 5)
+            self.assertEqual(calls[0], (1, 1, "auto"))
             self.assertEqual(
                 manager.next_auto_machine_anomaly_time,
                 100,

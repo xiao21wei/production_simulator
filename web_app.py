@@ -18,6 +18,7 @@ from simulator.anomaly import (
     MACHINE_ANOMALY_DEFAULT_DURATIONS,
     MACHINE_ANOMALY_DURATION_RANGES,
     MachineAnomalyType,
+    normalize_machine_anomaly_disposal,
     validate_machine_anomaly_duration,
 )
 from simulator.construction import (
@@ -50,11 +51,6 @@ from simulator.reoptimization import (
 )
 from simulator.run_log import SimulationRunLogger
 from simulator.simulator import Simulator
-from knowledge_graph.anomaly_decision import (
-    DisposalMethod,
-    METHOD_LABELS_ZH,
-    decide_anomaly_disposal,
-)
 from knowledge_graph.visualization import build_process_graph
 
 
@@ -65,6 +61,13 @@ HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
 AUTO_MACHINE_ANOMALY_INTERVAL = 50
 MACHINE_ANOMALY_DRL_NUM_SAMPLES = 1
 REOPTIMIZATION_ANIMATION_TIMEOUT = 15.0
+DISPOSAL_METHOD_LABELS_ZH = {
+    "no_action": "不处置/观察",
+    "wait": "工序等待原机恢复",
+    "migrate": "工序迁移到替代机器",
+    "reoptimize": "触发重调度",
+    "degraded_continue": "设备降额继续加工",
+}
 REOPTIMIZATION_COMMAND_ALIASES = {
     "greedy": "greedy",
     "fastest": "greedy",
@@ -2041,6 +2044,7 @@ class SimulationManager:
         duration,
         insert_source=None,
         kg_summary=None,
+        disposal_method=None,
     ):
         """Apply an anomaly using the knowledge-graph assisted disposal method."""
         if insert_source is None:
@@ -2068,98 +2072,62 @@ class SimulationManager:
 
             machine = self.simulator.machines[int(machine_id)]
             process_id = machine.stage_id
-            current_tasks = [
-                task
-                for job in self.simulator.jobs
-                for task in job.tasks
-                if (
-                    task.status == "processing"
-                    and task.actual_end is None
-                    and task.assigned_machine == int(machine_id)
+            disposal_method = normalize_machine_anomaly_disposal(
+                disposal_method,
+                anomaly,
+            ).value
+            if kg_summary is not None:
+                decision_reasons = list(
+                    dict.fromkeys(
+                        str(reason)
+                        for reason in (
+                            kg_summary.get("severity_basis"),
+                            kg_summary.get("adjustment_reason"),
+                            kg_summary.get("disposal_summary"),
+                        )
+                        if reason
+                    )
                 )
-            ]
-            has_alternative_machine = any(
-                any(
-                    candidate != int(machine_id)
-                    and self.simulator.machines[candidate].machine_status
-                    not in {"failed", "repairing"}
-                    for candidate in task.eligible_machines
-                )
-                for task in current_tasks
-            )
-            impact_scope = (
-                "current_station" if current_tasks else "none"
-            )
-            if self.anomaly_disposal_mode == "type_mapping":
-                disposal_method = DEFAULT_DISPOSAL_BY_ANOMALY[
-                    anomaly
-                ].value
+                knowledge_summary = {
+                    "source": "remote_knowledge_graph",
+                    "recommended_method": disposal_method,
+                    "recommended_label_zh": DISPOSAL_METHOD_LABELS_ZH.get(
+                        disposal_method,
+                        disposal_method,
+                    ),
+                    "severity_grade": kg_summary.get("severity_level"),
+                    "matched_case_count": (
+                        1 if kg_summary.get("case_id") else 0
+                    ),
+                    "matched_cases": (
+                        [
+                            {
+                                "case_id": kg_summary.get("case_id"),
+                                "name": kg_summary.get("case_name"),
+                                "severity_grade": kg_summary.get(
+                                    "severity_level"
+                                ),
+                            }
+                        ]
+                        if kg_summary.get("case_id")
+                        else []
+                    ),
+                    "decision_reasons": decision_reasons,
+                }
+            else:
                 knowledge_summary = {
                     "source": "type_mapping",
                     "recommended_method": disposal_method,
-                    "recommended_label_zh": METHOD_LABELS_ZH.get(
+                    "recommended_label_zh": DISPOSAL_METHOD_LABELS_ZH.get(
                         disposal_method,
                         disposal_method,
                     ),
                     "decision_reasons": [
-                        "当前使用类型映射模式，按设备异常类型直接匹配处置方式。"
-                    ],
-                }
-            else:
-                decision = decide_anomaly_disposal(
-                    anomaly.value,
-                    duration,
-                    process=process_id,
-                    has_alternative_machine=has_alternative_machine,
-                    affected_task_count=len(current_tasks),
-                    impact_scope=impact_scope,
-                    machine_id=int(machine_id),
-                    include_case_details=False,
-                )
-                disposal_method = decision["recommended_method"]
-                decision_reasons = next(
-                    (
-                        item.get("reasons", [])
-                        for item in decision.get("candidate_methods", [])
-                        if item.get("method") == disposal_method
-                    ),
-                    [],
-                )
-                knowledge_summary = {
-                    "source": "knowledge_graph",
-                    "recommended_method": disposal_method,
-                    "recommended_label_zh": decision[
-                        "recommended_label_zh"
-                    ],
-                    "severity_grade": decision["knowledge_basis"][
-                        "severity_grade"
-                    ],
-                    "matched_case_count": decision["knowledge_basis"][
-                        "matched_case_count"
-                    ],
-                    "scenario_binding_conditions": decision[
-                        "knowledge_basis"
-                    ].get("scenario_binding_conditions", []),
-                    "matched_cases": [
-                        {
-                            "case_id": item.get("case_id"),
-                            "name": item.get("name"),
-                            "severity_grade": item.get("severity_grade"),
-                        }
-                        for item in decision.get("matched_cases", [])[:3]
-                    ],
-                    "decision_reasons": decision_reasons,
-                    "candidate_methods": [
-                        {
-                            "method": item["method"],
-                            "score": item["score"],
-                            "available": item["available"],
-                        }
-                        for item in decision["candidate_methods"]
+                        "未获取远程知识图谱结果，按设备异常类型匹配处置方式。"
                     ],
                 }
 
-            if disposal_method == DisposalMethod.REOPTIMIZE.value:
+            if disposal_method == "reoptimize":
                 with self.state.lock:
                     self.state.status = "reoptimizing"
                 self.simulator.pause()
@@ -2267,6 +2235,159 @@ class SimulationManager:
             }
             anomaly_event.result = result
             return result
+
+    def insert_machine_anomaly_from_kg(
+        self,
+        machine_id,
+        process_id=None,
+        insert_source="manual",
+    ):
+        """Select a KG case for a machine and execute the KG decision."""
+        if self.simulator is None:
+            raise ValueError("Simulation has not been started.")
+        if self.kg_client is None or not getattr(
+            self.kg_client,
+            "enabled",
+            False,
+        ):
+            raise ValueError("Knowledge graph service is unavailable.")
+        machine = self.simulator.machines[int(machine_id)]
+        normalized_process_id = int(process_id or machine.stage_id)
+        if int(machine.stage_id) != normalized_process_id:
+            raise ValueError("machine_id does not belong to process_id.")
+        if (
+            machine.anomaly_type is not None
+            or machine.machine_status
+            in {"failed", "repairing", "degraded"}
+        ):
+            raise ValueError("Selected machine already has an active anomaly.")
+
+        catalog = self.kg_client.catalog(normalized_process_id)
+        items = (
+            catalog.get("processes", {}).get(str(normalized_process_id), [])
+            if isinstance(catalog, dict)
+            else []
+        )
+        if not items:
+            raise ValueError(
+                "Knowledge graph has no fault cases for this process."
+            )
+        try:
+            now = int(self._current_event_timestamp())
+        except (AttributeError, TypeError, ValueError):
+            now = 0
+        item = items[
+            (int(machine_id) + now + self.auto_machine_anomaly_count)
+            % len(items)
+        ]
+        machine_nodes = [
+            node
+            for node in self.simulator.machines
+            if getattr(node, "stage_id", 1) == normalized_process_id
+        ]
+        active_count = sum(
+            node.anomaly_type is not None
+            or node.machine_status
+            in {"failed", "repairing", "degraded"}
+            for node in machine_nodes
+        )
+        payload = {
+            "process_id": normalized_process_id,
+            "machine_id": int(machine_id),
+            "local_machine_id": int(machine_id),
+            "sim_time": float(now),
+            "raw_fault_class": item.get("fault_class"),
+            "active_fault_labels": [item.get("fault_class")],
+            "confidence": 1.0,
+            "fault_event_id": (
+                f"manual-{insert_source}-{machine_id}-{now}"
+            ),
+            "sensor_summary": item.get("sample_sensor_summary") or {},
+            "context": {
+                "machine_status": str(machine.machine_status),
+                "pending_count": len(
+                    getattr(machine, "pending_operations", [])
+                ),
+                "stage_machine_count": len(machine_nodes),
+                "active_anomalies_in_stage": active_count,
+                "completed_jobs_in_stage": 0,
+                "has_transferred_workpieces": False,
+            },
+        }
+        reasoning = self.kg_client.infer(payload)
+        decision = (
+            reasoning.get("decision", {})
+            if isinstance(reasoning, dict)
+            else {}
+        )
+        if decision.get("anomaly_type") in {None, "normal"}:
+            raise ValueError("Knowledge graph did not identify an anomaly.")
+        anomaly = MachineAnomalyType.normalize(decision["anomaly_type"])
+        duration = validate_machine_anomaly_duration(
+            anomaly,
+            decision.get(
+                "recommended_duration",
+                MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly],
+            ),
+        )
+        disposal_method = normalize_machine_anomaly_disposal(
+            decision.get("disposal_method")
+            or decision.get("recommended_method"),
+            anomaly,
+        ).value
+        matched_case = reasoning.get("matched_case") or {}
+        evidence_summary = reasoning.get("evidence_summary") or {}
+        kg_summary = {
+            "event_id": None,
+            "record_id": reasoning.get("record_id"),
+            "process_id": normalized_process_id,
+            "process_name": reasoning.get("process_name"),
+            "machine_id": int(machine_id),
+            "local_machine_id": int(machine_id),
+            "case_id": matched_case.get("case_id"),
+            "case_name": matched_case.get("case_name"),
+            "fault_class": matched_case.get("fault_class"),
+            "severity_level": decision.get("severity_level"),
+            "severity_name": decision.get("severity_name"),
+            "severity_basis": matched_case.get("severity_basis"),
+            "adjustment_reason": matched_case.get("adjustment_reason"),
+            "disposal_summary": decision.get("disposal_summary"),
+            "disposal_method": disposal_method,
+            "anomaly_type": anomaly.value,
+            "recommended_duration": duration,
+            "matched_evidence_count": evidence_summary.get(
+                "matched_count",
+                0,
+            ),
+            "checked_evidence_count": evidence_summary.get(
+                "checked_count",
+                0,
+            ),
+            "feedback_status": "in_progress",
+        }
+        result = self.handle_machine_anomaly(
+            int(machine_id),
+            anomaly.value,
+            duration,
+            insert_source=insert_source,
+            kg_summary=kg_summary,
+            disposal_method=disposal_method,
+        )
+        event_id = result.get("event_id")
+        kg_summary["event_id"] = event_id
+        kg_summary["recovery_time"] = result.get("recovery_time")
+        if event_id is not None:
+            entry = {**kg_summary, "kg_reasoning": reasoning}
+            self._kg_events_by_event_id[int(event_id)] = entry
+            self._kg_event_records.insert(0, entry)
+            del self._kg_event_records[200:]
+        return {
+            **result,
+            "anomaly_type": anomaly.value,
+            "anomaly_duration": duration,
+            "kg_summary": kg_summary,
+            "kg_reasoning": reasoning,
+        }
 
     def _choose_prediction_anomaly(self, machine_id, prediction_t):
         """Choose a reproducible random anomaly and its default duration."""
@@ -2461,7 +2582,9 @@ class SimulationManager:
                 anomaly = None
                 duration = None
                 kg_reasoning = None
+                selected_disposal_method = None
                 raw_fault_class = prediction.get("raw_fault_class")
+                prediction_type = prediction.get("anomaly_type")
                 active_fault_labels = prediction.get("active_fault_labels")
                 if not isinstance(active_fault_labels, list):
                     active_fault_labels = (
@@ -2475,15 +2598,13 @@ class SimulationManager:
                 if (
                     self.kg_client is not None
                     and getattr(self.kg_client, "enabled", False)
-                    and (
-                        (
-                            isinstance(raw_fault_class, str)
-                            and raw_fault_class
-                            and raw_fault_class != "normal"
-                        )
-                        or active_fault_labels
-                    )
                 ):
+                    kg_fault_class = (
+                        raw_fault_class
+                        or "+".join(active_fault_labels)
+                        or prediction_type
+                        or "unknown"
+                    )
                     stage_end = min(
                         len(self.simulator.machines),
                         machine_offset + process_machine_count,
@@ -2499,22 +2620,31 @@ class SimulationManager:
                     )
                     completed_jobs_in_stage = sum(
                         1
-                        for job in self.simulator.jobs
+                        for job in getattr(self.simulator, "jobs", [])
                         if any(
                             getattr(task, "stage_id", 1) == normalized_process_id
                             and task.status == "completed"
                             for task in job.tasks
                         )
                     )
+                    try:
+                        kg_sim_time = float(self._current_event_timestamp())
+                    except (AttributeError, TypeError, ValueError):
+                        kg_sim_time = float(prediction_t)
                     kg_payload = {
                         "process_id": normalized_process_id,
                         "machine_id": machine_id,
                         "local_machine_id": local_machine_id,
-                        "sim_time": float(self._current_event_timestamp()),
-                        "raw_fault_class": str(
-                            raw_fault_class or "+".join(active_fault_labels)
+                        "sim_time": kg_sim_time,
+                        "raw_fault_class": str(kg_fault_class),
+                        "active_fault_labels": (
+                            active_fault_labels
+                            or (
+                                [str(kg_fault_class)]
+                                if kg_fault_class not in {None, "normal"}
+                                else []
+                            )
                         ),
-                        "active_fault_labels": active_fault_labels,
                         "confidence": float(
                             prediction.get(
                                 "probability",
@@ -2529,7 +2659,9 @@ class SimulationManager:
                         ),
                         "context": {
                             "machine_status": str(machine.machine_status),
-                            "pending_count": len(machine.pending_operations),
+                            "pending_count": len(
+                                getattr(machine, "pending_operations", [])
+                            ),
                             "stage_machine_count": process_machine_count,
                             "active_anomalies_in_stage": active_in_stage,
                             "completed_jobs_in_stage": completed_jobs_in_stage,
@@ -2555,6 +2687,17 @@ class SimulationManager:
                                     MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly],
                                 ),
                             )
+                            explicit_method = (
+                                decision.get("disposal_method")
+                                or decision.get("recommended_method")
+                            )
+                            if explicit_method:
+                                selected_disposal_method = (
+                                    normalize_machine_anomaly_disposal(
+                                        explicit_method,
+                                        anomaly,
+                                    ).value
+                                )
                         except (TypeError, ValueError):
                             duration = (
                                 MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]
@@ -2562,7 +2705,6 @@ class SimulationManager:
                                 else None
                             )
 
-                prediction_type = prediction.get("anomaly_type")
                 if (
                     anomaly is None
                     and isinstance(prediction_type, str)
@@ -2590,6 +2732,10 @@ class SimulationManager:
                         machine_id,
                         prediction_t,
                     )
+                if selected_disposal_method is None:
+                    selected_disposal_method = DEFAULT_DISPOSAL_BY_ANOMALY[
+                        anomaly
+                    ].value
                 kg_summary = None
                 if kg_reasoning is not None:
                     matched_case = kg_reasoning.get("matched_case") or {}
@@ -2608,6 +2754,10 @@ class SimulationManager:
                         "severity_name": kg_reasoning["decision"].get("severity_name"),
                         "severity_basis": matched_case.get("severity_basis"),
                         "adjustment_reason": matched_case.get("adjustment_reason"),
+                        "disposal_summary": kg_reasoning["decision"].get(
+                            "disposal_summary"
+                        ),
+                        "disposal_method": selected_disposal_method,
                         "anomaly_type": anomaly.value,
                         "recommended_duration": duration,
                         "matched_evidence_count": ev_summary.get("matched_count", 0),
@@ -2629,6 +2779,7 @@ class SimulationManager:
                             anomaly.value,
                             duration,
                             kg_summary=kg_summary,
+                            disposal_method=selected_disposal_method,
                         )
                 except Exception as exc:
                     skipped_machines.append(
@@ -2937,25 +3088,42 @@ class SimulationManager:
                     self.next_auto_machine_anomaly_time
                 )
             return
-
         rng = random.Random(
             int(self.simulator.seed)
             + self.auto_machine_anomaly_count * 104729
             + int(trigger_time * 1000)
         )
         machine = rng.choice(candidates)
-        anomaly = rng.choice(list(MachineAnomalyType))
-        minimum, maximum = MACHINE_ANOMALY_DURATION_RANGES[anomaly]
-        duration = rng.randint(minimum, maximum)
+        process_id = int(machine.stage_id)
 
         self.auto_machine_anomaly_count += 1
-        last_anomaly = {
-            "triggered_at": now,
-            "scheduled_for": trigger_time,
-            "machine_id": machine.machine_id,
-            "anomaly_type": anomaly.value,
-            "duration": duration,
-        }
+        last_anomaly = None
+        try:
+            result = self.insert_machine_anomaly_from_kg(
+                int(machine.machine_id),
+                process_id=int(process_id),
+                insert_source="auto",
+            )
+            last_anomaly = {
+                "triggered_at": now,
+                "scheduled_for": trigger_time,
+                "process_id": int(process_id),
+                "machine_id": machine.machine_id,
+                "anomaly_type": result.get("anomaly_type"),
+                "duration": (
+                    result.get("kg_summary") or {}
+                ).get("recommended_duration"),
+                "disposal_method": result.get("disposal_method"),
+                "kg_summary": result.get("kg_summary"),
+            }
+        except Exception as exc:
+            last_anomaly = {
+                "triggered_at": now,
+                "scheduled_for": trigger_time,
+                "process_id": int(process_id),
+                "machine_id": machine.machine_id,
+                "error": str(exc),
+            }
         self.last_auto_machine_anomaly = last_anomaly
         with self.state.lock:
             self.state.auto_machine_anomaly_count = (
@@ -2965,13 +3133,6 @@ class SimulationManager:
                 self.next_auto_machine_anomaly_time
             )
             self.state.last_auto_machine_anomaly = dict(last_anomaly)
-
-        self._pending_anomaly_insert_source = "auto"
-        self.handle_machine_anomaly(
-            machine.machine_id,
-            anomaly.value,
-            duration,
-        )
 
     @staticmethod
     def _normalize_reoptimization_method(method):
@@ -3580,22 +3741,36 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/anomalies/machine":
             try:
-                command = {
-                    "machine_id": body.get("machine_id"),
-                    "anomaly_type": body.get(
-                        "anomaly_type",
-                        body.get("type"),
-                    ),
-                    "duration": body.get(
-                        "duration",
-                        body.get("repair_duration"),
-                    ),
-                }
-                if "insert_source" in body:
-                    command["insert_source"] = body["insert_source"]
-                result = self.server.manager.handle_machine_anomaly(
-                    **command,
+                anomaly_type = body.get(
+                    "anomaly_type",
+                    body.get("type"),
                 )
+                duration = body.get(
+                    "duration",
+                    body.get("repair_duration"),
+                )
+                if anomaly_type is not None and duration is not None:
+                    command = {
+                        "machine_id": body.get("machine_id"),
+                        "anomaly_type": anomaly_type,
+                        "duration": duration,
+                    }
+                    if "insert_source" in body:
+                        command["insert_source"] = body["insert_source"]
+                    result = self.server.manager.handle_machine_anomaly(
+                        **command,
+                    )
+                else:
+                    result = (
+                        self.server.manager.insert_machine_anomaly_from_kg(
+                            body.get("machine_id"),
+                            process_id=body.get("process_id"),
+                            insert_source=body.get(
+                                "insert_source",
+                                "manual",
+                            ),
+                        )
+                    )
                 self._send_json(result)
             except (TypeError, ValueError) as exc:
                 self._send_json(

@@ -27,7 +27,22 @@ class FakeKGClient:
         return {"total_cases": 61, "processes": []} if self.available else None
 
     def catalog(self, process_id=None):
-        return {"processes": {"1": []}} if self.available else None
+        if not self.available:
+            return None
+        pid = str(process_id or 1)
+        return {
+            "processes": {
+                pid: [
+                    {
+                        "fault_class": "Cooler_3",
+                        "sample_sensor_summary": {
+                            "CE": 20.7,
+                            "TS1": 54.6,
+                        },
+                    }
+                ]
+            }
+        }
 
     def graph(self, process_id=1, severity="all"):
         if not self.available:
@@ -75,6 +90,7 @@ class FakeKGClient:
                 "anomaly_type": atype,
                 "anomaly_type_cn": atype,
                 "recommended_duration": dur,
+                "disposal_method": "migrate",
                 "duration_range": [5, 35],
                 "disposal_summary": "知识图谱处置",
             },
@@ -168,8 +184,18 @@ class KGIntegrationTest(unittest.TestCase):
         # KG overrides anomaly_type from short_failure to medium_failure (L3, dur=20)
         self.assertEqual(ev["anomaly_type"], "medium_failure")
         self.assertEqual(ev["anomaly_duration"], 20)
+        self.assertEqual(ev["disposal_method"], "migrate")
         self.assertEqual(ev["kg_summary"]["case_id"], "CASE-20261113-98002")
         self.assertEqual(ev["kg_summary"]["matched_evidence_count"], 1)
+        self.assertEqual(ev["kg_summary"]["disposal_method"], "migrate")
+        self.assertEqual(
+            ev["knowledge_decision"]["source"],
+            "remote_knowledge_graph",
+        )
+        self.assertEqual(
+            ev["knowledge_decision"]["matched_cases"][0]["case_id"],
+            "CASE-20261113-98002",
+        )
 
         # Check state.events contains kg_summary for frontend /api/state
         anomaly_evs = [
@@ -211,7 +237,88 @@ class KGIntegrationTest(unittest.TestCase):
         res = manager.handle_prediction_alarms(40, [pred], process_id=1)
         self.assertEqual(res["injected_machine_ids"], [0])
         self.assertEqual(res["injected_events"][0]["anomaly_type"], "short_failure")
+        self.assertEqual(res["injected_events"][0]["disposal_method"], "wait")
         self.assertIsNone(res["injected_events"][0]["kg_summary"])
+        self.assertEqual(
+            res["injected_events"][0]["knowledge_decision"]["source"],
+            "type_mapping",
+        )
+
+    def test_every_detection_alarm_attempts_kg_inference(self):
+        fake_kg = FakeKGClient(available=True)
+        manager, _ = self._make_real_manager(fake_kg)
+
+        prediction = {
+            "machine_id": 0,
+            "is_alarm": True,
+            "anomaly_type": "short_failure",
+            "recommended_duration": 10,
+        }
+        result = manager.handle_prediction_alarms(
+            55,
+            [prediction],
+            process_id=1,
+        )
+
+        self.assertEqual(len(fake_kg.infer_calls), 1)
+        injected = result["injected_events"][0]
+        self.assertEqual(injected["anomaly_type"], "medium_failure")
+        self.assertEqual(injected["anomaly_duration"], 20)
+        self.assertEqual(injected["disposal_method"], "migrate")
+        self.assertEqual(
+            injected["knowledge_decision"]["source"],
+            "remote_knowledge_graph",
+        )
+
+    def test_kg_decision_controls_type_duration_and_disposal(self):
+        class DecisionOverrideClient(FakeKGClient):
+            def infer(self, payload, force=False):
+                result = super().infer(payload, force=force)
+                result["decision"].update(
+                    {
+                        "anomaly_type": "medium_failure",
+                        "recommended_duration": 23,
+                        "disposal_method": "wait",
+                    }
+                )
+                return result
+
+        manager, _ = self._make_real_manager(DecisionOverrideClient())
+        result = manager.handle_prediction_alarms(
+            60,
+            [
+                {
+                    "machine_id": 0,
+                    "is_alarm": True,
+                    "raw_fault_class": "Cooler_3",
+                }
+            ],
+            process_id=1,
+        )
+
+        event = result["injected_events"][0]
+        self.assertEqual(event["anomaly_type"], "medium_failure")
+        self.assertEqual(event["anomaly_duration"], 23)
+        self.assertEqual(event["disposal_method"], "wait")
+
+    def test_manual_machine_anomaly_uses_kg_catalog_decision(self):
+        fake_kg = FakeKGClient()
+        manager, _ = self._make_real_manager(fake_kg)
+
+        result = manager.insert_machine_anomaly_from_kg(
+            1,
+            process_id=1,
+            insert_source="manual",
+        )
+
+        self.assertEqual(fake_kg.infer_calls[0]["raw_fault_class"], "Cooler_3")
+        self.assertEqual(result["anomaly_type"], "medium_failure")
+        self.assertEqual(result["anomaly_duration"], 20)
+        self.assertEqual(result["disposal_method"], "migrate")
+        self.assertEqual(
+            result["kg_summary"]["severity_level"],
+            "L3",
+        )
 
     def test_kg_http_proxy_endpoints(self):
         fake_kg = FakeKGClient(available=True)
