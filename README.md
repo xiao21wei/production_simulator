@@ -39,11 +39,16 @@ python --version
 | `simulation.material_replenishment_target_factor` | 补料阈值相对当前工序需求的倍数，默认 `3.0` |
 | `anomaly_handling.enabled` | 是否启用设备异常处置，默认 `true` |
 | `anomaly_handling.long_failure_reoptimization_method` | 长故障自动重调度方法，可选 `DRL`、`LNS`、`HLS`、`IAC`、`Greedy`，默认 `Greedy` |
+| `rescheduling.manual_job_insertion_method` | 手动插单后的调度方法，默认 `Greedy` |
+| `rescheduling.auto_job_insertion_method` | 自动插单后的调度方法，默认 `Greedy` |
+| `rescheduling.job_cancellation_method` | 取消 Job 后的调度方法，默认 `Greedy` |
+| `rescheduling.order_cancellation_method` | 取消订单后的调度方法，默认 `Greedy` |
 | `drl_lns.*` | DRL-LNS 求解器路径、采样数、随机种子、超时与 LNS 搜索参数 |
 | `drl_lns.lns_options` | LNS 迭代次数、销毁比例、三目标权重、接受策略等参数 |
 | `visualization.speed` | Web 动画使用的默认倍速 |
 | `visualization.display_percent` | 中央看板显示比例，范围 25–300，默认 100 |
 | `detection_data.base_url` | 流式异常检测服务地址 |
+| `detection_data.use_model_results_for_equipment_anomaly` | 是否将检测模型的告警结果用于创建设备异常，默认 `true`；设为 `false` 时仍展示检测结果但不注入设备异常 |
 | `detection_data.timeout` | 检测接口请求超时秒数 |
 | `detection_data.history_points` | 每台设备展示的历史点数量，1–300 |
 | `detection_data.poll_interval_ms` | overview 数据流刷新间隔，默认 1000 毫秒 |
@@ -322,7 +327,7 @@ curl -X POST http://127.0.0.1:8000/api/model-test/lns \
   }'
 ```
 
-LNS 测试结果摘要只显示模型优化后的五个关键值：
+LNS 单组结果摘要显示模型优化后的五个关键值：
 
 - Makespan。
 - 总能耗。
@@ -330,8 +335,11 @@ LNS 测试结果摘要只显示模型优化后的五个关键值：
 - 最终方案 HV。
 - 计算时间，四舍五入为整数秒。
 
-HV 来自 DRL-LNS 输出的 `hv_final`。测试结果仍绘制最终方案甘特图，彩色条
-表示加工，橙黄色条表示根据 `datasets/add` 运输时间矩阵计算的跨机运输。
+LNS 标签页中的 FIFO+SPT、DRL、LNS、NSGA2、NSGA3 和 NCO 都会计算同一个
+FIFO 归一化三维 HV。每个优化目标除以该实例 FIFO 基准，参考点为
+`(2, 2, 2)`；批量结果表格、平均值/标准差和对比图均包含每个方法的 HV。
+测试结果仍绘制最终方案甘特图，彩色条表示加工，橙黄色条表示根据
+`datasets/add` 运输时间矩阵计算的跨机运输。
 
 IAC 标签页选择数据集和构造方法后点击
 “运行测试”；页面固定使用所选实例的冲压工艺（`process_id=1`），并调用
@@ -508,7 +516,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize/lns \
     "process_id": 1,
     "num_samples": 2,
     "seed": 42,
-    "timeout": 60,
+    "timeout": 30,
     "max_iters": 2000
   }'
 ```
@@ -517,7 +525,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize/lns \
 `drl_lns_delivery_cost`。求解器给出的完整静态调度只用于选择机器分配；
 模拟器从当前时刻重新计算运输、等待、开始和结束时间，因此响应中的
 `drl_lns_schedule_times_used=false`。页面“重调度方式”下拉框中也提供
-`LNS` 选项。实时监控页面发起的 LNS 请求将整个求解子进程限制为 `60` 秒；
+`LNS` 选项。实时监控页面发起的 LNS 请求将总求解预算设置为 `30` 秒；
 该预算是 DRL 初始解生成与 LNS 搜索的总时间，不包含模型加载和结果写入；
 LNS 搜索不再单独设置时间上限。直接 API 调用仍可通过 `timeout` 自定义
 该总计算时间上限。
@@ -546,6 +554,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize/hls \
 `HLS_test/config.json` 中的默认值。HLS 不参与运输时间计算，接口只使用
 其返回的 `machine_id`，随后由仿真器根据工件当前位置重新计算运输开始/
 完成时间、等待时间、工序开始/完成时间及运输能耗。
+实时监控页面发起的 HLS 请求固定使用 `20` 秒求解预算。
 `process_id` 用于选择对应工艺的数据集和全局机器编号偏移，同样默认 `1`。
 响应中的 `hls_schedule_times_used=false` 表示 HLS 时间未被采用，
 `transport_time_recalculated=true` 表示运输及加工时间已由仿真器重算。
@@ -646,14 +655,15 @@ max(3, 初始 Job 数量 // 2)
 `ready_time + 平均加工时间总和 × 1.5` 计算。每个动态 Job 保存独立的
 运输时间和运输能耗矩阵。
 
-提交后自动执行混合重调度：
+提交后自动执行 `rescheduling.manual_job_insertion_method` 或
+`rescheduling.auto_job_insertion_method` 指定的调度方法：
 
 1. 保留已完成工序和正在加工工序。
-2. 收集 `job_queue` 中的所有 Order，以及所有机器上的未开工工序。
-3. 为全部未开工工序重新分配机器。
+2. 将新 Order 从 `job_queue` 移入 `processing_queue`。
+3. 调用配置的 `Greedy`、`DRL`、`LNS`、`HLS` 或 `IAC`，重分配当前工艺的
+   未开工工序。
 4. 从当前仿真时刻重新计算运输、等待和加工时间。
-5. 将新 Order 从 `job_queue` 移入 `processing_queue`。
-6. 自动恢复仿真。
+5. 自动恢复仿真。
 
 响应中的 `new_jobs` 会包含本批次新增 Job 的加工选项、交付参数和运输
 矩阵，并返回 `submitted_job_count`、`initial_job_count`、本次重调度的
@@ -724,9 +734,10 @@ curl -X POST http://127.0.0.1:8000/api/orders/cancel \
 6. 后续 Greedy/DRL/LNS/HLS/IAC 或插单重调度不会重新分配已取消的工序。
 7. 已完成 Job 也可以转为已取消；已有工序的加工记录会保留，但对应 Order
    会从 `finished_queue` 移入 `canceled_orders`。
-8. 取消完成后自动调用与动态插单相同的模拟器内置贪心启发式：剩余未完成
-   工序重新选择加工时间最短的合格机器，并从当前仿真时刻重建机器队列、
-   运输时间和开始时间，避免保留被取消工序造成的空闲槽。
+8. 取消完成后调用 `rescheduling.job_cancellation_method` 或
+   `rescheduling.order_cancellation_method` 指定的调度方法，剩余未完成
+   工序从当前仿真时刻重新分配机器、运输和开始时间，避免保留被取消工序
+   造成的空闲槽。
 9. 被取消工序的入站运输段按实际发生状态处理：
    - 运输尚未开始时，清除该工序的运输起止、运输时间、运输能耗和已提交
      运输能耗。
@@ -853,7 +864,8 @@ ECharts `5.5.1` 已保存到 `web/vendor/echarts.min.js`，不依赖外部 CDN�
 - `canceled_job_ids`：模拟器 `canceled_orders` 中记录的取消 Job 编号。
 - `newly_canceled_job_ids`：本次批量请求中新取消的 Job。
 - `already_canceled_job_ids`：请求中此前已经取消、未重复修改的 Job。
-- `greedy_reschedule`：取消后的贪心重调度结果，包括未完成工序数量和换机数量。
+- `reschedule_method`：本次取消后实际使用的调度方法。
+- `reoptimization`：调度模型返回的未完成工序数量、换机位置和运输开销。
 - `already_canceled`：重复取消时返回 `true`，不会重复修改仿真状态。
 
 ### 仿真暂停与继续 API
@@ -1142,6 +1154,43 @@ clock.wait_until(100)
 
 ```bash
 python -m unittest discover -s tests
+```
+
+## 管控效率对比
+
+Web 顶部提供独立的“管控效率对比”标签页。该页面不复用模型测试页的排版，
+而是把人工管控和闭环管控放到同一场景中分别运行：
+
+- 人工管控固定把插单、取消、长故障等所有会触发调度的事件使用 `Greedy`。
+- 闭环管控可分别配置初始调度、手动插单、自动插单、取消作业、取消订单和
+  长故障处置使用的调度方法，可选 `Greedy`、`DRL`、`LNS`、`HLS`、`IAC`。
+- HLS 和 LNS 在管控效率页固定使用优化后的默认参数，时间预算固定为 60 秒。
+  HLS 使用 makespan 搜索和多随机种子组合；LNS 使用 Makespan 主导权重、
+  scalarized 接受策略、makespan 最终候选选择、单初始采样和 5000 次搜索。
+- HLS/LNS 生成的跨工艺开始与结束顺序会直接用于初始计划执行，模拟器保留
+  机器分配和工序优先顺序，不再按本地最早完工规则重新打散模型方案。
+- 初始调度策略可选 `四工艺联合求解` 或 `四工艺分别求解后合并`。模型
+  产生的工艺 2–4 机器分配会作为后续阶段批量调度的优先机器保留，避免在
+  阶段激活时直接退回本地最早完工规则。
+- 异常场景设计包含订单异常、设备异常和物料异常的开关、触发时间和异常
+  参数；物料异常通过清空目标机器库存，由后续开工任务自然触发补料与恢复。
+- 默认配置关闭订单异常、设备异常和物料异常，并关闭异常检测模型结果引用，
+  因此默认对比只评价两种模式生成的初始调度方案。
+- 设备异常配置可单独选择是否引入异常检测模型结果；关闭时仍按场景中指定
+  的异常类型和持续时间直接注入设备异常。
+- 测试数据集支持多选；不同数据集的管控效率对比通过模型测试共用的并行
+  控制器并发运行。汇总时先分别计算人工和闭环在全部数据集上的 Makespan、
+  总能耗、交付成本平均值，再基于平均值计算三项优化率，并展示逐数据集
+  对比表。
+- 结果面板展示两种模式的完工时间、能耗、交付成本、完成/取消作业数、
+  重调度次数、运行耗时、异常事件数和调度方法调用明细，并计算闭环相对
+  人工模式的变化率。
+
+对应后端接口：
+
+```text
+GET  /api/management-efficiency/config
+POST /api/management-efficiency/run
 ```
 
 ## Web 可视化

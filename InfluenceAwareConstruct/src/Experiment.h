@@ -23,11 +23,30 @@ Schedule MOPNR_SPT(std::vector<Job> &jobs, std::vector<Machine> &machines, std::
 Schedule MWKR_EET(std::vector<Job> &jobs, std::vector<Machine> &machines, std::vector<std::string> &jobList);
 Schedule MWKR_SPT(std::vector<Job> &jobs, std::vector<Machine> &machines, std::vector<std::string> &jobList);
 
+// 多目标影响构造法的参数化配置。机器选择权重描述加工时间、能耗、
+// 拥堵和运输之间的权衡；作业选择权重用于确定下一道工序的优先顺序。
+struct InfluenceAwareProfile {
+    double process_time_weight = 0.30;
+    double energy_weight = 0.20;
+    double congestion_weight = 0.25;
+    double transport_weight = 0.25;
+    double due_date_weight = 0.0;
+    double urgency_weight = 0.0;
+    double criticality_weight = 0.0;
+};
+
 // 基于 method.md 多目标影响因素（运输耦合、关键路径、拥堵排队、订单优先级、能耗权衡）的快速构造法
 Schedule InfluenceAwareConstruct(
     std::vector<Job> &jobs,
     std::vector<Machine> &machines,
     std::vector<std::string> &jobList);
+
+// 使用指定多目标权衡配置构造一个 IAC 候选解。
+Schedule InfluenceAwareConstruct(
+    std::vector<Job> &jobs,
+    std::vector<Machine> &machines,
+    std::vector<std::string> &jobList,
+    const InfluenceAwareProfile &profile);
 
 struct InitialMethodMetrics {
     std::string method_name;

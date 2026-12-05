@@ -27,7 +27,7 @@ from eval.moo_metrics import (
     fifo_ratio_distance,
     hv_3d_min,
     hv_single,
-    pick_by_fifo_ratio,
+    pick_by_hypervolume,
     scalarized_score,
     weighted_relative_reward,
     weighted_relative_total,
@@ -142,8 +142,9 @@ def _trusted_pick(
     env_eval: EnvScheduleEvaluator,
     fast_eval: FastScheduleEvaluator,
     fifo_obj: Tuple[float, float, float],
+    selection_mode: str = "hypervolume",
 ) -> Tuple[ScheduleSolution, Tuple[float, float, float], str]:
-    """Pick final solution by minimum FIFO ratio distance (same rule as DRL construct)."""
+    """Pick the best known candidate by FIFO-normalized 3D hypervolume."""
     pool: List[Tuple[ScheduleSolution, Tuple[float, float, float], bool]] = [
         (init_sol.copy(), init_obj, True),
     ]
@@ -156,17 +157,44 @@ def _trusted_pick(
         seen.add(key)
         sim = fast_eval.simulate(sol)
         sol.dispatch_order = sim.dispatch_order
-        trusted = env_eval.evaluate(sol, sim.dispatch_order)
-        if trusted[0] == float("inf"):
-            if len(sim.dispatch_order) < len(sol.machines):
-                continue
-            trusted = (sim.makespan, sim.energy, sim.penalty)
-        pool.append((sol.copy(), trusted, False))
+        if len(sim.dispatch_order) < len(sol.machines):
+            continue
+        objective = sol.objectives or (
+            sim.makespan,
+            sim.energy,
+            sim.penalty,
+        )
+        pool.append((sol.copy(), objective, False))
 
     objs = [obj for _, obj, _ in pool]
-    best_i = pick_by_fifo_ratio(objs, fifo_obj)
+    if selection_mode == "makespan":
+        best_i = min(
+            range(len(pool)),
+            key=lambda index: (
+                pool[index][1][0],
+                pool[index][1][1],
+                pool[index][1][2],
+            ),
+        )
+    else:
+        best_i = pick_by_hypervolume(objs, fifo_obj)
     best_sol, best_obj, is_init = pool[best_i]
-    label = "fifo_pick_init" if is_init else "fifo_pick_lns"
+    sim = fast_eval.simulate(best_sol)
+    best_sol.dispatch_order = sim.dispatch_order
+    trusted = env_eval.evaluate(best_sol, sim.dispatch_order)
+    if trusted[0] == float("inf"):
+        trusted = (sim.makespan, sim.energy, sim.penalty)
+    best_obj = trusted
+    best_sol.objectives = best_obj
+    label = (
+        "makespan_pick_init"
+        if selection_mode == "makespan" and is_init
+        else "makespan_pick_lns"
+        if selection_mode == "makespan"
+        else "hv_pick_init"
+        if is_init
+        else "hv_pick_lns"
+    )
     return best_sol, best_obj, label
 
 
@@ -201,6 +229,11 @@ def run_single_instance(
     if not allow_cross_scale and (inst.num_jobs, inst.num_mas) != (model_num_jobs, model_num_mas):
         raise ValueError(f"Instance scale does not match the checkpoint configuration: {rel_file}")
     budget_started_at = time.time()
+    budget_deadline = (
+        budget_started_at + float(total_time_limit_sec)
+        if total_time_limit_sec is not None
+        else None
+    )
     start = budget_started_at
     sample_env = _make_env(raw_path, env_paras, batch_size=num_sample, num_copies=num_sample)
     init_sol = get_drl_initial_solution(sample_env, model, memories)
@@ -218,19 +251,35 @@ def run_single_instance(
     lns_config_inst.seed = _instance_seed(rel_file, global_seed)
     if total_time_limit_sec is not None:
         elapsed_total = time.time() - budget_started_at
-        # Leave a small non-output guard so one neighborhood iteration can finish.
-        iteration_guard_sec = 3.0
         lns_config_inst.time_limit_sec = max(
             0.1,
             float(total_time_limit_sec)
-            - elapsed_total
-            - iteration_guard_sec,
+            - elapsed_total,
         )
 
-    lns_result = run_lns(inst, init_sol, fast_eval, lns_config_inst, lns_policy=lns_policy)
+    lns_result = run_lns(
+        inst,
+        init_sol,
+        fast_eval,
+        lns_config_inst,
+        lns_policy=lns_policy,
+        reference_objectives=fifo_obj,
+    )
+    time_limit_reached = bool(lns_result.time_limit_reached)
+    if budget_deadline is not None:
+        time_limit_reached = (
+            time_limit_reached
+            or time.time() >= budget_deadline - 0.5
+        )
     candidates = [lns_result.best] + lns_result.elites
     final_sol, final_obj, pick_label = _trusted_pick(
-        init_sol, init_obj, candidates, env_eval, fast_eval, fifo_obj
+        init_sol,
+        init_obj,
+        candidates,
+        env_eval,
+        fast_eval,
+        fifo_obj,
+        selection_mode=lns_config.selection_mode,
     )
     lns_elapsed = lns_result.elapsed_sec
     search_history = [{**item, "phase": "lns"} for item in lns_result.history]
@@ -288,6 +337,9 @@ def run_single_instance(
                     "energy": final_obj[1],
                     "penalty": final_obj[2],
                 },
+                "time_limit_reached": time_limit_reached,
+                "lns_iterations": lns_result.iterations,
+                "lns_improvements": lns_result.improvements,
                 "schedule": final_schedule,
             },
             schedule_file,
@@ -392,6 +444,7 @@ def run_single_instance(
         "lns_iters": lns_result.iterations,
         "lns_improvements": lns_result.improvements,
         "lns_pick": pick_label,
+        "time_limit_reached": time_limit_reached,
         "jobs_before_due": jobs_before,
         "jobs_on_due": jobs_on_due,
         "jobs_after_due": jobs_after,
@@ -442,6 +495,7 @@ def _run_instance_task(task: Dict) -> Tuple[int, Dict]:
         lns_policy=lns_policy,
         method_label=task.get("method_label", ""),
         due_factor=task.get("due_factor"),
+        total_time_limit_sec=task.get("total_time_limit_sec"),
     )
     return task["idx"], row
 
@@ -537,6 +591,7 @@ def _run_instances_parallel(
     lns_policy_path: Optional[str] = None,
     method_label: str = "",
     due_factor: Optional[float] = None,
+    total_time_limit_sec: Optional[float] = None,
 ) -> List[Dict]:
     env_paras_payload = copy.deepcopy(env_paras)
     env_paras_payload["device"] = _device_to_str(env_paras_payload.get("device", worker_device))
@@ -566,6 +621,7 @@ def _run_instances_parallel(
             "lns_policy_path": lns_policy_path,
             "method_label": method_label,
             "due_factor": due_factor,
+            "total_time_limit_sec": total_time_limit_sec,
         })
 
     results: Dict[int, Dict] = {}
@@ -761,6 +817,7 @@ def main():
             lns_policy_path,
             method_label,
             due_factor,
+            total_time_limit_sec,
         )
     else:
         rows = _run_instances_serial(

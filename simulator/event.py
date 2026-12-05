@@ -69,10 +69,18 @@ class ScheduleEvent(BaseEvent):
 class OrderInsertEvent(BaseEvent):
     """Dynamically insert a generated batch of orders and Jobs."""
 
-    def __init__(self, id, timestamp, seed=0, source="manual"):
+    def __init__(
+        self,
+        id,
+        timestamp,
+        seed=0,
+        source="manual",
+        reschedule=True,
+    ):
         super().__init__(id, timestamp)
         self.seed = int(seed)
         self.order_source = str(source)
+        self.reschedule = bool(reschedule)
         self.order_id = None
         self.job_ids = []
         self.job_count = 0
@@ -88,6 +96,7 @@ class OrderCancelEvent(BaseEvent):
         job_ids,
         batch=False,
         order_ids=None,
+        reschedule=True,
     ):
         super().__init__(id, timestamp)
         normalized_job_ids = []
@@ -107,6 +116,7 @@ class OrderCancelEvent(BaseEvent):
         self.order_ids = [
             str(order_id) for order_id in (order_ids or [])
         ]
+        self.reschedule = bool(reschedule)
         self.result = None
 
 class JobSubmitEvent(BaseEvent):

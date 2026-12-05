@@ -16,30 +16,32 @@
   "lns_paras": {
     "max_iters": 5000,
     "time_limit_sec": 300,
-    "destroy_fraction": 0.25,
+    "destroy_fraction": 0.35,
     "destroy_fraction_boost": 0.4,
     "weights": {
-      "makespan": 1.0,
-      "energy": 1.0,
-      "penalty": 1.0
+      "makespan": 100.0,
+      "energy": 0.01,
+      "penalty": 0.01
     },
-    "accept_mode": "mo_total_vs_init",
+    "accept_mode": "scalarized",
     "use_simulated_annealing": false,
-    "use_drl_accept": true,
+    "use_drl_accept": false,
     "drl_accept_sample": false,
-    "elite_size": 16,
-    "no_improve_restart": 50,
-    "polish": true,
+    "elite_size": 96,
+    "no_improve_restart": 30,
+    "restart_mode": "hv",
+    "polish": false,
+    "selection_mode": "makespan",
     "seed": 42,
-    "repair_mode": "hybrid",
+    "repair_mode": "heuristic",
     "drl_repair_sample": false,
-    "drl_repair_every": 10,
+    "drl_repair_every": 3,
     "accept_fastpath_eps": 0.005,
     "intensification_passes": 5,
     "intensification_max_targets": 20,
     "destroy_operator_weights": {
-      "high_penalty_seq": 2.0,
-      "random_jobs_ma": 2.0
+      "high_penalty_seq": 4.0,
+      "random_jobs_ma": 1.0
     },
     "destroy_operators": [
       "random_ops_seq",

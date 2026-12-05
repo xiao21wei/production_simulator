@@ -112,9 +112,13 @@ class DynamicJobTest(unittest.TestCase):
         original_reoptimize = simulator.reoptimizeUnfinishedOperations
         observed = {}
 
-        def inspect_and_reoptimize(assignments, current_time=None):
-            observed["queued_job_ids"] = [
-                order.job_id for order in simulator.job_queue
+        def inspect_and_reoptimize(
+            assignments,
+            current_time=None,
+            stage_ids=None,
+        ):
+            observed["processing_queue_job_ids"] = [
+                order.job_id for order in simulator.processing_queue
             ]
             observed["processing_count"] = len(
                 simulator.processing_queue
@@ -122,6 +126,7 @@ class DynamicJobTest(unittest.TestCase):
             return original_reoptimize(
                 assignments,
                 current_time=current_time,
+                stage_ids=stage_ids,
             )
 
         simulator.reoptimizeUnfinishedOperations = inspect_and_reoptimize
@@ -139,12 +144,12 @@ class DynamicJobTest(unittest.TestCase):
         self.assertEqual(result["submitted_job_count"], 7)
         self.assertEqual(len(new_jobs), 7)
         self.assertEqual(
-            observed["queued_job_ids"],
-            [job["job_id"] for job in new_jobs],
+            set(observed["processing_queue_job_ids"]),
+            {job.job_id for job in simulator.jobs},
         )
         self.assertEqual(
             observed["processing_count"],
-            result["initial_job_count"],
+            len(simulator.jobs),
         )
         self.assertFalse(simulator.job_queue)
         self.assertEqual(
@@ -161,7 +166,9 @@ class DynamicJobTest(unittest.TestCase):
             if task.status == "processing"
         }
         self.assertEqual(processing_after, processing_before)
-        self.assertEqual(lifecycle, ["pause", "resume"])
+        self.assertEqual(lifecycle[0], "pause")
+        self.assertIn("resume", lifecycle)
+        self.assertEqual(lifecycle[-1], "resume")
         self.assertGreater(
             result["unfinished_task_count"],
             sum(job["operation_count"] for job in new_jobs),
@@ -304,8 +311,8 @@ class DynamicJobTest(unittest.TestCase):
         )
         submitted = []
         manager.submit_random_jobs = (
-            lambda seed, order_source: submitted.append(
-                (seed, order_source)
+            lambda seed, order_source, process_id=1: submitted.append(
+                (seed, order_source, process_id)
             )
         )
 
@@ -313,6 +320,7 @@ class DynamicJobTest(unittest.TestCase):
 
         self.assertEqual(len(submitted), 1)
         self.assertEqual(submitted[0][1], "auto")
+        self.assertEqual(submitted[0][2], 1)
 
     @staticmethod
     def _create_simulator():

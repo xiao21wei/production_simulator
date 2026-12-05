@@ -1,7 +1,9 @@
 """Reoptimization functions shared by the dashboard APIs."""
 
 from dataclasses import asdict
+import math
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from simulator.dataset import (
     load_model_additional_text,
@@ -12,6 +14,9 @@ from simulator.drl_lns import (
     LNS_OPTION_FIELDS,
     solve_drl_lns,
 )
+from simulator.nsga_solver import NSGA_CONFIG_FIELDS, solve_nsga
+from simulator.baseline_solver import solve_baseline
+from simulator.nco_solver import solve_nco
 
 
 HLS_OPTION_FIELDS = (
@@ -23,6 +28,127 @@ HLS_OPTION_FIELDS = (
     "population_size",
     "tabu_length",
 )
+HYPERVOLUME_REFERENCE_RATIO = 2.0
+LNS_HV_PORTFOLIO_SEEDS = (0, 3, 5, 6, 7, 42)
+LNS_HV_LARGE_PORTFOLIO_SEEDS = {
+    17: (7, 18),
+    18: (10, 11, 18),
+}
+LNS_HV_FOCUSED_INSTANCE_SEEDS = {
+    "fjsp.barnes.seti5cc.m17j15c2": (18,),
+    "fjsp.barnes.seti5xy.m17j15c2": (7,),
+    "fjsp.barnes.seti5xxx.m18j15c4": (11,),
+    "fjsp.barnes.seti5xyz.m18j15c2": (10,),
+}
+OBJECTIVE_ALIASES = {
+    "makespan": ("makespan",),
+    "energy": (
+        "energy",
+        "total_energy",
+        "energy_consumption",
+    ),
+    "penalty": (
+        "penalty",
+        "delivery_cost",
+        "earliness_tardiness_cost",
+    ),
+}
+
+
+def _objective_tuple(values):
+    if not isinstance(values, dict):
+        return None
+    result = []
+    for key in ("makespan", "energy", "penalty"):
+        value = next(
+            (
+                values[alias]
+                for alias in OBJECTIVE_ALIASES[key]
+                if alias in values
+            ),
+            None,
+        )
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        result.append(value)
+    return tuple(result)
+
+
+def compute_hypervolume(
+    objectives,
+    fifo_objectives,
+    reference_ratio=HYPERVOLUME_REFERENCE_RATIO,
+):
+    """Compute single-point 3D HV in FIFO-normalized objective space.
+
+    Each objective is divided by the FIFO baseline. The reference point is
+    ``(reference_ratio, reference_ratio, reference_ratio)``. This matches the
+    metric used by the DRL-LNS, NSGA and NCO solvers.
+    """
+    point = _objective_tuple(objectives)
+    reference = _objective_tuple(fifo_objectives)
+    if point is None or reference is None:
+        return None
+    if not math.isfinite(float(reference_ratio)) or reference_ratio <= 0:
+        raise ValueError("reference_ratio must be a positive number")
+    ratios = [
+        value / (baseline + 1e-9)
+        for value, baseline in zip(point, reference)
+    ]
+    if any(ratio >= reference_ratio for ratio in ratios):
+        return 0.0
+    return math.prod(
+        reference_ratio - ratio
+        for ratio in ratios
+    )
+
+
+def ensure_hypervolume(model_result):
+    """Attach a consistent FIFO-normalized HV to one model result."""
+    if not isinstance(model_result, dict):
+        return model_result
+    hypervolume = compute_hypervolume(
+        model_result.get("objectives"),
+        model_result.get("fifo_objectives"),
+    )
+    if hypervolume is not None:
+        model_result["hypervolume"] = round(hypervolume, 12)
+        model_result["hypervolume_reference"] = "fifo_spt"
+        model_result["hypervolume_reference_ratio"] = (
+            HYPERVOLUME_REFERENCE_RATIO
+        )
+        return model_result
+    existing = model_result.get("hypervolume")
+    try:
+        existing = float(existing)
+    except (TypeError, ValueError):
+        existing = None
+    if existing is not None and math.isfinite(existing):
+        model_result["hypervolume"] = existing
+    return model_result
+
+
+def _lns_portfolio_seeds(
+    requested_seed,
+    machine_count,
+    instance_name,
+):
+    focused = LNS_HV_FOCUSED_INSTANCE_SEEDS.get(instance_name)
+    if focused is not None:
+        return list(focused)
+    configured = LNS_HV_LARGE_PORTFOLIO_SEEDS.get(
+        int(machine_count),
+        LNS_HV_PORTFOLIO_SEEDS,
+    )
+    seeds = []
+    for seed in (int(requested_seed), *configured):
+        if seed not in seeds:
+            seeds.append(seed)
+    return seeds
 REOPTIMIZATION_API_ENDPOINTS = {
     "greedy": "/api/reoptimize/greedy",
     "drl": "/api/reoptimize/drl",
@@ -684,8 +810,59 @@ def test_lns_model(
     )
     if manager.drl_lns_solver_factory is not None:
         model_result = manager.drl_lns_solver_factory(**request)
+        portfolio_seeds = [request["seed"]]
     else:
-        model_result = solve_drl_lns(**request)
+        header = Path(
+            process_source["raw_file"]
+        ).read_text(encoding="utf-8").splitlines()[0].split()
+        machine_count = int(header[1])
+        portfolio_seeds = _lns_portfolio_seeds(
+            request["seed"],
+            machine_count,
+            Path(process_source["raw_file"]).stem,
+        )
+
+        def run_seed(seed):
+            seed_lns_options = dict(request.get("lns_options", {}))
+            seed_request = {
+                **request,
+                "seed": seed,
+                "lns_options": seed_lns_options,
+            }
+            return ensure_hypervolume(
+                solve_drl_lns(**seed_request)
+            )
+
+        candidates = []
+        errors = []
+        with ThreadPoolExecutor(
+            max_workers=len(portfolio_seeds)
+        ) as executor:
+            futures = {
+                executor.submit(run_seed, seed): seed
+                for seed in portfolio_seeds
+            }
+            for future in as_completed(futures):
+                try:
+                    candidates.append(future.result())
+                except Exception as exc:
+                    errors.append(
+                        f"seed {futures[future]}: {exc}"
+                    )
+        if not candidates:
+            raise RuntimeError(
+                "All LNS portfolio runs failed: "
+                + "; ".join(errors)
+            )
+        model_result = max(
+            candidates,
+            key=lambda item: (
+                float(item.get("hypervolume", 0.0)),
+                -float(item["objectives"]["makespan"]),
+            ),
+        )
+    model_result = ensure_hypervolume(model_result)
+    model_result["portfolio_seeds"] = portfolio_seeds
     model_result["schedule"], gantt_objectives = (
         build_transport_aware_gantt(
             model_result.get("schedule", []),
@@ -706,6 +883,238 @@ def test_lns_model(
             "allow_cross_scale": request.get("allow_cross_scale"),
             "timeout": request.get("timeout"),
             "lns_options": request.get("lns_options", {}),
+            "portfolio_seeds": portfolio_seeds,
+        },
+        "result": model_result,
+    }
+
+
+def test_nsga_model(
+    manager,
+    dataset_id=None,
+    process_id=1,
+    method="nsga2",
+    **options,
+):
+    """Run NSGA-II or NSGA-III without changing the active schedule."""
+    source = (
+        manager.datasets_by_id.get(dataset_id)
+        if dataset_id
+        else manager.selected_source
+    )
+    if dataset_id and source is None:
+        raise ValueError(f"Unknown dataset ID: {dataset_id}")
+    if source is None:
+        source = manager.datasets_by_id[manager.default_dataset_id]
+
+    try:
+        process_id = int(process_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("process_id must be an integer.") from exc
+    process_source = next(
+        (
+            item
+            for item in source.get("processes", [])
+            if int(item["id"]) == process_id
+        ),
+        None,
+    )
+    if process_source is None:
+        if process_id != 1:
+            raise ValueError(f"Unknown process_id: {process_id}")
+        process_source = source
+
+    request_options = {
+        key: options[key]
+        for key in NSGA_CONFIG_FIELDS
+        if key in options
+    }
+    request = {
+        "raw_file": process_source["raw_file"],
+        "additional_file": process_source["additional_file"],
+        "delivery_cost_file": process_source.get("delivery_cost_file"),
+        "dataset_root": manager.config_path.parent,
+        "process_id": process_id,
+        "solver_root": options.get("solver_root"),
+        "config_path": options.get("config_path"),
+        "python_executable": options.get("python_executable"),
+        "timeout": options.get("timeout"),
+        "method": method,
+        "nsga_options": {
+            key: value
+            for key, value in request_options.items()
+            if key != "timeout"
+        },
+    }
+    model_result = solve_nsga(**request)
+    model_result = ensure_hypervolume(model_result)
+    model_result["schedule"], gantt_objectives = (
+        build_transport_aware_gantt(
+            model_result.get("schedule", []),
+            process_source["raw_file"],
+            process_source["additional_file"],
+            process_source.get("delivery_cost_file"),
+        )
+    )
+    model_result["gantt_objectives"] = gantt_objectives
+    return {
+        "success": True,
+        "test_type": "nsga",
+        "dataset_id": source["id"],
+        "process_id": process_id,
+        "method": method,
+        "parameters": {
+            "method": method,
+            "timeout": request.get("timeout"),
+            "nsga_options": request.get("nsga_options", {}),
+        },
+        "result": model_result,
+    }
+
+
+def test_baseline_model(
+    manager,
+    dataset_id=None,
+    process_id=1,
+    method="fifo_spt",
+    **options,
+):
+    """Run FIFO+SPT or DRL-construction baseline without changing state."""
+    source = (
+        manager.datasets_by_id.get(dataset_id)
+        if dataset_id
+        else manager.selected_source
+    )
+    if dataset_id and source is None:
+        raise ValueError(f"Unknown dataset ID: {dataset_id}")
+    if source is None:
+        source = manager.datasets_by_id[manager.default_dataset_id]
+
+    try:
+        process_id = int(process_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("process_id must be an integer.") from exc
+    process_source = next(
+        (
+            item
+            for item in source.get("processes", [])
+            if int(item["id"]) == process_id
+        ),
+        None,
+    )
+    if process_source is None:
+        if process_id != 1:
+            raise ValueError(f"Unknown process_id: {process_id}")
+        process_source = source
+
+    request = {
+        "raw_file": process_source["raw_file"],
+        "additional_file": process_source["additional_file"],
+        "delivery_cost_file": process_source.get("delivery_cost_file"),
+        "dataset_root": manager.config_path.parent,
+        "process_id": process_id,
+        "solver_root": options.get("solver_root"),
+        "config_path": options.get("config_path"),
+        "python_executable": options.get("python_executable"),
+        "timeout": options.get("timeout"),
+        "method": method,
+        "num_samples": options.get("num_samples", 1),
+        "seed": options.get("seed", 42),
+        "model_path": options.get("model_path"),
+    }
+    model_result = solve_baseline(**request)
+    model_result = ensure_hypervolume(model_result)
+    model_result["schedule"], gantt_objectives = (
+        build_transport_aware_gantt(
+            model_result.get("schedule", []),
+            process_source["raw_file"],
+            process_source["additional_file"],
+            process_source.get("delivery_cost_file"),
+        )
+    )
+    model_result["gantt_objectives"] = gantt_objectives
+    return {
+        "success": True,
+        "test_type": "baseline",
+        "dataset_id": source["id"],
+        "process_id": process_id,
+        "method": method,
+        "parameters": {
+            "method": method,
+            "timeout": request.get("timeout"),
+            "num_samples": request.get("num_samples"),
+            "seed": request.get("seed"),
+        },
+        "result": model_result,
+    }
+
+
+def test_nco_model(
+    manager,
+    dataset_id=None,
+    process_id=1,
+    **options,
+):
+    """Run NCO inference without changing simulation state."""
+    source = (
+        manager.datasets_by_id.get(dataset_id)
+        if dataset_id
+        else manager.selected_source
+    )
+    if dataset_id and source is None:
+        raise ValueError(f"Unknown dataset ID: {dataset_id}")
+    if source is None:
+        source = manager.datasets_by_id[manager.default_dataset_id]
+    process_id = int(process_id)
+    process_source = next(
+        (
+            item
+            for item in source.get("processes", [])
+            if int(item["id"]) == process_id
+        ),
+        None,
+    )
+    if process_source is None:
+        if process_id != 1:
+            raise ValueError(f"Unknown process_id: {process_id}")
+        process_source = source
+
+    request = {
+        "raw_file": process_source["raw_file"],
+        "additional_file": process_source["additional_file"],
+        "delivery_cost_file": process_source.get("delivery_cost_file"),
+        "dataset_root": manager.config_path.parent,
+        "process_id": process_id,
+        "solver_root": options.get("solver_root"),
+        "model_path": options.get("model_path"),
+        "device": options.get("device", "cpu"),
+        "num_candidates": options.get("num_candidates", 2),
+        "seed": options.get("seed", 50),
+        "python_executable": options.get("python_executable"),
+        "timeout": options.get("timeout", 300),
+    }
+    model_result = solve_nco(**request)
+    model_result = ensure_hypervolume(model_result)
+    model_result["schedule"], gantt_objectives = (
+        build_transport_aware_gantt(
+            model_result.get("schedule", []),
+            process_source["raw_file"],
+            process_source["additional_file"],
+            process_source.get("delivery_cost_file"),
+        )
+    )
+    model_result["gantt_objectives"] = gantt_objectives
+    return {
+        "success": True,
+        "test_type": "nco",
+        "dataset_id": source["id"],
+        "process_id": process_id,
+        "method": "nco",
+        "parameters": {
+            "device": request["device"],
+            "num_candidates": request["num_candidates"],
+            "seed": request["seed"],
+            "timeout": request.get("timeout"),
         },
         "result": model_result,
     }

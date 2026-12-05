@@ -25,8 +25,17 @@ class SimulatorConfigTest(unittest.TestCase):
             "Greedy",
         )
         self.assertEqual(
+            config["rescheduling"],
+            {
+                "manual_job_insertion_method": "Greedy",
+                "auto_job_insertion_method": "Greedy",
+                "job_cancellation_method": "Greedy",
+                "order_cancellation_method": "Greedy",
+            },
+        )
+        self.assertEqual(
             config["drl_lns"]["num_samples"],
-            2,
+            1,
         )
         self.assertEqual(
             config["drl_lns"]["timeout"],
@@ -36,8 +45,16 @@ class SimulatorConfigTest(unittest.TestCase):
             "time_limit_sec",
             config["drl_lns"]["lns_options"],
         )
-        self.assertTrue(
+        self.assertFalse(
             config["drl_lns"]["lns_options"]["use_drl_accept"]
+        )
+        self.assertEqual(
+            config["drl_lns"]["lns_options"]["accept_mode"],
+            "scalarized",
+        )
+        self.assertEqual(
+            config["drl_lns"]["lns_options"]["weights"]["makespan"],
+            100.0,
         )
         self.assertEqual(config["visualization"]["speed"], 2.0)
         self.assertEqual(
@@ -49,6 +66,11 @@ class SimulatorConfigTest(unittest.TestCase):
         self.assertEqual(
             config["detection_data"]["base_url"],
             "http://127.0.0.1:8076",
+        )
+        self.assertTrue(
+            config["detection_data"][
+                "use_model_results_for_equipment_anomaly"
+            ]
         )
         self.assertEqual(
             config["detection_data"]["process_base_urls"],
@@ -155,6 +177,18 @@ class SimulatorConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_simulator_config(custom_path)
 
+    def test_invalid_detection_anomaly_usage_flag_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_path = Path(temp_dir) / "invalid-detection-flag.json"
+            config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
+            config["detection_data"][
+                "use_model_results_for_equipment_anomaly"
+            ] = "false"
+            custom_path.write_text(json.dumps(config), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_simulator_config(custom_path)
+
     def test_invalid_anomaly_handling_flag_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             custom_path = Path(temp_dir) / "invalid-anomaly.json"
@@ -193,6 +227,34 @@ class SimulatorConfigTest(unittest.TestCase):
                         "long_failure_reoptimization_method"
                     ],
                     method,
+                )
+
+    def test_invalid_rescheduling_method_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_path = Path(temp_dir) / "invalid-rescheduling.json"
+            config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
+            config["rescheduling"][
+                "manual_job_insertion_method"
+            ] = "UNKNOWN"
+            custom_path.write_text(json.dumps(config), encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                load_simulator_config(custom_path)
+
+    def test_all_supported_rescheduling_methods_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_path = Path(temp_dir) / "rescheduling-methods.json"
+            config = json.loads(Path(DEFAULT_CONFIG_PATH).read_text("utf-8"))
+            for method in ("DRL", "LNS", "HLS", "IAC", "Greedy"):
+                config["rescheduling"] = {
+                    key: method
+                    for key in config["rescheduling"]
+                }
+                custom_path.write_text(json.dumps(config), encoding="utf-8")
+                loaded = load_simulator_config(custom_path)
+                self.assertEqual(
+                    set(loaded["rescheduling"].values()),
+                    {method},
                 )
 
     def test_invalid_process_stage_batch_window_is_rejected(self):

@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "DataProc.h"
+#include "GreedySearch.h"
 #include "Machine.h"
 
 namespace {
@@ -112,6 +113,226 @@ int AggregateTransportTime(const ConstructionResult &result) {
     return total;
 }
 
+void ApplyFifoBaseline(Schedule &schedule, const Schedule &fifo) {
+    schedule.set_fifo_total_time(fifo.get_fifo_total_time());
+    schedule.set_fifo_earliness_tardiness_cost(
+        fifo.get_fifo_earliness_tardiness_cost());
+    schedule.set_fifo_energy_cost(fifo.get_fifo_energy_cost());
+    CalculateCombinedObjective(schedule);
+}
+
+Schedule RefineSchedule(
+    const Schedule &initial,
+    const std::vector<Job> &jobs,
+    const std::vector<std::string> &job_list,
+    std::vector<Machine> &machines,
+    const int max_iterations = 16) {
+    std::unordered_map<int, const Job *> jobs_by_id;
+    jobs_by_id.reserve(jobs.size());
+    for (const auto &job : jobs) {
+        jobs_by_id[job.get_job_id()] = &job;
+    }
+
+    Schedule current = initial;
+    for (int iteration = 0; iteration < max_iterations; ++iteration) {
+        std::vector<Schedule_item> best_items;
+        Schedule best_schedule = current;
+        double best_objective = current.get_combined_objective();
+
+        const auto consider =
+            [&](const std::vector<Schedule_item> &candidate_items) {
+                std::vector<Schedule_item> graph_items = candidate_items;
+                Schedule graph_schedule = current;
+                const auto graph = ScheduleItemsToGraph(
+                    graph_schedule,
+                    graph_items,
+                    jobs,
+                    job_list,
+                    false,
+                    machines);
+                if (hasCycle(graph)) {
+                    return;
+                }
+                std::vector<Schedule_item> scored_items = candidate_items;
+                Schedule candidate = current;
+                candidate.set_schedule_items(scored_items);
+                ScheduleItemsToGraph(
+                    candidate,
+                    scored_items,
+                    jobs,
+                    job_list,
+                    true,
+                    machines);
+                if (candidate.get_combined_objective() <
+                    best_objective - 1e-12) {
+                    best_objective = candidate.get_combined_objective();
+                    best_items = candidate_items;
+                    best_schedule = candidate;
+                }
+            };
+
+        const auto &items = current.get_schedule_items();
+        for (int source_machine = 0;
+             source_machine < static_cast<int>(items.size());
+             ++source_machine) {
+            for (int source_index = 0;
+                 source_index <
+                     static_cast<int>(
+                         items[source_machine].schedule_process.size());
+                 ++source_index) {
+                const auto operation =
+                    items[source_machine].schedule_process[source_index];
+                const auto job_it = jobs_by_id.find(operation.job_id);
+                if (job_it == jobs_by_id.end()) {
+                    continue;
+                }
+                const Job &job = *job_it->second;
+                if (operation.process_id < 0 ||
+                    operation.process_id >= job.get_process_count()) {
+                    continue;
+                }
+                for (const auto &alternative :
+                     job.get_job_process()[operation.process_id].process_item) {
+                    const int target_machine = alternative.machine_id;
+                    if (target_machine == source_machine ||
+                        target_machine < 0 ||
+                        target_machine >=
+                            static_cast<int>(items.size())) {
+                        continue;
+                    }
+
+                    std::vector<Schedule_item> candidate_items = items;
+                    auto &source_processes =
+                        candidate_items[source_machine].schedule_process;
+                    source_processes.erase(
+                        source_processes.begin() + source_index);
+                    candidate_items[source_machine].process_count--;
+
+                    auto &target_processes =
+                        candidate_items[target_machine].schedule_process;
+                    int target_index =
+                        static_cast<int>(target_processes.size());
+                    for (int index = 0;
+                         index < static_cast<int>(target_processes.size());
+                         ++index) {
+                        const auto &resident = target_processes[index];
+                        if (resident.job_id == operation.job_id &&
+                            resident.process_id > operation.process_id) {
+                            target_index = index;
+                            break;
+                        }
+                    }
+                    target_processes.insert(
+                        target_processes.begin() + target_index,
+                        operation);
+                    candidate_items[target_machine].process_count++;
+                    consider(candidate_items);
+                }
+            }
+
+            for (int index = 1;
+                 index < static_cast<int>(
+                     items[source_machine].schedule_process.size());
+                 ++index) {
+                std::vector<Schedule_item> candidate_items = items;
+                auto &processes =
+                    candidate_items[source_machine].schedule_process;
+                std::swap(processes[index - 1], processes[index]);
+                consider(candidate_items);
+            }
+        }
+
+        if (best_items.empty()) {
+            break;
+        }
+        current = best_schedule;
+    }
+    return current;
+}
+
+Schedule BuildInfluenceAwareCandidate(
+    std::vector<Job> &jobs,
+    std::vector<Machine> initial_machines,
+    std::vector<std::string> job_list,
+    const Schedule &fifo) {
+    const std::vector<InfluenceAwareProfile> profiles = {
+        {0.45, 0.15, 0.20, 0.20, 0.0, 0.0, 0.0},
+        {0.25, 0.35, 0.20, 0.20, 0.0, 0.0, 0.0},
+        {0.30, 0.15, 0.40, 0.15, 0.0, 0.0, 0.0},
+        {0.30, 0.15, 0.15, 0.40, 0.0, 0.0, 0.0},
+        {0.40, 0.20, 0.15, 0.25, 0.0, 0.0, 0.0},
+        {0.30, 0.20, 0.25, 0.25, 0.55, 0.30, 0.15},
+        {0.30, 0.20, 0.25, 0.25, 0.35, 0.50, 0.15},
+        {0.30, 0.20, 0.25, 0.25, 0.45, 0.20, 0.35},
+        {0.45, 0.15, 0.20, 0.20, 0.35, 0.50, 0.15},
+        {0.25, 0.35, 0.20, 0.20, 0.55, 0.30, 0.15},
+        {0.30, 0.15, 0.40, 0.15, 0.45, 0.20, 0.35},
+        {0.30, 0.15, 0.15, 0.40, 0.35, 0.50, 0.15},
+    };
+    const std::vector<std::string> seed_methods = {
+        "FIFO_EET",
+        "FIFO_SPT",
+        "MOPNR_SPT",
+        "MOPNR_EET",
+        "MWKR_SPT",
+        "MWKR_EET",
+    };
+    std::vector<Machine> default_machines = initial_machines;
+    Schedule best = InfluenceAwareConstruct(
+        jobs,
+        default_machines,
+        job_list);
+    ApplyFifoBaseline(best, fifo);
+
+    for (const auto &profile : profiles) {
+        std::vector<Machine> candidate_machines = initial_machines;
+        Schedule candidate = InfluenceAwareConstruct(
+            jobs,
+            candidate_machines,
+            job_list,
+            profile);
+        ApplyFifoBaseline(candidate, fifo);
+        if (candidate.get_combined_objective() <
+            best.get_combined_objective()) {
+            best = candidate;
+        }
+    }
+
+    for (const auto &method : seed_methods) {
+        std::vector<Machine> candidate_machines = initial_machines;
+        Schedule candidate = RunInitialMethod(
+            method,
+            jobs,
+            candidate_machines,
+            job_list);
+        ApplyFifoBaseline(candidate, fifo);
+        if (candidate.get_combined_objective() <
+            best.get_combined_objective()) {
+            best = candidate;
+        }
+    }
+    std::vector<Machine> greedy_machines = initial_machines;
+    Schedule greedy = GreedySearch(best, jobs, job_list, 80, greedy_machines);
+    ApplyFifoBaseline(greedy, fifo);
+    if (greedy.get_combined_objective() <
+        best.get_combined_objective()) {
+        best = greedy;
+    }
+    std::vector<Machine> refinement_machines = initial_machines;
+    Schedule refined = RefineSchedule(
+        best,
+        jobs,
+        job_list,
+        refinement_machines);
+    ApplyFifoBaseline(refined, fifo);
+    if (refined.get_combined_objective() <
+        best.get_combined_objective()) {
+        best = refined;
+    }
+
+    return best;
+}
+
 }  // namespace
 
 ConstructionResult ConstructFromDataset(const ConstructionConfig &config) {
@@ -159,11 +380,20 @@ ConstructionResult ConstructFromDataset(const ConstructionConfig &config) {
     CalculateCombinedObjective(fifo);
 
     std::vector<Machine> method_machines = machines;
-    Schedule schedule = RunInitialMethod(
-        method,
-        jobs,
-        method_machines,
-        job_list);
+    Schedule schedule;
+    if (method == "InfluenceAwareConstruct") {
+        schedule = BuildInfluenceAwareCandidate(
+            jobs,
+            machines,
+            job_list,
+            fifo);
+    } else {
+        schedule = RunInitialMethod(
+            method,
+            jobs,
+            method_machines,
+            job_list);
+    }
     schedule.set_fifo_total_time(fifo.get_fifo_total_time());
     schedule.set_fifo_earliness_tardiness_cost(
         fifo.get_fifo_earliness_tardiness_cost());

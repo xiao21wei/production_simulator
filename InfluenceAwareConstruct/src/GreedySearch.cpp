@@ -100,6 +100,7 @@ void FinalizeAcceptedSchedule(
     schedule.set_fifo_total_time(base_schedule.get_fifo_total_time());
     schedule.set_fifo_earliness_tardiness_cost(base_schedule.get_fifo_earliness_tardiness_cost());
     schedule.set_fifo_energy_cost(base_schedule.get_fifo_energy_cost());
+    CalculateTotalTime(schedule);
     CalculateTotalFailureRate(schedule, machines);
 }
 

@@ -3,7 +3,10 @@ import csv
 import json
 import mimetypes
 import random
+import re
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import traceback
@@ -12,7 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from simulator.config import DEFAULT_CONFIG_PATH, load_simulator_config
+from simulator.config import (
+    DEFAULT_CONFIG_PATH,
+    RESCHEDULING_METHOD_FIELDS,
+    load_simulator_config,
+)
 from simulator.anomaly import (
     DEFAULT_DISPOSAL_BY_ANOMALY,
     MACHINE_ANOMALY_DEFAULT_DURATIONS,
@@ -28,7 +35,14 @@ from simulator.construction import (
 )
 from simulator.detection_data import MachineDetectionDataProvider
 from simulator.drl_lns import DRL_LNS_CONFIG_FIELDS
+from simulator.nsga_solver import NSGA_CONFIG_FIELDS
 from simulator.kg_client import DEFAULT_KG_API_URL, KnowledgeGraphClient
+from simulator.management_efficiency import (
+    ManagementEfficiencyRunner,
+    aggregate_comparison_results,
+    default_comparison_config,
+)
+from simulator.model_test_controller import ModelTestParallelController
 from simulator.dataset import (
     list_dataset_sources,
     load_model_additional_text,
@@ -48,6 +62,9 @@ from simulator.reoptimization import (
     iac_reoptimize as run_iac_reoptimization,
     lns_reoptimize as run_lns_reoptimization,
     test_lns_model as run_test_lns_model,
+    test_nsga_model as run_test_nsga_model,
+    test_baseline_model as run_test_baseline_model,
+    test_nco_model as run_test_nco_model,
 )
 from simulator.run_log import SimulationRunLogger
 from simulator.simulator import Simulator
@@ -58,6 +75,85 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_ROOT = PROJECT_ROOT / "web"
 KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
+LOCAL_INFERENCE_SPECS = {
+    "motor": {
+        "root": PROJECT_ROOT / "电机_本地推理",
+        "label": "电机异常诊断",
+        "max_case_id": 768,
+        "default_case_id": 1,
+        "predict_script": "app/run_predict.py",
+        "suite_script": "app/run_test.py",
+        "supports_mode": True,
+        "supports_impact": True,
+    },
+    "screw": {
+        "root": PROJECT_ROOT / "拧螺丝_本地推理",
+        "label": "拧螺丝异常诊断",
+        "max_case_id": 1000,
+        "default_case_id": 97,
+        "predict_script": "app/run_predict.py",
+        "suite_script": "app/run_test.py",
+        "supports_mode": True,
+        "supports_impact": True,
+    },
+    "stamping": {
+        "root": PROJECT_ROOT / "冲压液压模型测试包_20261206",
+        "label": "冲压液压异常诊断",
+        "max_case_id": 422,
+        "default_case_id": 1,
+        "predict_script": "run_predict.py",
+        "suite_script": "run_test.py",
+        "supports_mode": False,
+        "supports_impact": False,
+        "suite_parser": "hydraulic_json",
+        "suite_timeout": 600,
+    },
+    "welding": {
+        "root": PROJECT_ROOT / "焊装_本地推理",
+        "label": "焊装异常诊断",
+        "max_case_id": 768,
+        "default_case_id": 1,
+        "predict_script": "run_predict.py",
+        "suite_script": "run_test.py",
+        "supports_mode": True,
+        "supports_impact": True,
+    },
+    "coating": {
+        "root": PROJECT_ROOT / "涂装_本地推理",
+        "label": "涂装异常诊断",
+        "max_case_id": 672,
+        "default_case_id": 25,
+        "predict_script": "run_predict.py",
+        "suite_script": "run_test.py",
+        "supports_mode": True,
+        "supports_impact": True,
+    },
+    "final_assembly": {
+        "root": PROJECT_ROOT / "总装_本地推理",
+        "label": "总装异常诊断",
+        "max_case_id": 1000,
+        "default_case_id": 98,
+        "predict_script": "run_predict.py",
+        "suite_script": "run_test.py",
+        "supports_mode": True,
+        "supports_impact": True,
+    },
+}
+LOCAL_INFERENCE_MODES = {"control", "model", "assisted"}
+LOCAL_INFERENCE_IMPACTS = {
+    "preproduction_deviation",
+    "local_hold",
+    "quality_scope",
+    "safety_function",
+}
+HLS_RULE_METHODS = {
+    "FIFO_EET",
+    "FIFO_SPT",
+    "MOPNR_EET",
+    "MOPNR_SPT",
+    "MWKR_EET",
+    "MWKR_SPT",
+}
 AUTO_MACHINE_ANOMALY_INTERVAL = 50
 MACHINE_ANOMALY_DRL_NUM_SAMPLES = 1
 REOPTIMIZATION_ANIMATION_TIMEOUT = 15.0
@@ -90,6 +186,13 @@ REOPTIMIZATION_COMMAND_CONFIG_FIELDS = {
     "drl_lns": DRL_LNS_CONFIG_FIELDS,
     "hls": {"seed", *HLS_OPTION_FIELDS},
     "construction": {"method"},
+}
+RESCHEDULING_METHOD_LABELS = {
+    "GREEDY": "Greedy",
+    "DRL": "DRL",
+    "LNS": "LNS",
+    "HLS": "HLS",
+    "IAC": "IAC",
 }
 EVENT_FIELDS = (
     "job_id",
@@ -128,6 +231,273 @@ EVENT_FIELDS = (
     "target_materials",
     "kg_summary",
 )
+
+
+def run_local_inference_case(kind, case_id, mode="control", impact=None):
+    """Invoke one packaged local-inference model in the current Python env."""
+    spec = LOCAL_INFERENCE_SPECS.get(str(kind))
+    if spec is None:
+        raise ValueError("Unknown local inference model.")
+    if isinstance(case_id, bool):
+        raise ValueError("case_id must be an integer.")
+    try:
+        normalized_case_id = int(case_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("case_id must be an integer.") from exc
+    if not 1 <= normalized_case_id <= spec["max_case_id"]:
+        raise ValueError(
+            f"case_id must be between 1 and {spec['max_case_id']}."
+        )
+    supports_mode = bool(spec.get("supports_mode", True))
+    normalized_mode = None
+    if supports_mode:
+        normalized_mode = str(mode or "control").strip().lower()
+        if normalized_mode not in LOCAL_INFERENCE_MODES:
+            raise ValueError(
+                "mode must be one of: "
+                + ", ".join(sorted(LOCAL_INFERENCE_MODES))
+            )
+    normalized_impact = (
+        str(impact).strip()
+        if impact is not None and str(impact).strip()
+        else None
+    )
+    if (
+        normalized_impact is not None
+        and not bool(spec.get("supports_impact", True))
+    ):
+        raise ValueError(f"{spec['label']} does not support impact.")
+    if (
+        normalized_impact is not None
+        and normalized_impact not in LOCAL_INFERENCE_IMPACTS
+    ):
+        raise ValueError(
+            "impact must be one of: "
+            + ", ".join(sorted(LOCAL_INFERENCE_IMPACTS))
+        )
+
+    root = spec["root"]
+    script = root / spec.get("predict_script", "app/run_predict.py")
+    if not script.is_file():
+        raise FileNotFoundError(f"Local inference script not found: {script}")
+    command = [
+        sys.executable,
+        str(script),
+        "--id",
+        str(normalized_case_id),
+    ]
+    if normalized_mode is not None:
+        command.extend(["--mode", normalized_mode])
+    if normalized_impact is not None:
+        command.extend(["--impact", normalized_impact])
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"{spec['label']} exceeded the 120s inference budget."
+        ) from exc
+    if completed.returncode != 0:
+        detail = (
+            completed.stderr.strip()
+            or completed.stdout.strip()
+            or "unknown inference error"
+        )
+        raise RuntimeError(detail[-4000:])
+    stdout = completed.stdout.strip()
+    start = stdout.find("{")
+    if start < 0:
+        raise RuntimeError("Local inference returned no JSON payload.")
+    try:
+        result = json.loads(stdout[start:])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            "Local inference returned invalid JSON."
+        ) from exc
+    if str(kind) == "stamping":
+        true_fault_types = result.get("true_fault_types") or []
+        if not result.get("true_diagnosis"):
+            result["true_diagnosis"] = "；".join(
+                item.get("name", item.get("code", ""))
+                for item in true_fault_types
+                if item.get("name") or item.get("code")
+            ) or None
+        for prediction in result.get("predictions", []):
+            if prediction.get("diagnosis"):
+                continue
+            top_item = (prediction.get("top_k") or [{}])[0]
+            prediction["label"] = (
+                prediction.get("fault_type_top1")
+                or top_item.get("code")
+                or "--"
+            )
+            prediction["diagnosis"] = top_item.get("name") or "--"
+            prediction["score"] = top_item.get("score")
+    return {
+        "success": True,
+        "test_type": str(kind),
+        "model_name": spec["label"],
+        "case_id": normalized_case_id,
+        "mode": normalized_mode,
+        "impact": normalized_impact,
+        "result": result,
+    }
+
+
+def run_local_inference_suite(kind):
+    """Run the packaged full test set and return structured accuracy metrics."""
+    spec = LOCAL_INFERENCE_SPECS.get(str(kind))
+    if spec is None:
+        raise ValueError("Unknown local inference model.")
+    root = spec["root"]
+    script = root / spec.get("suite_script", "app/run_test.py")
+    if not script.is_file():
+        raise FileNotFoundError(f"Local test script not found: {script}")
+    suite_timeout = float(spec.get("suite_timeout", 300))
+    suite_parser = spec.get("suite_parser", "metric_lines")
+    with tempfile.TemporaryDirectory(
+        prefix=f"local_model_suite_{kind}_"
+    ) as temp_dir:
+        command = [
+            sys.executable,
+            str(script),
+            "--device",
+            "cpu",
+        ]
+        output_path = None
+        if suite_parser == "hydraulic_json":
+            output_path = Path(temp_dir) / "retest_results.json"
+            command.extend(
+                [
+                    "--method",
+                    "all",
+                    "--condition",
+                    "10db",
+                    "--noise-seed",
+                    "31001",
+                    "--output",
+                    str(output_path),
+                ]
+            )
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=suite_timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"{spec['label']} full test exceeded "
+                f"{suite_timeout:g}s budget."
+            ) from exc
+        suite_document = None
+        if suite_parser == "hydraulic_json":
+            if not output_path.is_file():
+                detail = (
+                    completed.stderr.strip()
+                    or completed.stdout.strip()
+                    or "full test produced no result file"
+                )
+                raise RuntimeError(detail[-4000:])
+            suite_document = json.loads(
+                output_path.read_text(encoding="utf-8")
+            )
+
+    metric_pattern = re.compile(
+        r"^(?P<name>.+?): "
+        r"Top-1 (?P<top1>\d+)/(?P<total>\d+) "
+        r"\((?P<top1_accuracy>[\d.]+)%\) \| "
+        r"Top-5 (?P<top5>\d+)/(?P=total) "
+        r"\((?P<top5_accuracy>[\d.]+)%\) \| "
+        r"(?P<status>两项达标|未同时达标)$"
+    )
+    methods = []
+    sample_count = None
+    if suite_document is not None:
+        metrics = (
+            suite_document.get("conditions", {}).get("10db", {})
+        )
+        for method_key, values in metrics.items():
+            total = int(values.get("original_test_cycles") or 0)
+            abnormal = int(values.get("abnormal_cycles") or total)
+            top1_accuracy = float(values.get("top1_accuracy") or 0)
+            top5_accuracy = float(values.get("top5_accuracy") or 0)
+            sample_count = max(sample_count or 0, total)
+            methods.append(
+                {
+                    "name": values.get("name") or method_key,
+                    "method": method_key,
+                    "top1_count": round(top1_accuracy * abnormal),
+                    "top5_count": round(top5_accuracy * abnormal),
+                    "sample_count": total,
+                    "abnormal_count": abnormal,
+                    "top1_accuracy": top1_accuracy * 100,
+                    "top5_accuracy": top5_accuracy * 100,
+                    "passed": bool(values.get("meets_thresholds")),
+                }
+            )
+    else:
+        for line in completed.stdout.splitlines():
+            match = metric_pattern.match(line.strip())
+            if match is None:
+                continue
+            values = match.groupdict()
+            sample_count = int(values["total"])
+            methods.append(
+                {
+                    "name": values["name"],
+                    "top1_count": int(values["top1"]),
+                    "top5_count": int(values["top5"]),
+                    "sample_count": sample_count,
+                    "top1_accuracy": float(values["top1_accuracy"]),
+                    "top5_accuracy": float(values["top5_accuracy"]),
+                    "passed": values["status"] == "两项达标",
+                }
+            )
+    if not methods:
+        detail = (
+            completed.stderr.strip()
+            or completed.stdout.strip()
+            or "unknown test error"
+        )
+        raise RuntimeError(detail[-4000:])
+    if completed.returncode not in {0, 1, 2}:
+        raise RuntimeError(
+            f"{spec['label']} full test exited with "
+            f"status {completed.returncode}."
+        )
+    return {
+        "success": True,
+        "test_type": f"{kind}_suite",
+        "model_name": spec["label"],
+        "result": {
+            "seed": 31001 if suite_parser == "hydraulic_json" else 42,
+            "seed_label": (
+                "噪声种子"
+                if suite_parser == "hydraulic_json"
+                else "训练种子"
+            ),
+            "sample_count": sample_count or methods[0]["sample_count"],
+            "condition": (
+                "10db" if suite_parser == "hydraulic_json" else None
+            ),
+            "targets": {
+                "top1_percent": 75.0,
+                "top5_percent": 95.0,
+            },
+            "methods": methods,
+            "raw_output": completed.stdout.strip(),
+        },
+    }
 
 
 def serialize_event(event, simulator):
@@ -353,6 +723,256 @@ def serialize_order_batches(simulator, job_states):
             }
         )
     return order_batches
+
+
+def serialize_job_detail(simulator, job_id, events=None, current_time=None):
+    """Return the live detail payload for one Job."""
+    if isinstance(job_id, bool):
+        raise ValueError("job_id must be an integer.")
+    try:
+        normalized_job_id = int(job_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("job_id must be an integer.") from exc
+    if not 0 <= normalized_job_id < len(simulator.jobs):
+        raise KeyError(f"Unknown job_id: {normalized_job_id}")
+
+    job = next(
+        (
+            candidate
+            for candidate in simulator.jobs
+            if candidate.job_id == normalized_job_id
+        ),
+        None,
+    )
+    if job is None:
+        raise KeyError(f"Unknown job_id: {normalized_job_id}")
+
+    job_states = serialize_job_states(simulator)
+    job_state = next(
+        state
+        for state in job_states
+        if state["job_id"] == normalized_job_id
+    )
+    planned_by_operation = {
+        operation.operation_id: operation
+        for operation in simulator.planned_operations
+        if operation.job_id == normalized_job_id
+    }
+    process_names = {
+        int(process["id"]): process.get("name", "")
+        for process in getattr(simulator, "process_definitions", [])
+    }
+    machines_by_id = {
+        int(machine.machine_id): machine
+        for machine in getattr(simulator, "machines", [])
+    }
+
+    operations = []
+    related_machine_ids = set()
+    for task in sorted(job.tasks, key=lambda item: item.operation_id):
+        planned = planned_by_operation.get(task.operation_id)
+        machine_id = task.assigned_machine
+        if machine_id is None and planned is not None:
+            machine_id = planned.machine_id
+        if machine_id is not None:
+            related_machine_ids.add(int(machine_id))
+        for candidate_machine_id in task.eligible_machines:
+            related_machine_ids.add(int(candidate_machine_id))
+
+        machine = (
+            machines_by_id.get(int(machine_id))
+            if machine_id is not None
+            else None
+        )
+        operations.append(
+            {
+                "operation_id": task.operation_id,
+                "stage_operation_id": getattr(
+                    task,
+                    "stage_operation_id",
+                    task.operation_id,
+                ),
+                "stage_id": getattr(task, "stage_id", 1),
+                "stage_name": process_names.get(
+                    int(getattr(task, "stage_id", 1)),
+                    "",
+                ),
+                "status": task.status,
+                "machine_id": machine_id,
+                "machine_status": (
+                    machine.machine_status
+                    if machine is not None
+                    else None
+                ),
+                "eligible_machines": list(task.eligible_machines),
+                "processing_time": (
+                    task.processing_time
+                    if task.processing_time is not None
+                    else (
+                        planned.end_time - planned.start_time
+                        if planned is not None
+                        else None
+                    )
+                ),
+                "processing_energy": (
+                    task.processing_energy
+                    if task.processing_energy is not None
+                    else None
+                ),
+                "planned_start": (
+                    task.planned_start
+                    if task.planned_start is not None
+                    else (
+                        planned.start_time
+                        if planned is not None
+                        else None
+                    )
+                ),
+                "planned_end": (
+                    task.planned_end
+                    if task.planned_end is not None
+                    else (
+                        planned.end_time
+                        if planned is not None
+                        else None
+                    )
+                ),
+                "actual_start": task.actual_start,
+                "actual_end": task.actual_end,
+                "waiting_time": task.waiting_time,
+                "transport_start": task.transport_start,
+                "transport_end": task.transport_end,
+                "transport_time": task.transport_time,
+                "transport_energy": task.total_transport_energy,
+                "material_consumption": dict(
+                    task.material_consumption or {}
+                ),
+            }
+        )
+
+    current_operation = next(
+        (
+            operation
+            for operation in operations
+            if (
+                operation["status"] == "processing"
+                and operation["actual_end"] is None
+            )
+        ),
+        next(
+            (
+                operation
+                for operation in operations
+                if operation["status"] not in {
+                    "completed",
+                    "canceled",
+                }
+            ),
+            None,
+        ),
+    )
+    actual_starts = [
+        operation["actual_start"]
+        for operation in operations
+        if operation["actual_start"] is not None
+    ]
+    planned_ends = [
+        operation["planned_end"]
+        for operation in operations
+        if operation["planned_end"] is not None
+    ]
+    now = (
+        float(current_time)
+        if current_time is not None
+        else float(getattr(simulator, "curr_time", 0))
+    )
+    completed_operations = job_state["completed_operations"]
+    progress_percent = (
+        round(completed_operations / job.operation_count * 100, 1)
+        if job.operation_count
+        else 0.0
+    )
+
+    related_machines = []
+    for related_machine_id in sorted(related_machine_ids):
+        machine = machines_by_id.get(related_machine_id)
+        if machine is None:
+            continue
+        related_machines.append(
+            {
+                "machine_id": machine.machine_id,
+                "stage_id": getattr(machine, "stage_id", 1),
+                "status": machine.machine_status,
+                "anomaly_type": machine.anomaly_type,
+                "anomaly_started_at": machine.anomaly_started_at,
+                "recovery_time": machine.recovery_time,
+                "performance_factor": machine.performance_factor,
+            }
+        )
+
+    current_order = None
+    for order_batch in getattr(simulator, "order_batches", []):
+        if normalized_job_id in order_batch.job_ids:
+            current_order = {
+                "order_id": order_batch.order_id,
+                "submitted_at": order_batch.submitted_at,
+                "source": order_batch.source,
+                "canceled_at": order_batch.canceled_at,
+                "job_ids": list(order_batch.job_ids),
+            }
+            break
+
+    related_events = [
+        event
+        for event in (events or [])
+        if event.get("job_id") == normalized_job_id
+    ]
+    related_events.sort(
+        key=lambda event: (
+            float(event.get("timestamp", 0)),
+            int(event.get("id", 0)),
+        ),
+        reverse=True,
+    )
+    current_stage = job_state["current_stage"]
+    current_stage_name = process_names.get(int(current_stage), "")
+
+    return {
+        "success": True,
+        "current_time": now,
+        "job": {
+            **job_state,
+            "current_stage_name": current_stage_name,
+            "priority": job.priority,
+            "ready_time": job.ready_time,
+            "due_time": job.due_time,
+            "weight": job.weight,
+            "completion_time": job.completion_time,
+            "canceled_at": job.canceled_at,
+            "progress_percent": progress_percent,
+            "remaining_operations": max(
+                0,
+                job.operation_count - completed_operations,
+            ),
+            "actual_start": min(actual_starts) if actual_starts else None,
+            "scheduled_end": (
+                max(planned_ends) if planned_ends else None
+            ),
+            "processing_energy": job.processing_energy,
+            "transport_energy": job.transport_energy,
+            "total_energy": job.total_energy,
+            "delivery_penalty": job.delivery_penalty,
+            "material_consumption": dict(
+                job.material_consumption or {}
+            ),
+        },
+        "order": current_order,
+        "current_operation": current_operation,
+        "operations": operations,
+        "related_machines": related_machines,
+        "events": related_events[:30],
+        "event_count": len(related_events),
+    }
 
 
 class DashboardState:
@@ -660,6 +1280,9 @@ class SimulationManager:
         anomaly_disposal_mode=None,
         log_dir=None,
         kg_client=None,
+        model_test_controller=None,
+        rescheduling_methods=None,
+        long_failure_reoptimization_method=None,
     ):
         self.config_path = Path(config_path).resolve()
         config = load_simulator_config(self.config_path)
@@ -696,11 +1319,32 @@ class SimulationManager:
                 "knowledge_graph, type_mapping."
             )
         self.long_failure_reoptimization_method = str(
-            config.get("anomaly_handling", {}).get(
-                "long_failure_reoptimization_method",
-                "DRL",
+            (
+                config.get("anomaly_handling", {}).get(
+                    "long_failure_reoptimization_method",
+                    "DRL",
+                )
+                if long_failure_reoptimization_method is None
+                else long_failure_reoptimization_method
             )
         ).strip().upper()
+        rescheduling_config = config.get("rescheduling", {})
+        self.rescheduling_methods = {
+            field: self._configured_reoptimization_method(
+                (
+                    rescheduling_config.get(field, "Greedy")
+                    if rescheduling_methods is None
+                    else rescheduling_methods.get(
+                        field,
+                        rescheduling_config.get(field, "Greedy"),
+                    )
+                )
+            )
+            for field in RESCHEDULING_METHOD_FIELDS
+        }
+        self.management_efficiency_runner = (
+            ManagementEfficiencyRunner(self.config_path)
+        )
         self.state = DashboardState(
             display_percent,
             speed=self.speed,
@@ -712,6 +1356,11 @@ class SimulationManager:
         self.start_lock = threading.Lock()
         self.mutation_lock = threading.RLock()
         self.scheduler_lock = threading.Lock()
+        self._model_execution_locks_guard = threading.Lock()
+        self._model_execution_locks = {}
+        self.model_test_controller = (
+            model_test_controller or ModelTestParallelController()
+        )
         self.scheduler_factory = scheduler_factory
         self.hls_scheduler_factory = hls_scheduler_factory
         self.drl_lns_solver_factory = drl_lns_solver_factory
@@ -721,6 +1370,10 @@ class SimulationManager:
         self.influence_aware_executable = influence_aware_executable
         self._scheduler = None
         self._hls_scheduler = None
+        self._nsga2_scheduler = None
+        self._drl_scheduler = None
+        self._rule_schedulers = {}
+        self._hcpga_scheduler = None
         self.pending_reoptimization_animation = None
         self.reoptimization_animation_timer = None
         self.reoptimization_animation_sequence = 0
@@ -743,6 +1396,12 @@ class SimulationManager:
             timeout=kg_config.get("timeout", 2.5),
         )
         detection_config = config.get("detection_data", {})
+        self.use_detection_results_for_equipment_anomaly = bool(
+            detection_config.get(
+                "use_model_results_for_equipment_anomaly",
+                True,
+            )
+        )
         detection_provider_options = {
             "timeout": detection_config.get("timeout", 10),
             "history_points": detection_config.get(
@@ -865,6 +1524,19 @@ class SimulationManager:
 
     def set_display_percent(self, display_percent):
         self.state.set_display_percent(display_percent)
+
+    def get_job_detail(self, job_id):
+        """Return a consistent live snapshot for the selected Job."""
+        with self.mutation_lock:
+            if self.simulator is None:
+                raise ValueError("Simulation has not been started.")
+            snapshot = self.state.snapshot()
+            return serialize_job_detail(
+                self.simulator,
+                job_id,
+                events=snapshot["events"],
+                current_time=snapshot["current_time"],
+            )
 
     def _current_event_timestamp(self):
         return max(
@@ -1312,18 +1984,17 @@ class SimulationManager:
                 raise ValueError(f"Unknown process_id: {process_id}")
             process = source
 
-        with self.scheduler_lock:
-            result = run_construction(
-                raw_file=process["raw_file"],
-                additional_file=process["additional_file"],
-                delivery_cost_file=process.get(
-                    "delivery_cost_file"
-                ),
-                dataset_root=self.dataset_root,
-                process_id=process_id,
-                method=method,
-                executable=self.influence_aware_executable,
-            )
+        result = run_construction(
+            raw_file=process["raw_file"],
+            additional_file=process["additional_file"],
+            delivery_cost_file=process.get(
+                "delivery_cost_file"
+            ),
+            dataset_root=self.dataset_root,
+            process_id=process_id,
+            method=method,
+            executable=self.influence_aware_executable,
+        )
         return {
             **result,
             "dataset_id": source["id"],
@@ -1439,6 +2110,139 @@ class SimulationManager:
             **options,
         )
 
+    def test_nsga_model(
+        self,
+        dataset_id=None,
+        process_id=1,
+        method="nsga2",
+        **options,
+    ):
+        """Run NSGA-II or NSGA-III without changing the active schedule."""
+        return run_test_nsga_model(
+            self,
+            dataset_id=dataset_id,
+            process_id=process_id,
+            method=method,
+            **options,
+        )
+
+    def test_baseline_model(
+        self,
+        dataset_id=None,
+        process_id=1,
+        method="fifo_spt",
+        **options,
+    ):
+        """Run FIFO+SPT or DRL baseline without changing state."""
+        return run_test_baseline_model(
+            self,
+            dataset_id=dataset_id,
+            process_id=process_id,
+            method=method,
+            **options,
+        )
+
+    def test_nco_model(
+        self,
+        dataset_id=None,
+        process_id=1,
+        **options,
+    ):
+        """Run NCO inference without changing simulation state."""
+        return run_test_nco_model(
+            self,
+            dataset_id=dataset_id,
+            process_id=process_id,
+            **options,
+        )
+
+    def test_lns_suite_model(
+        self,
+        dataset_id=None,
+        process_id=1,
+        method="lns",
+        **options,
+    ):
+        """Dispatch one LNS-family baseline by method name."""
+        method = str(method or "lns").strip().lower()
+        if method in {"nsga2", "nsga3"}:
+            nsga_options = {
+                key: options[key]
+                for key in NSGA_CONFIG_FIELDS
+                if key in options
+            }
+            common_options = {
+                key: options[key]
+                for key in (
+                    "solver_root",
+                    "config_path",
+                    "python_executable",
+                    "timeout",
+                )
+                if key in options
+            }
+            return self.test_nsga_model(
+                dataset_id=dataset_id,
+                process_id=process_id,
+                method=method,
+                **common_options,
+                **nsga_options,
+            )
+        if method in {"fifo_spt", "drl"}:
+            baseline_options = {
+                key: options[key]
+                for key in (
+                    "solver_root",
+                    "config_path",
+                    "python_executable",
+                    "timeout",
+                    "num_samples",
+                    "seed",
+                    "model_path",
+                )
+                if key in options
+            }
+            return self.test_baseline_model(
+                dataset_id=dataset_id,
+                process_id=process_id,
+                method=method,
+                **baseline_options,
+            )
+        if method == "nco":
+            nco_options = {
+                key: options[key]
+                for key in (
+                    "solver_root",
+                    "model_path",
+                    "device",
+                    "num_candidates",
+                    "seed",
+                    "python_executable",
+                    "timeout",
+                )
+                if key in options
+            }
+            return self.test_nco_model(
+                dataset_id=dataset_id,
+                process_id=process_id,
+                **nco_options,
+            )
+        if method == "lns":
+            lns_options = {
+                key: options[key]
+                for key in DRL_LNS_CONFIG_FIELDS
+                if key in options
+            }
+            return self.test_lns_model(
+                dataset_id=dataset_id,
+                process_id=process_id,
+                **lns_options,
+            )
+        raise ValueError(
+            "method must be one of: lns, fifo_spt, drl, nco, "
+            "nsga2, nsga3."
+        )
+
     def construction_reoptimize(
         self,
         method="InfluenceAwareConstruct",
@@ -1469,6 +2273,7 @@ class SimulationManager:
         self,
         dataset_id=None,
         seed=0,
+        method="hls",
         **hls_options,
     ):
         """Run HLS model inference without changing the active schedule."""
@@ -1498,13 +2303,31 @@ class SimulationManager:
                 if key in hls_options
             }
         )
-        scheduler = self._get_hls_scheduler()
-        with self.scheduler_lock:
+        if method == "hls":
+            scheduler = self._get_hls_scheduler()
+        elif method == "nsga2":
+            scheduler = self._get_nsga2_scheduler()
+        elif method == "drl":
+            scheduler = self._get_drl_scheduler()
+        elif method == "hcpga":
+            scheduler = self._get_hcpga_scheduler()
+        elif method in HLS_RULE_METHODS:
+            scheduler = self._get_rule_scheduler(method)
+        else:
+            raise ValueError(
+                "method must be one of: hls, nsga2, drl, "
+                + ", ".join(sorted(HLS_RULE_METHODS))
+            )
+        if method in {"hls", "nsga2"}:
             model_result = scheduler.predict(request)
+        else:
+            with self._get_model_execution_lock("hls-python-engine"):
+                model_result = scheduler.predict(request)
         return {
             "success": True,
-            "test_type": "hls",
+            "test_type": method,
             "dataset_id": source["id"],
+            "method": method,
             "parameters": {
                 "seed": int(seed),
                 **{
@@ -1515,6 +2338,207 @@ class SimulationManager:
             },
             "result": model_result,
         }
+
+    def _run_model_test_batch_task(self, suite, task):
+        method = str(task.get("method") or "").strip()
+        dataset_id = task.get("dataset_id")
+        options = dict(task.get("options") or {})
+        if suite == "hls":
+            seed = int(options.pop("seed", 0))
+            return self.test_hls_model(
+                dataset_id=dataset_id,
+                seed=seed,
+                method=method,
+                **options,
+            )
+        if suite == "lns":
+            return self.test_lns_suite_model(
+                dataset_id=dataset_id,
+                process_id=task.get("process_id", 1),
+                method=method,
+                **options,
+            )
+        if suite == "construction":
+            return self.test_construction_model(
+                dataset_id=dataset_id,
+                process_id=task.get("process_id", 1),
+                method=method or "InfluenceAwareConstruct",
+            )
+        raise ValueError("suite must be one of: hls, lns, construction.")
+
+    def run_model_test_batch(self, suite, tasks, process_id=1):
+        suite = str(suite or "").strip().lower()
+        if suite not in {"hls", "lns", "construction"}:
+            raise ValueError("suite must be one of: hls, lns, construction.")
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("tasks must be a non-empty list.")
+
+        normalized_tasks = []
+        for index, task in enumerate(tasks):
+            if not isinstance(task, dict):
+                raise ValueError(f"tasks[{index}] must be an object.")
+            dataset_id = task.get("dataset_id")
+            method = task.get("method")
+            if not dataset_id:
+                raise ValueError(
+                    f"tasks[{index}].dataset_id is required."
+                )
+            if not method:
+                raise ValueError(f"tasks[{index}].method is required.")
+            options = task.get("options") or {}
+            if not isinstance(options, dict):
+                raise ValueError(
+                    f"tasks[{index}].options must be an object."
+                )
+            normalized_tasks.append(
+                {
+                    "dataset_id": str(dataset_id),
+                    "method": str(method),
+                    "process_id": int(task.get("process_id", process_id)),
+                    "options": dict(options),
+                }
+            )
+
+        results, execution = self.model_test_controller.run(
+            normalized_tasks,
+            lambda task: self._run_model_test_batch_task(suite, task),
+        )
+        failed_jobs = int(execution.get("failed_jobs", 0))
+        completed_jobs = int(execution.get("completed_jobs", 0))
+        return {
+            "success": completed_jobs > 0,
+            "partial_failure": failed_jobs > 0 and completed_jobs > 0,
+            "suite": suite,
+            "process_id": int(process_id),
+            "requested_jobs": int(execution.get("requested_jobs", 0)),
+            "completed_jobs": completed_jobs,
+            "failed_jobs": failed_jobs,
+            "elapsed_seconds": execution.get("elapsed_seconds", 0.0),
+            "parallel_workers": execution.get("parallel_workers"),
+            "environment": {
+                "cpu_count": execution.get("cpu_count"),
+                "available_memory_gb": execution.get(
+                    "available_memory_gb"
+                ),
+                "gpu_count": execution.get("gpu_count"),
+                "cpu_per_run": execution.get("cpu_per_run"),
+                "memory_per_run_gb": execution.get(
+                    "memory_per_run_gb"
+                ),
+                "parallelism_source": execution.get(
+                    "parallelism_source"
+                ),
+            },
+            "results": results,
+        }
+
+    def management_efficiency_config(self):
+        """Return the comparison scenario schema for the dashboard."""
+        preferred_dataset_id = next(
+            (
+                dataset["id"]
+                for dataset in self.datasets
+                if "barnes.mt10c1" in dataset["id"]
+            ),
+            self.default_dataset_id,
+        )
+        return default_comparison_config(preferred_dataset_id)
+
+    def run_management_efficiency_comparison(self, request):
+        """Run manual and closed-loop management scenarios in isolation."""
+        if not isinstance(request, dict):
+            raise ValueError("comparison request must be an object.")
+        dataset_ids = request.get("dataset_ids")
+        if dataset_ids is None:
+            dataset_ids = [
+                request.get("dataset_id") or self.default_dataset_id
+            ]
+        if not isinstance(dataset_ids, list) or not dataset_ids:
+            raise ValueError("dataset_ids must be a non-empty list.")
+        normalized_dataset_ids = []
+        for dataset_id in dataset_ids:
+            normalized_id = str(dataset_id)
+            if normalized_id not in self.datasets_by_id:
+                raise ValueError(f"Unknown dataset_id: {normalized_id}")
+            if normalized_id not in normalized_dataset_ids:
+                normalized_dataset_ids.append(normalized_id)
+
+        tasks = [
+            {
+                **dict(request),
+                "dataset_id": dataset_id,
+                "dataset_ids": [dataset_id],
+            }
+            for dataset_id in normalized_dataset_ids
+        ]
+        results, execution = self.model_test_controller.run(
+            tasks,
+            lambda task: self.management_efficiency_runner.run(task),
+        )
+        aggregate = aggregate_comparison_results(results)
+        completed = int(execution.get("completed_jobs", 0))
+        failed = int(execution.get("failed_jobs", 0))
+        return {
+            **aggregate,
+            "success": completed > 0,
+            "partial_failure": completed > 0 and failed > 0,
+            "dataset_ids": normalized_dataset_ids,
+            "requested_datasets": len(normalized_dataset_ids),
+            "completed_datasets": completed,
+            "failed_datasets": failed,
+            "elapsed_seconds": execution.get("elapsed_seconds", 0.0),
+            "parallel_workers": execution.get("parallel_workers"),
+            "environment": {
+                "cpu_count": execution.get("cpu_count"),
+                "available_memory_gb": execution.get(
+                    "available_memory_gb"
+                ),
+                "gpu_count": execution.get("gpu_count"),
+                "cpu_per_run": execution.get("cpu_per_run"),
+                "memory_per_run_gb": execution.get(
+                    "memory_per_run_gb"
+                ),
+                "parallelism_source": execution.get(
+                    "parallelism_source"
+                ),
+            },
+            "results": results,
+        }
+
+    def test_local_inference_model(
+        self,
+        kind,
+        case_id,
+        mode="control",
+        impact=None,
+    ):
+        """Run a packaged motor or screw local-inference model."""
+        return run_local_inference_case(
+            kind,
+            case_id,
+            mode=mode,
+            impact=impact,
+        )
+
+    def test_motor_model(self, case_id, mode="control", impact=None):
+        return self.test_local_inference_model(
+            "motor",
+            case_id,
+            mode=mode,
+            impact=impact,
+        )
+
+    def test_screw_model(self, case_id, mode="control", impact=None):
+        return self.test_local_inference_model(
+            "screw",
+            case_id,
+            mode=mode,
+            impact=impact,
+        )
+
+    def test_local_inference_suite(self, kind):
+        """Run the packaged full test set for one local model."""
+        return run_local_inference_suite(kind)
 
     def test_anomaly_model(
         self,
@@ -1834,7 +2858,12 @@ class SimulationManager:
             "process_ids": [int(process_id)],
         }
 
-    def submit_random_jobs(self, seed=0, order_source="manual"):
+    def submit_random_jobs(
+        self,
+        seed=0,
+        order_source="manual",
+        process_id=1,
+    ):
         """Submit a generated Job batch and reschedule unfinished work."""
         with self.mutation_lock:
             with self.state.lock:
@@ -1851,6 +2880,7 @@ class SimulationManager:
                     self._current_event_timestamp(),
                     seed=int(seed),
                     source=order_source,
+                    reschedule=False,
                 )
                 self._dispatch_current_event(event)
                 result = event.result
@@ -1861,6 +2891,16 @@ class SimulationManager:
                     self.state.plan_revision += 1
                     self.state.status = "running"
                     self.state._update_simulator(self.simulator)
+                config_key = (
+                    "auto_job_insertion_method"
+                    if str(order_source).lower() == "auto"
+                    else "manual_job_insertion_method"
+                )
+                reoptimization = self._run_configured_rescheduling(
+                    config_key,
+                    process_id=process_id,
+                    seed=int(seed),
+                )
             except Exception as exc:
                 with self.state.lock:
                     self.state.status = "running"
@@ -1883,12 +2923,18 @@ class SimulationManager:
                 self.simulator.resume()
 
             response = {
+                **reoptimization,
                 "success": True,
                 "optimizer": "dynamic_job_submit",
+                "reschedule_method": reoptimization[
+                    "reschedule_method"
+                ],
+                "reoptimization": reoptimization,
                 "event_id": event.id,
                 "event_type": type(event).__name__,
                 "event_timestamp": event.timestamp,
                 **result,
+                "rescheduling_scope": "configured_event_reoptimization",
             }
             if self.run_logger is not None:
                 self.run_logger.record_reoptimization(
@@ -1902,11 +2948,19 @@ class SimulationManager:
                 )
             return response
 
-    def submit_random_job(self, seed=0):
+    def submit_random_job(self, seed=0, process_id=1):
         """Backward-compatible alias for batch Job submission."""
-        return self.submit_random_jobs(seed=seed)
+        return self.submit_random_jobs(
+            seed=seed,
+            process_id=process_id,
+        )
 
-    def cancel_job(self, job_id):
+    def cancel_job(
+        self,
+        job_id,
+        process_id=1,
+        config_key="job_cancellation_method",
+    ):
         """Cancel a Job and publish the updated Job list immediately."""
         with self.mutation_lock:
             with self.state.lock:
@@ -1925,6 +2979,7 @@ class SimulationManager:
                     self._current_event_timestamp(),
                     [job_id],
                     batch=False,
+                    reschedule=False,
                 )
                 self._dispatch_current_event(event)
                 result = event.result
@@ -1935,12 +2990,27 @@ class SimulationManager:
                     self.state.plan_revision += 1
                     self.state.status = "running"
                     self.state._update_simulator(self.simulator)
-                return {
+                reoptimization = self._run_configured_rescheduling(
+                    config_key,
+                    process_id=process_id,
+                )
+                response = {
+                    **reoptimization,
                     **result,
+                    "optimizer": "job_cancellation",
+                    "reschedule_method": reoptimization[
+                        "reschedule_method"
+                    ],
+                    "reoptimization": reoptimization,
                     "event_id": event.id,
                     "event_type": type(event).__name__,
                     "event_timestamp": event.timestamp,
+                    "rescheduling_scope": (
+                        "configured_event_reoptimization"
+                    ),
                 }
+                response.pop("greedy_reschedule", None)
+                return response
             except Exception:
                 with self.state.lock:
                     self.state.status = "running"
@@ -1948,8 +3018,27 @@ class SimulationManager:
             finally:
                 self.simulator.resume()
 
-    def cancel_jobs(self, job_ids, order_ids=None):
+    def cancel_jobs(
+        self,
+        job_ids,
+        order_ids=None,
+        process_id=1,
+    ):
         """Cancel several Jobs and publish one consolidated state update."""
+        return self._cancel_jobs(
+            job_ids,
+            order_ids=order_ids,
+            process_id=process_id,
+            config_key="job_cancellation_method",
+        )
+
+    def _cancel_jobs(
+        self,
+        job_ids,
+        order_ids=None,
+        process_id=1,
+        config_key="job_cancellation_method",
+    ):
         with self.mutation_lock:
             with self.state.lock:
                 if self.simulator is None:
@@ -1968,6 +3057,7 @@ class SimulationManager:
                     job_ids,
                     batch=True,
                     order_ids=order_ids,
+                    reschedule=False,
                 )
                 self._dispatch_current_event(event)
                 result = event.result
@@ -1978,12 +3068,31 @@ class SimulationManager:
                     self.state.plan_revision += 1
                     self.state.status = "running"
                     self.state._update_simulator(self.simulator)
-                return {
+                reoptimization = self._run_configured_rescheduling(
+                    config_key,
+                    process_id=process_id,
+                )
+                response = {
+                    **reoptimization,
                     **result,
+                    "optimizer": (
+                        "order_cancellation"
+                        if config_key == "order_cancellation_method"
+                        else "job_cancellation"
+                    ),
+                    "reschedule_method": reoptimization[
+                        "reschedule_method"
+                    ],
+                    "reoptimization": reoptimization,
                     "event_id": event.id,
                     "event_type": type(event).__name__,
                     "event_timestamp": event.timestamp,
+                    "rescheduling_scope": (
+                        "configured_event_reoptimization"
+                    ),
                 }
+                response.pop("greedy_reschedule", None)
+                return response
             except Exception:
                 with self.state.lock:
                     self.state.status = "running"
@@ -1991,7 +3100,7 @@ class SimulationManager:
             finally:
                 self.simulator.resume()
 
-    def cancel_orders(self, order_ids, job_ids=None):
+    def cancel_orders(self, order_ids, job_ids=None, process_id=1):
         """Cancel complete order batches and any additionally selected Jobs."""
         if not isinstance(order_ids, list) or not order_ids:
             raise ValueError("order_ids must be a non-empty list.")
@@ -2006,36 +3115,78 @@ class SimulationManager:
                 normalized_job_id = int(job_id)
                 if normalized_job_id not in selected_job_ids:
                     selected_job_ids.append(normalized_job_id)
-            return self.cancel_jobs(
-                selected_job_ids,
-                order_ids=normalized_order_ids,
-            )
+        return self._cancel_jobs(
+            selected_job_ids,
+            order_ids=normalized_order_ids,
+            process_id=process_id,
+            config_key="order_cancellation_method",
+        )
 
-    def cancel_order(self, job_id):
+    def cancel_order(self, job_id, process_id=1):
         """Alias using the order terminology exposed in the API."""
-        return self.cancel_job(job_id)
+        return self.cancel_job(
+            job_id,
+            process_id=process_id,
+            config_key="order_cancellation_method",
+        )
+
+    @staticmethod
+    def _configured_reoptimization_method(method):
+        normalized = str(method).strip().upper()
+        canonical = RESCHEDULING_METHOD_LABELS.get(normalized)
+        if canonical is None:
+            raise ValueError(
+                "Reoptimization method must be one of: "
+                "Greedy, DRL, LNS, HLS, IAC."
+            )
+        return canonical
+
+    def _reoptimization_request_for_method(self, method, seed=None):
+        canonical = self._configured_reoptimization_method(method)
+        request_seed = (
+            int(self.simulator.seed)
+            if seed is None
+            else int(seed)
+        )
+        if canonical == "DRL":
+            return canonical, {
+                "num_samples": MACHINE_ANOMALY_DRL_NUM_SAMPLES,
+                "seed": request_seed,
+            }
+        if canonical == "LNS":
+            return canonical, {"timeout": 30}
+        if canonical == "HLS":
+            return canonical, {"total_time_seconds": 20}
+        if canonical == "IAC":
+            return canonical, {"method": "InfluenceAwareConstruct"}
+        return canonical, {}
 
     def _long_failure_reoptimization_request(self):
-        method = str(self.long_failure_reoptimization_method).upper()
-        if method == "DRL":
-            return "DRL", {
-                "num_samples": MACHINE_ANOMALY_DRL_NUM_SAMPLES,
-                "seed": int(self.simulator.seed),
-            }
-        if method == "GREEDY":
-            return "Greedy", {}
-        if method == "LNS":
-            return "LNS", {}
-        if method == "HLS":
-            return "HLS", {}
-        if method == "IAC":
-            return "InfluenceAwareConstruct", {
-                "method": "InfluenceAwareConstruct",
-            }
-        raise ValueError(
-            "Unsupported long_failure_reoptimization_method: "
-            f"{self.long_failure_reoptimization_method}"
+        return self._reoptimization_request_for_method(
+            self.long_failure_reoptimization_method
         )
+
+    def _run_configured_rescheduling(
+        self,
+        config_key,
+        process_id=1,
+        seed=None,
+    ):
+        method = self.rescheduling_methods[config_key]
+        method_name, method_config = (
+            self._reoptimization_request_for_method(method, seed=seed)
+        )
+        with self.state.lock:
+            self.state.status = "running"
+        self.simulator.resume()
+        result = self.reoptimize_command(
+            method_name,
+            method_config,
+            process_id=process_id,
+            wait_for_animation=False,
+        )
+        result["reschedule_method"] = method
+        return result
 
     def handle_machine_anomaly(
         self,
@@ -2415,6 +3566,18 @@ class SimulationManager:
                 "injected_events": [],
                 "skipped_machines": [],
                 "reason": "anomaly_handling_disabled",
+            }
+        if not self.use_detection_results_for_equipment_anomaly:
+            return {
+                "success": True,
+                "t": int(t),
+                "process_id": int(process_id),
+                "injected_machine_ids": [],
+                "injected_events": [],
+                "skipped_machines": [],
+                "reason": (
+                    "detection_model_equipment_anomaly_handling_disabled"
+                ),
             }
         if isinstance(t, bool):
             raise ValueError("t must be an integer.")
@@ -3014,6 +4177,7 @@ class SimulationManager:
         self.submit_random_jobs(
             seed=self.simulator.seed + self.auto_job_submission_count * 1000,
             order_source="auto",
+            process_id=1,
         )
 
     def set_auto_machine_anomaly(self, enabled):
@@ -3192,6 +4356,44 @@ class SimulationManager:
                 ):
                     continue
                 key = (job.job_id, task.operation_id)
+                if key not in completed:
+                    continue
+                try:
+                    machine_id = int(completed[key])
+                except (TypeError, ValueError):
+                    machine_id = None
+                if (
+                    machine_id in task.eligible_machines
+                    and machine_id not in excluded_machines
+                ):
+                    completed[key] = machine_id
+                    continue
+                candidates = [
+                    candidate
+                    for candidate in task.eligible_machines
+                    if candidate not in excluded_machines
+                ]
+                if not candidates:
+                    raise ValueError(
+                        f"No available machine for task {task.task_id}."
+                    )
+                completed[key] = min(
+                    candidates,
+                    key=lambda candidate: (
+                        task.processing_times[candidate],
+                        candidate,
+                    ),
+                )
+        for job in self.simulator.jobs:
+            for task in job.tasks:
+                if task.status not in {"pending", "scheduled"}:
+                    continue
+                if (
+                    scoped_stage_ids is not None
+                    and task.stage_id not in scoped_stage_ids
+                ):
+                    continue
+                key = (job.job_id, task.operation_id)
                 if key in self.simulator.deferred_anomaly_tasks:
                     continue
                 if key in completed:
@@ -3220,6 +4422,13 @@ class SimulationManager:
                     )
         return completed
 
+    def _get_model_execution_lock(self, key):
+        with self._model_execution_locks_guard:
+            return self._model_execution_locks.setdefault(
+                str(key),
+                threading.Lock(),
+            )
+
     def _get_hls_scheduler(self):
         with self.scheduler_lock:
             if self._hls_scheduler is not None:
@@ -3236,6 +4445,54 @@ class SimulationManager:
             executable = HLS_TEST_ROOT / config["runtime"]["binary"]
             self._hls_scheduler = HLSDeploymentEngine(config, executable)
             return self._hls_scheduler
+
+    def _get_nsga2_scheduler(self):
+        with self.scheduler_lock:
+            if self._nsga2_scheduler is not None:
+                return self._nsga2_scheduler
+            from HLS_test.nsga2_engine import NSGA2DeploymentEngine
+
+            config_path = HLS_TEST_ROOT / "config.json"
+            with config_path.open(encoding="utf-8") as stream:
+                config = json.load(stream)
+            self._nsga2_scheduler = NSGA2DeploymentEngine(config)
+            return self._nsga2_scheduler
+
+    def _get_drl_scheduler(self):
+        with self.scheduler_lock:
+            if self._drl_scheduler is not None:
+                return self._drl_scheduler
+            from HLS_test.drl_engine import DRLDeploymentEngine
+
+            config_path = HLS_TEST_ROOT / "config.json"
+            with config_path.open(encoding="utf-8") as stream:
+                config = json.load(stream)
+            self._drl_scheduler = DRLDeploymentEngine(config)
+            return self._drl_scheduler
+
+    def _get_rule_scheduler(self, rule):
+        with self.scheduler_lock:
+            if rule in self._rule_schedulers:
+                return self._rule_schedulers[rule]
+            from HLS_test.rule_engine import RuleDeploymentEngine
+
+            config_path = HLS_TEST_ROOT / "config.json"
+            with config_path.open(encoding="utf-8") as stream:
+                config = json.load(stream)
+            self._rule_schedulers[rule] = RuleDeploymentEngine(config, rule)
+            return self._rule_schedulers[rule]
+
+    def _get_hcpga_scheduler(self):
+        with self.scheduler_lock:
+            if self._hcpga_scheduler is not None:
+                return self._hcpga_scheduler
+            from HLS_test.hcpga_engine import HCPGADeploymentEngine
+
+            config_path = HLS_TEST_ROOT / "config.json"
+            with config_path.open(encoding="utf-8") as stream:
+                config = json.load(stream)
+            self._hcpga_scheduler = HCPGADeploymentEngine(config)
+            return self._hcpga_scheduler
 
 class EmbeddedSimulationManager:
     """Expose an existing simulator to the dashboard HTTP API."""
@@ -3369,6 +4626,17 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             after = int(parse_qs(parsed.query).get("after", ["0"])[0])
             self._send_json(self.server.manager.state.snapshot(after))
             return
+        if (
+            parsed.path == "/api/job-detail"
+            or parsed.path == "/api/jobs/detail"
+        ):
+            job_id = parse_qs(parsed.query).get("job_id", [None])[0]
+            self._send_job_detail(job_id)
+            return
+        if parsed.path.startswith("/api/jobs/"):
+            job_id = parsed.path.removeprefix("/api/jobs/").strip("/")
+            self._send_job_detail(job_id)
+            return
         if parsed.path == "/api/datasets":
             datasets = [
                 {
@@ -3415,6 +4683,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/health":
             self._send_json({"ok": True})
+            return
+        if parsed.path == "/api/management-efficiency/config":
+            self._send_json(
+                self.server.manager.management_efficiency_config()
+            )
             return
         if parsed.path == "/api/detection/meta":
             try:
@@ -3644,9 +4917,51 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
         self._serve_static(parsed.path)
 
+    def _send_job_detail(self, job_id):
+        try:
+            self._send_json(
+                self.server.manager.get_job_detail(job_id)
+            )
+        except KeyError as exc:
+            self._send_json(
+                {"success": False, "error": str(exc).strip("'")},
+                status=404,
+            )
+        except ValueError as exc:
+            self._send_json(
+                {"success": False, "error": str(exc)},
+                status=400,
+            )
+        except Exception as exc:
+            traceback.print_exc()
+            self._send_json(
+                {"success": False, "error": str(exc)},
+                status=500,
+            )
+
     def do_POST(self):
         parsed = urlparse(self.path)
         body = self._read_json_body()
+        if parsed.path == "/api/management-efficiency/run":
+            try:
+                result = (
+                    self.server.manager.run_management_efficiency_comparison(
+                        body
+                    )
+                )
+                self._send_json(result)
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
+            return
         if parsed.path == "/api/start":
             try:
                 started = self.server.manager.start(
@@ -4020,18 +5335,161 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     status=502,
                 )
             return
+        if (
+            parsed.path.startswith("/api/model-test/")
+            and parsed.path.rsplit("/", 1)[-1] in {"batch", "suite"}
+            and parsed.path.split("/")[-2] in LOCAL_INFERENCE_SPECS
+        ):
+            try:
+                kind = parsed.path.split("/")[-2]
+                result = self.server.manager.test_local_inference_suite(
+                    kind
+                )
+                self._send_json(result)
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except FileNotFoundError as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=503,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=502,
+                )
+            return
+        if (
+            parsed.path.startswith("/api/model-test/")
+            and parsed.path.rsplit("/", 1)[-1]
+            in LOCAL_INFERENCE_SPECS
+        ):
+            try:
+                kind = parsed.path.rsplit("/", 1)[-1]
+                result = self.server.manager.test_local_inference_model(
+                    kind=kind,
+                    case_id=body.get("case_id"),
+                    mode=body.get("mode", "control"),
+                    impact=body.get("impact") or None,
+                )
+                self._send_json(result)
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except FileNotFoundError as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=503,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=502,
+                )
+            return
+        if parsed.path == "/api/model-test/batch":
+            try:
+                result = self.server.manager.run_model_test_batch(
+                    suite=body.get("suite"),
+                    tasks=body.get("tasks"),
+                    process_id=body.get("process_id", 1),
+                )
+                self._send_json(result)
+            except (TypeError, ValueError, FileNotFoundError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
+            return
         if parsed.path == "/api/model-test/lns":
             try:
-                options = {
-                    key: body[key]
-                    for key in DRL_LNS_CONFIG_FIELDS
-                    if key in body
-                }
-                result = self.server.manager.test_lns_model(
-                    dataset_id=body.get("dataset_id"),
-                    process_id=body.get("process_id", 1),
-                    **options,
-                )
+                method = body.get("method", "lns")
+                if method in {"nsga2", "nsga3"}:
+                    nsga_options = {
+                        key: body[key]
+                        for key in NSGA_CONFIG_FIELDS
+                        if key in body
+                    }
+                    common_options = {
+                        key: body[key]
+                        for key in (
+                            "dataset_id",
+                            "process_id",
+                            "solver_root",
+                            "config_path",
+                            "python_executable",
+                            "timeout",
+                        )
+                        if key in body
+                    }
+                    result = self.server.manager.test_nsga_model(
+                        method=method,
+                        **common_options,
+                        **nsga_options,
+                    )
+                elif method in {"fifo_spt", "drl"}:
+                    baseline_options = {
+                        key: body[key]
+                        for key in (
+                            "dataset_id",
+                            "process_id",
+                            "solver_root",
+                            "config_path",
+                            "python_executable",
+                            "timeout",
+                            "num_samples",
+                            "seed",
+                            "model_path",
+                        )
+                        if key in body
+                    }
+                    result = self.server.manager.test_baseline_model(
+                        method=method,
+                        **baseline_options,
+                    )
+                elif method == "nco":
+                    nco_options = {
+                        key: body[key]
+                        for key in (
+                            "dataset_id",
+                            "process_id",
+                            "solver_root",
+                            "model_path",
+                            "device",
+                            "num_candidates",
+                            "seed",
+                            "python_executable",
+                            "timeout",
+                        )
+                        if key in body
+                    }
+                    result = self.server.manager.test_nco_model(
+                        **nco_options,
+                    )
+                else:
+                    options = {
+                        key: body[key]
+                        for key in DRL_LNS_CONFIG_FIELDS
+                        if key in body
+                    }
+                    result = self.server.manager.test_lns_model(
+                        dataset_id=body.get("dataset_id"),
+                        process_id=body.get("process_id", 1),
+                        **options,
+                    )
                 self._send_json(result)
             except (TypeError, ValueError, FileNotFoundError) as exc:
                 self._send_json(
@@ -4055,6 +5513,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 result = self.server.manager.test_hls_model(
                     dataset_id=body.get("dataset_id"),
                     seed=body.get("seed", 0),
+                    method=body.get("method", "hls"),
                     **options,
                 )
                 self._send_json(result)
@@ -4102,6 +5561,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             try:
                 result = self.server.manager.submit_random_jobs(
                     seed=body.get("seed", 0),
+                    process_id=body.get("process_id", 1),
                 )
                 self._send_json(result)
             except (TypeError, ValueError) as exc:
@@ -4118,18 +5578,33 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path in {"/api/jobs/cancel", "/api/orders/cancel"}:
             try:
-                if "order_ids" in body:
+                order_ids = body.get("order_ids")
+                job_ids = body.get("job_ids")
+                if order_ids:
                     result = self.server.manager.cancel_orders(
-                        body["order_ids"],
-                        job_ids=body.get("job_ids"),
+                        order_ids,
+                        job_ids=job_ids,
+                        process_id=body.get("process_id", 1),
                     )
-                elif "job_ids" in body:
+                elif job_ids:
                     result = self.server.manager.cancel_jobs(
-                        body["job_ids"]
+                        job_ids,
+                        process_id=body.get("process_id", 1),
                     )
                 else:
-                    job_id = body.get("job_id", body.get("order_id"))
-                    result = self.server.manager.cancel_job(job_id)
+                    if (
+                        parsed.path == "/api/orders/cancel"
+                        and body.get("order_id") is not None
+                    ):
+                        result = self.server.manager.cancel_order(
+                            body["order_id"],
+                            process_id=body.get("process_id", 1),
+                        )
+                    else:
+                        result = self.server.manager.cancel_job(
+                            body.get("job_id", body.get("order_id")),
+                            process_id=body.get("process_id", 1),
+                        )
                 self._send_json(result)
             except (TypeError, ValueError) as exc:
                 self._send_json(
@@ -4180,6 +5655,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         content = candidate.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, max-age=0")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)

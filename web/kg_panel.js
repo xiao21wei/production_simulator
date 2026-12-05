@@ -1,6 +1,8 @@
 "use strict";
 
 (function () {
+  const CHART_FONT_SCALE = 1.8;
+
   const esc = (v) =>
     String(v ?? "").replace(/[&<>"']/g, (ch) => ({
       "&": "&amp;",
@@ -134,9 +136,13 @@
       label: {
         show: true,
         position: isReasoning ? "bottom" : "right",
-        color: "#e9f4f7",
-        fontSize: isReasoning ? 11.5 : 10.5,
+        color: "#17313d",
+        fontSize: (isReasoning ? 11.5 : 10.5) * CHART_FONT_SCALE,
+        fontWeight: 700,
         distance: 5,
+        backgroundColor: "rgba(255,255,255,0.94)",
+        borderRadius: 5,
+        padding: [2, 5],
       },
     }));
     const links = (graphData.links || []).map((lk) => ({
@@ -147,8 +153,9 @@
         ...(lk.lineStyle || {}),
       },
       label: {
-        fontSize: 10,
-        color: "#7e9ba6",
+        fontSize: (10 * CHART_FONT_SCALE),
+        color: "#355563",
+        fontWeight: 600,
         ...(lk.label || {}),
       },
     }));
@@ -158,9 +165,13 @@
         backgroundColor: "transparent",
         tooltip: {
           trigger: "item",
-          backgroundColor: "rgba(7, 17, 25, 0.96)",
-          borderColor: "rgba(48, 216, 210, 0.45)",
-          textStyle: { color: "#e9f4f7", fontSize: 12 },
+          backgroundColor: "rgba(255, 255, 255, 0.98)",
+          borderColor: "rgba(8, 127, 140, 0.28)",
+          textStyle: {
+            color: "#17313d",
+            fontSize: (12 * CHART_FONT_SCALE),
+            fontWeight: 600,
+          },
           formatter: (params) => {
             if (params.dataType === "edge") {
               const lbl = params.data?.label?.formatter || "关联";

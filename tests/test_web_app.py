@@ -12,9 +12,18 @@ from simulator.anomaly import (
     MACHINE_ANOMALY_DEFAULT_DURATIONS,
     MachineAnomalyType,
 )
+from simulator.construction import (
+    CONSTRUCTION_METHODS,
+    DEFAULT_EXECUTABLE,
+    construct_schedule,
+)
 from simulator.event import MachineRecoveryEvent, OperationStartEvent
 from simulator.config import DEFAULT_CONFIG_PATH
-from simulator.reoptimization import build_transport_aware_gantt
+from simulator.reoptimization import (
+    build_transport_aware_gantt,
+    compute_hypervolume,
+    ensure_hypervolume,
+)
 from simulator.simulator import Simulator
 from system.schedule import PlannedOperation
 from web_app import (
@@ -22,12 +31,263 @@ from web_app import (
     SimulationManager,
     create_dashboard_server,
     resolve_dashboard_host,
+    run_local_inference_case,
+    run_local_inference_suite,
     serialize_event,
     serialize_plan,
 )
 
 
 class WebAppTest(unittest.TestCase):
+    def test_hypervolume_uses_shared_fifo_normalized_reference(self):
+        fifo = {
+            "makespan": 200,
+            "energy": 400,
+            "penalty": 80,
+        }
+        self.assertAlmostEqual(
+            compute_hypervolume(fifo, fifo),
+            1.0,
+        )
+        self.assertAlmostEqual(
+            compute_hypervolume(
+                {
+                    "makespan": 100,
+                    "energy": 200,
+                    "penalty": 40,
+                },
+                fifo,
+            ),
+            3.375,
+        )
+        self.assertAlmostEqual(
+            compute_hypervolume(
+                {
+                    "makespan": 400,
+                    "energy": 200,
+                    "penalty": 40,
+                },
+                fifo,
+            ),
+            0.0,
+        )
+
+        result = ensure_hypervolume(
+            {
+                "objectives": {
+                    "makespan": 100,
+                    "energy": 200,
+                    "penalty": 40,
+                },
+                "fifo_objectives": fifo,
+                "hypervolume": -1,
+            }
+        )
+        self.assertAlmostEqual(result["hypervolume"], 3.375)
+        self.assertEqual(result["hypervolume_reference"], "fifo_spt")
+        self.assertEqual(result["hypervolume_reference_ratio"], 2.0)
+
+    def test_all_lns_comparison_wrappers_attach_hypervolume(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        model_result = {
+            "success": True,
+            "objectives": {
+                "makespan": 100,
+                "energy": 200,
+                "penalty": 40,
+            },
+            "fifo_objectives": {
+                "makespan": 200,
+                "energy": 400,
+                "penalty": 80,
+            },
+            "schedule": [{
+                "job_id": 0,
+                "operation_index": 0,
+                "machine_id": 0,
+                "start_time": 0,
+                "end_time": 1,
+            }],
+        }
+        cases = (
+            (
+                "lns",
+                manager.test_lns_model,
+                {
+                    "dataset_id": manager.default_dataset_id,
+                    "num_samples": 1,
+                },
+                "simulator.reoptimization.solve_drl_lns",
+            ),
+            (
+                "nsga",
+                manager.test_nsga_model,
+                {
+                    "dataset_id": manager.default_dataset_id,
+                    "method": "nsga2",
+                },
+                "simulator.reoptimization.solve_nsga",
+            ),
+            (
+                "baseline",
+                manager.test_baseline_model,
+                {
+                    "dataset_id": manager.default_dataset_id,
+                    "method": "fifo_spt",
+                },
+                "simulator.reoptimization.solve_baseline",
+            ),
+            (
+                "nco",
+                manager.test_nco_model,
+                {
+                    "dataset_id": manager.default_dataset_id,
+                },
+                "simulator.reoptimization.solve_nco",
+            ),
+        )
+        with patch(
+            "simulator.reoptimization.build_transport_aware_gantt",
+            side_effect=lambda schedule, *args, **kwargs: (
+                schedule,
+                {"makespan": 1},
+            ),
+        ):
+            for label, runner, kwargs, solver_path in cases:
+                with (
+                    self.subTest(method=label),
+                    patch(solver_path, return_value=dict(model_result)),
+                ):
+                    response = runner(**kwargs)
+                    self.assertAlmostEqual(
+                        response["result"]["hypervolume"],
+                        3.375,
+                    )
+                    self.assertEqual(
+                        response["result"]["hypervolume_reference"],
+                        "fifo_spt",
+                    )
+
+    def test_hls_default_uses_native_seed_portfolio_without_cpsat(self):
+        from HLS_test.hls_engine import HLSDeploymentEngine
+
+        config = {
+            "inference": {
+                "default_total_time_seconds": 1,
+                "max_total_time_seconds": 300,
+                "max_input_chars": 2000000,
+                "cpsat_enabled": False,
+                "portfolio_seeds": [2, 49, 97],
+                "max_parallel_runs": 3,
+            },
+            "search_defaults": {
+                "seed": 2,
+                "search_mode": 0.75,
+                "random_strategy": 0.3,
+                "max_repeat_count": 100,
+                "max_iter_count": 20,
+                "population_size": 16,
+                "tabu_length": 10,
+            },
+        }
+        schedule = [
+            {
+                "job_id": 0,
+                "operation_index": 0,
+                "operation_id": 0,
+                "machine_id": 0,
+                "start_time": 0,
+                "end_time": 1,
+                "processing_time": 1,
+            },
+            {
+                "job_id": 0,
+                "operation_index": 1,
+                "operation_id": 1,
+                "machine_id": 0,
+                "start_time": 1,
+                "end_time": 2,
+                "processing_time": 1,
+            },
+        ]
+
+        with patch.object(
+            HLSDeploymentEngine,
+            "_prepare_executable",
+            return_value=Path("/bin/true"),
+        ):
+            engine = HLSDeploymentEngine(config, Path("/bin/true"))
+        calls = []
+
+        def fake_native(*args):
+            seed = args[-1]
+            calls.append(seed)
+            return {
+                "makespan": 100 - seed,
+                "seed": seed,
+                "schedule": schedule,
+            }
+
+        with (
+            patch.object(engine, "_run_native", side_effect=fake_native),
+            patch.object(engine, "_solve_cpsat") as cpsat,
+        ):
+            result = engine.predict(
+                {
+                    "raw_lines": "1 1 0\n2 1 1 1 1 1 1\n",
+                    "instance_name": "portfolio",
+                    "total_time_seconds": 1,
+                }
+            )
+
+        self.assertEqual(sorted(calls), [2, 49, 97])
+        self.assertFalse(result["cpsat_enabled"])
+        self.assertEqual(result["objectives"]["makespan"], 3)
+        cpsat.assert_not_called()
+
+    def test_iac_refinement_beats_rule_baselines_with_valid_schedule(self):
+        if not DEFAULT_EXECUTABLE.is_file():
+            self.skipTest("InfluenceAwareConstruct executable is not built")
+
+        instance = "fjsp.dauzere.04a.m5j10c3.fjs"
+        iac = construct_schedule(
+            instance=instance,
+            method="InfluenceAwareConstruct",
+        )
+        operations = iac["schedule"]["operations"]
+        by_machine = {}
+        for operation in operations:
+            by_machine.setdefault(operation["machine_id"], []).append(
+                operation
+            )
+        for machine_operations in by_machine.values():
+            machine_operations.sort(key=lambda item: item["sequence"])
+            for previous, current in zip(
+                machine_operations,
+                machine_operations[1:],
+            ):
+                self.assertGreaterEqual(
+                    current["start_time"],
+                    previous["end_time"],
+                )
+
+        iac_objective = iac["objectives"]["combined_objective"]
+        for method in CONSTRUCTION_METHODS:
+            if method == "InfluenceAwareConstruct":
+                continue
+            baseline = construct_schedule(
+                instance=instance,
+                method=method,
+            )
+            self.assertLess(
+                iac_objective,
+                baseline["objectives"]["combined_objective"],
+            )
+
     def test_transport_aware_gantt_uses_add_transport_matrix(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -150,6 +410,25 @@ class WebAppTest(unittest.TestCase):
         auto_result = manager.set_auto_machine_anomaly(True)
         self.assertTrue(
             auto_result["auto_machine_anomaly"]["enabled"]
+        )
+
+    def test_detection_alarm_injection_can_be_disabled(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=2,
+            realtime=False,
+        )
+        manager.use_detection_results_for_equipment_anomaly = False
+
+        result = manager.handle_prediction_alarms(
+            5,
+            [{"machine_id": 0, "is_alarm": True}],
+        )
+
+        self.assertEqual(result["injected_machine_ids"], [])
+        self.assertEqual(
+            result["reason"],
+            "detection_model_equipment_anomaly_handling_disabled",
         )
 
     def test_detection_proxy_endpoints(self):
@@ -294,6 +573,9 @@ class WebAppTest(unittest.TestCase):
                 timeout=5,
             ) as response:
                 javascript = response.read().decode("utf-8")
+                javascript_cache_control = response.headers.get(
+                    "Cache-Control"
+                )
             with urllib.request.urlopen(
                 (
                     "http://127.0.0.1:"
@@ -302,12 +584,40 @@ class WebAppTest(unittest.TestCase):
                 timeout=5,
             ) as response:
                 stylesheet = response.read().decode("utf-8")
+            with urllib.request.urlopen(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/theme-light.css"
+                ),
+                timeout=5,
+            ) as response:
+                light_theme = response.read().decode("utf-8")
+            with urllib.request.urlopen(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/monitor-layout.css"
+                ),
+                timeout=5,
+            ) as response:
+                monitor_layout = response.read().decode("utf-8")
+            with urllib.request.urlopen(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/management-efficiency.css"
+                ),
+                timeout=5,
+            ) as response:
+                management_stylesheet = response.read().decode("utf-8")
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
 
         self.assertIn("异常列表", html)
+        self.assertEqual(
+            javascript_cache_control,
+            "no-store, max-age=0",
+        )
         self.assertIn(
             "<title>生产调度实时监控</title>",
             html,
@@ -336,6 +646,11 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="model-test-view-button"', html)
         self.assertIn('id="monitor-page"', html)
         self.assertIn('id="model-test-page"', html)
+        self.assertIn('id="job-detail-panel"', html)
+        self.assertIn('id="job-detail-body"', html)
+        self.assertIn('id="job-detail-toggle"', html)
+        self.assertIn('id="job-list-toggle"', html)
+        self.assertIn('id="order-list-toggle"', html)
         self.assertIn('id="anomaly-model-tab"', html)
         self.assertIn('id="hls-model-tab"', html)
         self.assertIn('id="lns-model-tab"', html)
@@ -367,32 +682,225 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="anomaly-key-signals-chart"', html)
         self.assertIn('id="anomaly-future-labels"', html)
         self.assertIn('id="anomaly-event-timeline"', html)
-        self.assertIn('id="hls-test-dataset-select"', html)
+        self.assertIn('id="hls-test-dataset-options"', html)
+        self.assertIn('id="hls-test-method-options"', html)
         self.assertIn('id="hls-test-search-mode"', html)
         self.assertIn('id="hls-test-random-strategy"', html)
         self.assertIn('id="hls-test-max-repeat"', html)
         self.assertIn('id="hls-test-max-iter"', html)
         self.assertIn('id="hls-test-population"', html)
         self.assertIn('id="hls-test-tabu-length"', html)
-        self.assertIn('id="lns-test-dataset-select"', html)
+        self.assertIn('id="lns-test-dataset-options"', html)
+        self.assertIn('id="lns-test-method-options"', html)
         self.assertIn('id="lns-test-num-samples"', html)
         self.assertIn('id="lns-test-seed"', html)
         self.assertIn('id="lns-test-time"', html)
         self.assertIn('id="lns-test-max-iters"', html)
-        self.assertIn('id="construction-test-dataset-select"', html)
+        self.assertIn('id="construction-test-dataset-options"', html)
         self.assertNotIn('id="construction-test-process-select"', html)
-        self.assertIn('id="construction-test-method-select"', html)
+        self.assertIn('id="construction-test-method-options"', html)
         self.assertNotIn('id="hls-test-process-select"', html)
         self.assertIn("范围：0–4294967295 · 默认：0", html)
-        self.assertIn("范围：1–300 · 默认：20", html)
-        self.assertIn("范围：0–1 · 默认：0.6", html)
-        self.assertIn("范围：≥2 · 默认：32", html)
+        self.assertIn("范围：1–300 · 默认：60", html)
+        self.assertIn("范围：0–1 · 默认：0.75", html)
+        self.assertIn("范围：≥2 · 默认：96", html)
         self.assertIn('class="model-test-actions"', html)
         self.assertIn('id="run-anomaly-model-test-button"', html)
+        self.assertIn('id="run-motor-model-test-button"', html)
+        self.assertIn('id="run-motor-suite-test-button"', html)
+        self.assertIn('id="run-screw-model-test-button"', html)
+        self.assertIn('id="run-screw-suite-test-button"', html)
+        self.assertIn('id="motor-model-tab"', html)
+        self.assertIn('id="screw-model-tab"', html)
+        self.assertIn('id="stamping-model-tab"', html)
+        self.assertIn('id="welding-model-tab"', html)
+        self.assertIn('id="coating-model-tab"', html)
+        self.assertIn('id="final-assembly-model-tab"', html)
+        self.assertIn('id="run-stamping-suite-test-button"', html)
+        self.assertIn('id="run-welding-suite-test-button"', html)
+        self.assertIn('id="run-coating-suite-test-button"', html)
+        self.assertIn('id="run-final-assembly-suite-test-button"', html)
         self.assertIn('id="run-hls-model-test-button"', html)
         self.assertIn('id="run-lns-model-test-button"', html)
         self.assertIn('id="run-construction-model-test-button"', html)
         self.assertIn('id="model-test-summary"', html)
+        self.assertIn('id="local-inference-visualization"', html)
+        self.assertIn('id="local-inference-accuracy-chart"', html)
+        self.assertIn(
+            "app.js?v=20261206-local-models-final",
+            html,
+        )
+        self.assertIn(
+            'elements.monitorPage.classList.toggle("hidden", normalized !== "monitor");',
+            javascript,
+        )
+        self.assertEqual(
+            html.count("选择需要测试的完整调度数据集"),
+            0,
+        )
+        self.assertIn(
+            'const LNS_TEST_METHOD_OPTIONS = [\n  ["lns", "LNS"],',
+            javascript,
+        )
+        self.assertIn(
+            'const IAC_TEST_METHOD_OPTIONS = [\n'
+            '  ["InfluenceAwareConstruct", "IAC"],',
+            javascript,
+        )
+        self.assertIn("appendModelTestSummarySection", javascript)
+        self.assertIn('"测试概览"', javascript)
+        self.assertIn('"模型指标"', javascript)
+        self.assertIn(".model-test-summary-section.model-results", stylesheet)
+        self.assertIn("model-test-summary-card-structured", javascript)
+        self.assertIn(
+            "model-test-summary-metric",
+            javascript,
+        )
+        self.assertIn(
+            "grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));",
+            stylesheet,
+        )
+        self.assertIn("container.dataset.checkboxSignature", javascript)
+        self.assertIn(
+            "selectedCheckboxValues(container).filter(",
+            javascript,
+        )
+        self.assertIn(
+            "const MODEL_TEST_CHART_FONT_SCALE = 1.8;",
+            javascript,
+        )
+        self.assertIn(
+            "font: `700 ${10 * MODEL_TEST_CHART_FONT_SCALE}px",
+            javascript,
+        )
+        self.assertIn("theme-light.css?v=20261205-larger-font", html)
+        self.assertIn(
+            "monitor-layout.css?v=20261205-panel-focus-xl",
+            html,
+        )
+        self.assertIn("--font-scale: 1.25", stylesheet)
+        self.assertIn(
+            "font-size: calc(16px * var(--font-scale))",
+            stylesheet,
+        )
+        self.assertIn(
+            "#model-test-page {\n"
+            "  --font-scale: 1.6;",
+            stylesheet,
+        )
+        self.assertIn(
+            "#monitor-page .job-panel,\n"
+            "#monitor-page .event-panel {\n"
+            "  --panel-label-font-scale: 2;\n"
+            "  --font-scale: var(--panel-label-font-scale);",
+            stylesheet,
+        )
+        self.assertIn(
+            "#monitor-page .job-controls {\n"
+            "  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);",
+            stylesheet,
+        )
+        self.assertIn(
+            "#monitor-page .anomaly-controls {\n"
+            "  grid-template-columns: auto minmax(320px, 1fr);",
+            stylesheet,
+        )
+        self.assertIn(
+            "minmax(220px, 1.8fr) auto 150px",
+            stylesheet,
+        )
+        self.assertIn(
+            "grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);",
+            stylesheet,
+        )
+        self.assertIn(
+            "#hls-test-method-options,\n"
+            "#hls-test-dataset-options,\n"
+            "#lns-test-method-options,",
+            stylesheet,
+        )
+        self.assertIn(
+            "grid-template-columns: minmax(0, 1fr);\n"
+            "  align-content: start;",
+            stylesheet,
+        )
+        self.assertIn(
+            ".model-test-field:has(.checkbox-select-all-button)",
+            stylesheet,
+        )
+        self.assertIn(
+            ".model-test-field\n"
+            "  .checkbox-select-all-button {\n"
+            "  position: static;",
+            stylesheet,
+        )
+        self.assertIn(
+            "#construction-test-method-options,\n"
+            "#hls-test-method-options,\n"
+            "#lns-test-method-options {\n"
+            "  max-height: 340px;",
+            stylesheet,
+        )
+        self.assertIn('content: "主方法"', stylesheet)
+        self.assertIn(
+            "#monitor-page .run-toolbar .anomaly-controls {\n"
+            "  grid-template-columns: repeat(2, minmax(0, 1fr));",
+            stylesheet,
+        )
+        self.assertIn('id="toggle-global-controls"', html)
+        self.assertIn('aria-expanded="false"', html)
+        self.assertIn('aria-label="展开操作"', html)
+        self.assertIn('class="toolbar-disclosure-icon"', html)
+        self.assertIn(
+            'class="global-operation-controls collapsed"',
+            html,
+        )
+        self.assertIn(
+            ".global-operation-controls {\n"
+            "  grid-column: 1 / -1;",
+            stylesheet,
+        )
+        self.assertIn("function setGlobalControlsExpanded(expanded)", javascript)
+        self.assertIn(
+            'elements.runToolbar?.classList.toggle("actions-expanded", isExpanded)',
+            javascript,
+        )
+        self.assertIn(
+            'elements.toggleGlobalControls.setAttribute("aria-label", label)',
+            javascript,
+        )
+        self.assertIn(
+            "#monitor-page .order-card {\n"
+            "  --font-scale: 2.2;",
+            stylesheet,
+        )
+        self.assertIn(
+            "#monitor-page .job-detail-panel {\n"
+            "  --font-scale: 2.3;",
+            stylesheet,
+        )
+        self.assertIn("color-scheme: light", light_theme)
+        self.assertIn("--bg: #eef4f8", light_theme)
+        self.assertIn(
+            '"schedule schedule"\n    "jobs events"',
+            monitor_layout,
+        )
+        self.assertIn(
+            "--monitor-upper-height: 80dvh",
+            monitor_layout,
+        )
+        self.assertIn(
+            "--monitor-lower-height: 80dvh",
+            monitor_layout,
+        )
+        self.assertIn(
+            "minmax(0, 1fr)\n    minmax(0, 2fr)",
+            monitor_layout,
+        )
+        self.assertIn(
+            "height: var(--monitor-lower-height)",
+            monitor_layout,
+        )
         self.assertIn('id="hls-gantt-section"', html)
         self.assertIn('id="hls-gantt-chart"', html)
         self.assertIn('id="model-test-raw-details"', html)
@@ -400,8 +908,34 @@ class WebAppTest(unittest.TestCase):
         self.assertNotIn("模型验证", html)
         self.assertNotIn("运行异常检测", html)
         self.assertNotIn("运行 HLS 调度测试", html)
-        self.assertEqual(html.count("运行测试"), 4)
+        self.assertEqual(html.count("运行测试"), 10)
         self.assertIn("function setActivePage", javascript)
+        self.assertIn("function runLocalInferenceModelTest", javascript)
+        self.assertIn("function runLocalInferenceSuiteTest", javascript)
+        self.assertIn(
+            "function renderLocalInferenceAccuracyChart",
+            javascript,
+        )
+        self.assertIn(
+            "elements.localInferenceVisualization.scrollIntoView",
+            javascript,
+        )
+        self.assertIn('name: "Top-1"', javascript)
+        self.assertIn('name: "Top-5"', javascript)
+        self.assertIn('formatter: "Top-1 目标 75%"', javascript)
+        self.assertIn('formatter: "Top-5 目标 95%"', javascript)
+        self.assertIn("`/api/model-test/${kind}`", javascript)
+        self.assertIn("`/api/model-test/${kind}/batch`", javascript)
+        self.assertIn("function loadJobDetail", javascript)
+        self.assertIn("function renderJobDetail", javascript)
+        self.assertIn("function setJobDetailExpanded", javascript)
+        self.assertIn("function setJobListExpanded", javascript)
+        self.assertIn("function syncJobPanelLayout", javascript)
+        self.assertIn('classList.toggle("orders-fill"', javascript)
+        self.assertIn('"job-list-fill"', javascript)
+        self.assertIn("const payload = { job_ids: jobIds };", javascript)
+        self.assertIn("if (orderIds.length > 0)", javascript)
+        self.assertIn("`/api/jobs/${encodeURIComponent", javascript)
         self.assertIn("function setModelTestTab", javascript)
         self.assertIn("function runAnomalyModelTest", javascript)
         self.assertIn("function renderAnomalyWindowHeatmap", javascript)
@@ -421,11 +955,15 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('"优化后交付成本"', javascript)
         self.assertIn('"HV"', javascript)
         self.assertIn("hypervolume.toFixed(4)", javascript)
+        self.assertIn("function modelTestMetricValue", javascript)
+        self.assertIn("function modelTestMetricKeys", javascript)
+        self.assertIn('keys.push("hypervolume")', javascript)
+        self.assertIn('hypervolume: "HV"', javascript)
         self.assertIn("Math.round(runtimeSeconds)", javascript)
         self.assertIn("橙黄色条为跨机运输", javascript)
         self.assertIn("transport_start_time", javascript)
         self.assertIn("function showConstructionModelResult", javascript)
-        self.assertIn('label: "构造方法"', javascript)
+        self.assertIn('label: "对比方法"', javascript)
         self.assertIn('label: "作业 / 机器 / 工序"', javascript)
         self.assertNotIn("甘特图 Makespan（含运输）", javascript)
         self.assertIn("function renderHlsGantt", javascript)
@@ -454,6 +992,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn(".anomaly-kpi-grid {", stylesheet)
         self.assertIn(".anomaly-window-heatmap,", stylesheet)
         self.assertIn(".model-test-gantt-chart", stylesheet)
+        self.assertIn(".local-inference-accuracy-chart", stylesheet)
         self.assertIn("topbar.classList.toggle(\"model-test-mode\"", javascript)
         self.assertIn(".topbar.model-test-mode .metrics", stylesheet)
         self.assertIn(".topbar.model-test-mode .controls", stylesheet)
@@ -506,7 +1045,11 @@ class WebAppTest(unittest.TestCase):
             javascript,
         )
         self.assertIn(
-            "timeout: 60",
+            "timeout: 30",
+            javascript,
+        )
+        self.assertIn(
+            "total_time_seconds: 20",
             javascript,
         )
         self.assertIn('buttonLabel: "IAC 重调度"', javascript)
@@ -522,14 +1065,8 @@ class WebAppTest(unittest.TestCase):
             'function datasetFamily',
             javascript,
         )
-        self.assertIn(
-            "/api/model-test/construction",
-            javascript,
-        )
-        self.assertIn(
-            "/api/model-test/lns",
-            javascript,
-        )
+        self.assertIn("/api/model-test/batch", javascript)
+        self.assertIn("parallel_execution: executionSummary", javascript)
         self.assertIn(
             "function animateReoptimizationMoves",
             javascript,
@@ -584,6 +1121,35 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("function refreshMaterialAnomalyLanes", javascript)
         self.assertIn("material-alert-badge", javascript)
         self.assertIn("machine-alert-badge", javascript)
+        self.assertIn('id="management-efficiency-page"', html)
+        self.assertIn("管控效率对比", html)
+        self.assertIn(
+            'id="run-management-efficiency-button"',
+            html,
+        )
+        self.assertIn(
+            'id="management-use-detection-results"',
+            html,
+        )
+        self.assertIn(
+            'id="management-open-datasets"',
+            html,
+        )
+        self.assertIn('id="management-datasets-dialog"', html)
+        self.assertIn(
+            'id="management-dataset-results"',
+            html,
+        )
+        self.assertIn("method_options: {", javascript)
+        self.assertIn("total_time_seconds:", javascript)
+        self.assertIn("max_iters:", javascript)
+        self.assertIn("management-efficiency", management_stylesheet)
+        self.assertIn(
+            "/api/management-efficiency/run",
+            javascript,
+        )
+        self.assertIn("runManagementEfficiencyComparison", javascript)
+        self.assertIn("management-efficiency-mode", javascript)
         self.assertIn('short_failure: "短故障"', javascript)
         self.assertIn("function refreshProcessTabAlerts", javascript)
         self.assertIn("process-alert-pill material-alert-pill", javascript)
@@ -621,6 +1187,17 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("/api/auto-machine-anomaly", javascript)
         self.assertIn("syncAnomalyHandling", javascript)
         self.assertIn("renderMachineDetectionBoard", javascript)
+        self.assertIn("function formatMachineDisplayId", javascript)
+        self.assertIn("function processLocalMachineDisplayId", javascript)
+        self.assertIn("设备降频继续加工，加工时间延长", javascript)
+        self.assertIn(
+            "Number(process.machine_offset || 0) + 1",
+            javascript,
+        )
+        self.assertIn(
+            "Number(detection.machine_id) + 1",
+            javascript,
+        )
         self.assertIn('id="material-board-tab"', html)
         self.assertIn('id="material-board-view"', html)
         self.assertIn("物料库存看板", html)
@@ -643,6 +1220,38 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("function formatMaterialEventMap", javascript)
         self.assertIn('row.classList.add("material-event")', javascript)
         self.assertIn(".event-row.material-event .event-dot", stylesheet)
+        self.assertIn(
+            "--pending-column-width: 35%",
+            stylesheet,
+        )
+        self.assertIn(
+            "--timeline-column-width: 57%",
+            stylesheet,
+        )
+        self.assertIn(
+            "Math.min(12, Math.floor((railWidth - 24) / chipWidth))",
+            javascript,
+        )
+        self.assertIn(
+            'elements.playhead.style.left = "var(--playhead-position, 50%)";',
+            javascript,
+        )
+        self.assertIn('"job-detail-fill"', javascript)
+        self.assertIn(
+            'document.createElement(isMachineAnomaly ? "details" : "div")',
+            javascript,
+        )
+        self.assertIn('class="machine-anomaly-summary"', javascript)
+        self.assertIn(
+            "${escapeHtml(processName)} / 设备 ${escapeHtml(machineLabel)} / ${escapeHtml(anomalyType)}",
+            javascript,
+        )
+        self.assertIn(".machine-anomaly-summary", stylesheet)
+        self.assertIn(
+            "setOrderListExpanded(false);\n"
+            "  setJobDetailExpanded(true);",
+            javascript,
+        )
         self.assertIn('setDashboardTab("material-board")', javascript)
         self.assertIn(
             'root.style.setProperty("--board-scale", String(scale))',
@@ -664,7 +1273,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn(
             ".process-navigation-row .process-tab {\n"
             "  padding: 6px 11px;\n"
-            "  font-size: 12px;\n"
+            "  font-size: calc(12px * var(--font-scale));\n"
             "}",
             stylesheet,
         )
@@ -674,7 +1283,7 @@ class WebAppTest(unittest.TestCase):
             "  border-color: transparent;\n"
             "  background: transparent;\n"
             "  color: var(--muted);\n"
-            "  font-size: 12px;\n"
+            "  font-size: calc(12px * var(--font-scale));\n"
             "  font-weight: 700;\n"
             "}",
             stylesheet,
@@ -761,7 +1370,9 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertIn("cancel-order-checkbox", javascript)
         self.assertIn("selectedCancelOrderIds", javascript)
-        self.assertIn("order_ids: orderIds", javascript)
+        self.assertIn("const payload = { job_ids: jobIds };", javascript)
+        self.assertIn("if (orderIds.length > 0)", javascript)
+        self.assertIn("payload.order_ids = orderIds", javascript)
         self.assertIn('setDashboardTab("machine-board")', javascript)
         self.assertIn("initializeMachineDetection", javascript)
         self.assertIn("pollDetectionOverview", javascript)
@@ -1484,6 +2095,268 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertIsNone(manager.simulator)
 
+    def test_local_inference_case_runs_packaged_predict_script(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            payload = {
+                "id": int(command[command.index("--id") + 1]),
+                "true_diagnosis": "测试诊断",
+                "predictions": [{
+                    "model_name": "StageNet",
+                    "diagnosis": "测试诊断",
+                    "score": 0.9,
+                }],
+            }
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(payload, ensure_ascii=False),
+                stderr="",
+            )
+
+        with patch("web_app.subprocess.run", side_effect=fake_run):
+            motor = run_local_inference_case(
+                "motor",
+                1,
+                mode="control",
+                impact="local_hold",
+            )
+            screw = run_local_inference_case(
+                "screw",
+                97,
+                mode="model",
+            )
+            stamping = run_local_inference_case(
+                "stamping",
+                1,
+            )
+
+        self.assertEqual(motor["test_type"], "motor")
+        self.assertEqual(motor["case_id"], 1)
+        self.assertEqual(motor["result"]["predictions"][0]["score"], 0.9)
+        self.assertEqual(screw["test_type"], "screw")
+        self.assertEqual(stamping["test_type"], "stamping")
+        self.assertIn("--impact", calls[0][0])
+        self.assertEqual(
+            calls[0][0][calls[0][0].index("--impact") + 1],
+            "local_hold",
+        )
+        self.assertNotIn("--impact", calls[1][0])
+        self.assertNotIn("--mode", calls[2][0])
+        self.assertNotIn("--impact", calls[2][0])
+        self.assertTrue(
+            calls[0][0][1].endswith(
+                "电机_本地推理/app/run_predict.py"
+            )
+        )
+        self.assertTrue(
+            calls[1][0][1].endswith(
+                "拧螺丝_本地推理/app/run_predict.py"
+            )
+        )
+        self.assertTrue(
+            calls[2][0][1].endswith(
+                "冲压液压模型测试包_20261206/run_predict.py"
+            )
+        )
+
+    def test_local_inference_suite_parses_full_test_metrics(self):
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "训练种子 42 | 完整测试样本 768 | Top-1 ≥75%，Top-5 ≥95%\n"
+                "Model-A: Top-1 548/768 (71.35%) | "
+                "Top-5 734/768 (95.57%) | 未同时达标\n"
+                "Model-B: Top-1 664/768 (86.46%) | "
+                "Top-5 741/768 (96.48%) | 两项达标\n"
+            ),
+            stderr="",
+        )
+        with patch("web_app.subprocess.run", return_value=completed) as run:
+            result = run_local_inference_suite("motor")
+
+        metrics = result["result"]["methods"]
+        self.assertEqual(result["test_type"], "motor_suite")
+        self.assertEqual(result["result"]["sample_count"], 768)
+        self.assertEqual(len(metrics), 2)
+        self.assertEqual(metrics[0]["name"], "Model-A")
+        self.assertAlmostEqual(metrics[0]["top1_accuracy"], 71.35)
+        self.assertFalse(metrics[0]["passed"])
+        self.assertTrue(metrics[1]["passed"])
+        self.assertTrue(
+            run.call_args.args[0][1].endswith(
+                "电机_本地推理/app/run_test.py"
+            )
+        )
+
+    def test_stamping_suite_parses_structured_hydraulic_metrics(self):
+        def fake_run(command, **kwargs):
+            output_path = Path(
+                command[command.index("--output") + 1]
+            )
+            output_path.write_text(
+                json.dumps(
+                    {
+                        "conditions": {
+                            "10db": {
+                                "ours": {
+                                    "name": "HPF",
+                                    "method": "ours",
+                                    "original_test_cycles": 422,
+                                    "abnormal_cycles": 412,
+                                    "top1_accuracy": 0.9563,
+                                    "top5_accuracy": 0.9977,
+                                    "meets_thresholds": True,
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(
+                returncode=0,
+                stdout="structured suite complete",
+                stderr="",
+            )
+
+        with patch("web_app.subprocess.run", side_effect=fake_run):
+            result = run_local_inference_suite("stamping")
+
+        self.assertEqual(result["test_type"], "stamping_suite")
+        self.assertEqual(result["result"]["sample_count"], 422)
+        self.assertEqual(result["result"]["condition"], "10db")
+        self.assertEqual(result["result"]["seed"], 31001)
+        self.assertEqual(result["result"]["seed_label"], "噪声种子")
+        self.assertEqual(result["result"]["methods"][0]["name"], "HPF")
+        self.assertAlmostEqual(
+            result["result"]["methods"][0]["top5_accuracy"],
+            99.77,
+        )
+        self.assertTrue(result["result"]["methods"][0]["passed"])
+
+    def test_local_inference_model_http_endpoint(self):
+        calls = []
+        suite_calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def test_local_inference_model(
+                self,
+                kind,
+                case_id,
+                mode="control",
+                impact=None,
+            ):
+                calls.append((kind, case_id, mode, impact))
+                return {
+                    "success": True,
+                    "test_type": kind,
+                    "case_id": case_id,
+                    "result": {"predictions": []},
+                }
+
+            def test_local_inference_suite(self, kind):
+                suite_calls.append(kind)
+                return {
+                    "success": True,
+                    "test_type": f"{kind}_suite",
+                    "result": {"methods": []},
+                }
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        try:
+            payloads = []
+            inference_cases = (
+                ("motor", 1, "control", "local_hold"),
+                ("screw", 97, "control", "local_hold"),
+                ("stamping", 1, None, None),
+                ("welding", 1, "model", None),
+                ("coating", 25, "model", None),
+                ("final_assembly", 98, "model", None),
+            )
+            for kind, case_id, mode, impact in inference_cases:
+                body = {"case_id": case_id}
+                if mode is not None:
+                    body["mode"] = mode
+                if impact is not None:
+                    body["impact"] = impact
+                request = urllib.request.Request(
+                    (
+                        "http://127.0.0.1:"
+                        f"{server.server_address[1]}/api/model-test/{kind}"
+                    ),
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    payloads.append(
+                        json.loads(response.read().decode("utf-8"))
+                    )
+            for kind, _, _, _ in inference_cases:
+                request = urllib.request.Request(
+                    (
+                        "http://127.0.0.1:"
+                        f"{server.server_address[1]}"
+                        f"/api/model-test/{kind}/batch"
+                    ),
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    payloads.append(
+                        json.loads(response.read().decode("utf-8"))
+                    )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(
+            [item["test_type"] for item in payloads],
+            [
+                "motor",
+                "screw",
+                "stamping",
+                "welding",
+                "coating",
+                "final_assembly",
+                "motor_suite",
+                "screw_suite",
+                "stamping_suite",
+                "welding_suite",
+                "coating_suite",
+                "final_assembly_suite",
+            ],
+        )
+        self.assertEqual(calls, [
+            ("motor", 1, "control", "local_hold"),
+            ("screw", 97, "control", "local_hold"),
+            ("stamping", 1, "control", None),
+            ("welding", 1, "model", None),
+            ("coating", 25, "model", None),
+            ("final_assembly", 98, "model", None),
+        ])
+        self.assertEqual(
+            suite_calls,
+            [
+                "motor",
+                "screw",
+                "stamping",
+                "welding",
+                "coating",
+                "final_assembly",
+            ],
+        )
+
     def test_hls_model_test_http_endpoint(self):
         calls = []
 
@@ -1533,9 +2406,82 @@ class WebAppTest(unittest.TestCase):
             calls,
             [{
                 "dataset_id": "demo",
+                "method": "hls",
                 "seed": 7,
                 "total_time_seconds": 2,
                 "search_mode": 0.4,
+            }],
+        )
+
+    def test_parallel_model_test_batch_http_endpoint(self):
+        calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def run_model_test_batch(self, **kwargs):
+                calls.append(kwargs)
+                return {
+                    "success": True,
+                    "suite": kwargs["suite"],
+                    "parallel_workers": 4,
+                    "completed_jobs": 2,
+                    "failed_jobs": 0,
+                    "results": [
+                        {"success": True, "method": "hls"},
+                        {"success": True, "method": "nsga2"},
+                    ],
+                }
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        tasks = [
+            {
+                "dataset_id": "demo",
+                "method": "hls",
+                "options": {"total_time_seconds": 2},
+            },
+            {
+                "dataset_id": "demo",
+                "method": "nsga2",
+                "options": {"total_time_seconds": 2},
+            },
+        ]
+        try:
+            request = urllib.request.Request(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/api/model-test/batch"
+                ),
+                data=json.dumps(
+                    {
+                        "suite": "hls",
+                        "tasks": tasks,
+                        "process_id": 1,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["parallel_workers"], 4)
+        self.assertEqual(len(payload["results"]), 2)
+        self.assertEqual(
+            calls,
+            [{
+                "suite": "hls",
+                "tasks": tasks,
+                "process_id": 1,
             }],
         )
 
@@ -2195,10 +3141,10 @@ class WebAppTest(unittest.TestCase):
         manager.simulator = SimpleNamespace(seed=7)
         expected = {
             "DRL": ("DRL", {"num_samples": 1, "seed": 7}),
-            "LNS": ("LNS", {}),
-            "HLS": ("HLS", {}),
+            "LNS": ("LNS", {"timeout": 30}),
+            "HLS": ("HLS", {"total_time_seconds": 20}),
             "IAC": (
-                "InfluenceAwareConstruct",
+                "IAC",
                 {"method": "InfluenceAwareConstruct"},
             ),
             "Greedy": ("Greedy", {}),
@@ -2210,13 +3156,180 @@ class WebAppTest(unittest.TestCase):
                 request,
             )
 
+    def test_event_rescheduling_uses_configured_methods(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "rescheduling.json"
+            config = json.loads(
+                Path(DEFAULT_CONFIG_PATH).read_text(encoding="utf-8")
+            )
+            config["paths"]["dataset_root"] = str(
+                Path(DEFAULT_CONFIG_PATH).parent
+                / config["paths"]["dataset_root"]
+            )
+            config["rescheduling"] = {
+                "manual_job_insertion_method": "HLS",
+                "auto_job_insertion_method": "LNS",
+                "job_cancellation_method": "DRL",
+                "order_cancellation_method": "IAC",
+            }
+            config_path.write_text(
+                json.dumps(config),
+                encoding="utf-8",
+            )
+            cases = (
+                (
+                    "manual_insert",
+                    "HLS",
+                    {"total_time_seconds": 20},
+                    lambda manager: manager.submit_random_jobs(
+                        seed=7,
+                        process_id=2,
+                    ),
+                ),
+                (
+                    "auto_insert",
+                    "LNS",
+                    {"timeout": 30},
+                    lambda manager: manager.submit_random_jobs(
+                        seed=8,
+                        order_source="auto",
+                        process_id=2,
+                    ),
+                ),
+                (
+                    "job_cancel",
+                    "DRL",
+                    {"num_samples": 1, "seed": 42},
+                    lambda manager: manager.cancel_job(
+                        0,
+                        process_id=2,
+                    ),
+                ),
+                (
+                    "order_cancel",
+                    "IAC",
+                    {"method": "InfluenceAwareConstruct"},
+                    lambda manager: manager.cancel_orders(
+                        ["T+0"],
+                        process_id=2,
+                    ),
+                ),
+                (
+                    "single_order_cancel",
+                    "IAC",
+                    {"method": "InfluenceAwareConstruct"},
+                    lambda manager: manager.cancel_order(
+                        0,
+                        process_id=2,
+                    ),
+                ),
+            )
+
+            for label, method, expected_config, invoke in cases:
+                with self.subTest(case=label):
+                    simulator = Simulator(realtime=False, speed=50)
+                    simulator.log_tag = False
+                    simulator.init()
+                    simulator.updateEventQueue()
+                    manager = SimulationManager(
+                        config_path=config_path,
+                        speed=50,
+                        realtime=False,
+                    )
+                    manager.simulator = simulator
+                    manager.state.prepare(50)
+                    manager.state.set_running(simulator)
+                    with patch.object(
+                        manager,
+                        "reoptimize_command",
+                        return_value={"success": True},
+                    ) as reoptimize:
+                        result = invoke(manager)
+
+                    reoptimize.assert_called_once()
+                    args, kwargs = reoptimize.call_args
+                    self.assertEqual(args[0], method)
+                    self.assertEqual(args[1], expected_config)
+                    self.assertEqual(kwargs["process_id"], 2)
+                    self.assertFalse(kwargs["wait_for_animation"])
+                    self.assertEqual(result["success"], True)
+                    self.assertEqual(result["reschedule_method"], method)
+
+    def test_job_detail_payload_includes_order_operations_and_machines(self):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.init()
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        manager.simulator = simulator
+        manager.state.prepare(5)
+        manager.state.set_running(simulator)
+
+        payload = manager.get_job_detail(0)
+        job = payload["job"]
+
+        self.assertTrue(payload["success"])
+        self.assertEqual(job["job_id"], 0)
+        self.assertEqual(job["operation_count"], 10)
+        self.assertEqual(job["status"], "processing")
+        self.assertEqual(len(payload["operations"]), 10)
+        self.assertEqual(payload["order"]["order_id"], "T+0")
+        self.assertTrue(payload["related_machines"])
+        self.assertIn("progress_percent", job)
+        self.assertIn("planned_start", payload["operations"][0])
+        self.assertIn("actual_start", payload["operations"][0])
+        with self.assertRaises(KeyError):
+            manager.get_job_detail(len(simulator.jobs))
+
+    def test_job_detail_http_endpoint(self):
+        calls = []
+
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def get_job_detail(self, job_id):
+                calls.append(job_id)
+                return {
+                    "success": True,
+                    "job": {"job_id": int(job_id)},
+                    "operations": [{"operation_id": 0}],
+                }
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        try:
+            with urllib.request.urlopen(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/api/jobs/7"
+                ),
+                timeout=5,
+            ) as response:
+                payload = json.loads(
+                    response.read().decode("utf-8")
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["job"]["job_id"], 7)
+        self.assertEqual(calls, ["7"])
+
     def test_submit_random_job_http_endpoint(self):
         calls = []
 
         class FakeManager:
             state = SimpleNamespace()
 
-            def submit_random_jobs(self, seed=0):
+            def submit_random_jobs(self, seed=0, process_id=1):
                 calls.append(seed)
                 return {
                     "success": True,

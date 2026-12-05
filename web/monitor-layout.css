@@ -1,0 +1,217 @@
+/*
+ * Real-time monitor layout:
+ *   viewport 1 -> full-width process/view tabs and scheduling content
+ *   viewport 2 -> order/job panel on the left and anomaly list on the right
+ */
+#monitor-page {
+  --monitor-upper-height: 80vh;
+  --monitor-upper-height: 80dvh;
+  --monitor-lower-height: 80vh;
+  --monitor-lower-height: 80dvh;
+  height: calc(100vh - 96px);
+  height: calc(100dvh - 96px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  scrollbar-color: rgba(8, 127, 140, 0.45) #edf3f6;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 1800px) {
+  #monitor-page {
+    height: calc(100vh - 152px);
+    height: calc(100dvh - 152px);
+  }
+}
+
+#monitor-page .dashboard {
+  display: grid;
+  grid-template-areas:
+    "schedule schedule"
+    "jobs events";
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(0, 2fr);
+  grid-template-rows:
+    var(--monitor-upper-height)
+    var(--monitor-lower-height);
+  grid-template-rows:
+    var(--monitor-upper-height)
+    var(--monitor-lower-height);
+  gap: 14px;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 14px;
+}
+
+#monitor-page .schedule-panel {
+  grid-area: schedule;
+  width: 100%;
+  height: 100%;
+  min-height: 560px;
+}
+
+#monitor-page .job-panel {
+  grid-area: jobs;
+  width: 100%;
+  height: var(--monitor-lower-height);
+  min-height: 0;
+}
+
+#monitor-page .event-panel {
+  grid-area: events;
+  width: 100%;
+  height: var(--monitor-lower-height);
+  min-height: 0;
+}
+
+#monitor-page .schedule-navigation {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 auto;
+  border-bottom: 1px solid rgba(32, 72, 92, 0.14);
+  background: #f8fbfc;
+}
+
+#monitor-page .schedule-navigation-row {
+  min-height: 68px;
+  padding: 10px 16px;
+}
+
+#monitor-page .process-navigation-row {
+  border-bottom: 1px solid rgba(32, 72, 92, 0.1);
+}
+
+#monitor-page .navigation-label {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #e8f2f5;
+  color: #45636f;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+#monitor-page .process-navigation-row .process-tab {
+  height: 46px;
+  min-width: 118px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 700;
+}
+
+#monitor-page .view-navigation-row .view-tab {
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 11px;
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 700;
+}
+
+#monitor-page .clock-readout {
+  min-width: 126px;
+  padding: 5px 12px;
+  border: 1px solid rgba(8, 127, 140, 0.18);
+  border-radius: 7px;
+  background: #edf7f8;
+  text-align: center;
+  font-size: calc(20px * var(--font-scale));
+  text-shadow: none;
+}
+
+#monitor-page .job-panel .panel-heading,
+#monitor-page .event-panel .panel-heading {
+  flex: 0 0 92px;
+  min-height: 92px;
+}
+
+#monitor-page .job-panel .order-list-panel {
+  flex: 0.8 1 0;
+  min-height: 0;
+  max-height: none;
+}
+
+#monitor-page .job-panel .job-list-panel {
+  flex: 1.1 1 0;
+  min-height: 0;
+}
+
+#monitor-page .job-panel .job-detail-panel {
+  flex: 1.6 1 0;
+  min-height: 0;
+}
+
+#monitor-page .job-panel .order-list-panel.collapsed,
+#monitor-page .job-panel .job-list-panel.collapsed,
+#monitor-page .job-panel .job-detail-panel.collapsed {
+  flex: 0 0 auto;
+}
+
+#monitor-page .job-panel.orders-fill .order-list-panel,
+#monitor-page .job-panel.job-list-fill .job-list-panel {
+  flex: 1 1 0;
+}
+
+#monitor-page .job-panel.job-detail-fill .order-list-panel {
+  flex: 0.6 1 0;
+}
+
+#monitor-page .job-panel.job-detail-fill .job-list-panel {
+  flex: 1.2 1 0;
+}
+
+#monitor-page .job-panel.job-detail-fill .job-detail-panel {
+  flex: 1.8 1 0;
+}
+
+#monitor-page .job-panel.job-detail-fill
+  .order-list-panel.collapsed,
+#monitor-page .job-panel.job-detail-fill
+  .job-list-panel.collapsed {
+  flex: 0 0 auto;
+}
+
+#monitor-page .event-panel .anomaly-list {
+  min-height: 0;
+}
+
+@media (max-width: 1180px) {
+  #monitor-page .dashboard {
+    grid-template-columns: 1fr 2fr;
+    grid-template-rows:
+      var(--monitor-upper-height)
+      var(--monitor-lower-height);
+  }
+
+  #monitor-page .schedule-panel {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  #monitor-page .dashboard {
+    grid-template-areas:
+      "schedule"
+      "jobs"
+      "events";
+    grid-template-columns: 1fr;
+    grid-template-rows:
+      minmax(600px, auto)
+      85vh
+      85vh;
+    grid-template-rows:
+      minmax(600px, auto)
+      85dvh
+      85dvh;
+  }
+
+  #monitor-page .job-panel,
+  #monitor-page .event-panel {
+    height: 85vh;
+    height: 85dvh;
+  }
+}
