@@ -12,11 +12,16 @@ class SimulationRunLogger:
         "operations.jsonl",
         "objectives.jsonl",
         "reoptimizations.jsonl",
+        "control_episodes.jsonl",
     )
 
-    def __init__(self, log_root):
+    def __init__(self, log_root, run_dir=None):
         self.log_root = Path(log_root)
-        self.latest_dir = self.log_root / "latest"
+        self.latest_dir = (
+            Path(run_dir)
+            if run_dir is not None
+            else self.log_root / "latest"
+        )
         self.lock = threading.RLock()
         self.started_at = None
 
@@ -82,8 +87,25 @@ class SimulationRunLogger:
                 },
             )
 
+    def record_control_episodes(self, simulator):
+        policy = getattr(simulator, "control_policy", None)
+        if policy is None or not hasattr(policy, "iter_episodes"):
+            return
+        with self.lock:
+            self.latest_dir.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps(ep.to_dict(), ensure_ascii=False, default=str)
+                for ep in policy.iter_episodes()
+            ]
+            content = "\n".join(lines) + ("\n" if lines else "")
+            (self.latest_dir / "control_episodes.jsonl").write_text(
+                content,
+                encoding="utf-8",
+            )
+
     def finish(self, simulator):
         with self.lock:
+            self.record_control_episodes(simulator)
             jobs = []
             for job in simulator.jobs:
                 jobs.append(

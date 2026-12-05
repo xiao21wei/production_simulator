@@ -33,7 +33,13 @@ EVENT_QUEUE_PRIORITIES = {
     OrderCancelEvent: 1,
     MachineAnomalyEvent: 1,
     JobSubmitEvent: 1,
+    ExternalOrderRequestEvent: 1,
+    ControlObservationEvent: 1,
     JobStartEvent: 2,
+    HumanPhaseStartEvent: 2,
+    HumanPhaseFinishEvent: 2,
+    ControlComputeCompleteEvent: 2,
+    ControlCommandApplyEvent: 2,
     TransportFinishEvent: 3,
     MachineRecoveryEvent: 3,
     MaterialReplenishmentEvent: 3,
@@ -43,6 +49,7 @@ EVENT_QUEUE_PRIORITIES = {
     ProcessStageFinishEvent: 6,
     ProcessStageBatchScheduleEvent: 7,
     JobFinishEvent: 8,
+    ControlFeedbackEvent: 8,
 }
 PROCESS_INTERSTAGE_TIME = {
     2: 2,
@@ -154,6 +161,20 @@ class Simulator:
                 DEFAULT_MATERIAL_REPLENISHMENT_TARGET_FACTOR,
             )
         )
+        control_config = self.config.get("control") or {}
+        self.control_config = dict(control_config)
+        self.human_control_config = dict(
+            self.config.get("human_control") or {}
+        )
+        anomaly_config = self.config.get("anomaly_handling") or {}
+        self.long_failure_reoptimization_method = str(
+            anomaly_config.get(
+                "long_failure_reoptimization_method",
+                "Greedy",
+            )
+        )
+        self.control_policy = None
+        self.plan_revision = 0
 
         # 时钟设置：现实时间步与仿真时间步通过倍速关联
         time_config = self.config["time"]
@@ -169,6 +190,31 @@ class Simulator:
             ),
         )
         self.clock.set_pause_event(self.resume_event)
+
+    def __deepcopy__(self, memo):
+        cls = self.__class__
+        cloned = cls.__new__(cls)
+        memo[id(self)] = cloned
+        skip_keys = {
+            "event_lock",
+            "resume_event",
+            "stop_event",
+            "control_policy",
+        }
+        for key, value in self.__dict__.items():
+            if key in skip_keys:
+                continue
+            setattr(cloned, key, copy.deepcopy(value, memo))
+        cloned.event_lock = threading.RLock()
+        cloned.resume_event = threading.Event()
+        if self.resume_event.is_set():
+            cloned.resume_event.set()
+        cloned.stop_event = threading.Event()
+        if self.stop_event.is_set():
+            cloned.stop_event.set()
+        cloned.control_policy = None
+        cloned.clock.set_pause_event(cloned.resume_event)
+        return cloned
 
     def _resolve_config_path(self, value):
         path = Path(value).expanduser()
@@ -823,6 +869,12 @@ class Simulator:
                 self.pending_event_timestamp = None
 
     def _recoverUnscheduledOperations(self):
+        if (
+            self.control_policy is not None
+            and hasattr(self.control_policy, "has_pending_work")
+            and self.control_policy.has_pending_work()
+        ):
+            return False
         unfinished = [
             task
             for job in self.jobs
@@ -1296,6 +1348,9 @@ class Simulator:
         ]
 
         for machine_id, machine in enumerate(self.machines):
+            if machine.machine_status in {"failed", "repairing"}:
+                continue
+            is_degraded = machine.machine_status == "degraded"
             processing = [
                 task
                 for job_item in self.jobs
@@ -1308,7 +1363,8 @@ class Simulator:
             ]
             first_operation = machine.nextPendingOperation()
             if processing:
-                machine.machine_status = "busy"
+                if not is_degraded:
+                    machine.machine_status = "busy"
                 machine.ready_time = max(
                     now,
                     max(self._taskEffectiveEnd(task) for task in processing),
@@ -1319,11 +1375,13 @@ class Simulator:
                 )
                 continue
             if first_operation is None:
-                machine.machine_status = "idle"
+                if not is_degraded:
+                    machine.machine_status = "idle"
                 machine.ready_time = now
                 continue
 
-            machine.machine_status = "scheduled"
+            if not is_degraded:
+                machine.machine_status = "scheduled"
             machine.ready_time = max(
                 now,
                 max(
@@ -2187,7 +2245,15 @@ class Simulator:
                 == MachineAnomalyType.LONG_FAILURE.value
             )
         )
-        if should_reoptimize and self.machine_recovery_reoptimizer is not None:
+        if self.control_policy is not None:
+            self.control_policy.on_machine_recovery_truth(
+                self,
+                event.machine_id,
+                event.timestamp,
+                event.anomaly_type,
+            )
+            self.updateEventQueue()
+        elif should_reoptimize and self.machine_recovery_reoptimizer is not None:
             recovery_reoptimization = self.machine_recovery_reoptimizer(
                 event.machine_id,
                 event.timestamp,
@@ -2589,6 +2655,8 @@ class Simulator:
                     release_time,
                 )
             )
+            if task.ready_not_before is not None:
+                release_time = max(release_time, float(task.ready_not_before))
             start_time = max(release_time, machine.ready_time)
             end_time = (
                 start_time
@@ -2856,6 +2924,468 @@ class Simulator:
         )
         return {
             "applied": True,
+            **result,
+        }
+
+    def _evaluateUnfinishedAssignmentsMakespan(
+        self,
+        assignments,
+        current_time,
+        stage_ids=None,
+        excluded_machines=None,
+    ):
+        """Read-only discrete-event rollout estimating makespan, stockouts, and transport."""
+        now = float(current_time)
+        scoped_stage_ids, scoped_machine_ids = self._process_scope(stage_ids)
+        m_ready = {mid: now for mid in scoped_machine_ids}
+        m_stock = {
+            mid: {str(k): float(v) for k, v in self.machines[mid].materials.items()}
+            for mid in scoped_machine_ids
+        }
+        lead = float(self.material_replenishment_lead_time)
+        tfac = float(self.material_replenishment_target_factor)
+
+        eff_end = {}
+        eff_loc = {}
+        for job in self.jobs:
+            if job.is_canceled:
+                continue
+            for task in job.tasks:
+                if task.status in {"completed", "processing"} or (
+                    task.stage_id not in scoped_stage_ids
+                    and task.assigned_machine is not None
+                ):
+                    eff = self._taskEffectiveEnd(task)
+                    end_val = (
+                        float(task.actual_end)
+                        if task.actual_end is not None
+                        else float(eff if eff is not None else now)
+                    )
+                    eff_end[(job.job_id, task.operation_id)] = end_val
+                    eff_loc[(job.job_id, task.operation_id)] = task.assigned_machine
+                    if (
+                        task.status == "processing"
+                        and task.actual_end is None
+                        and task.assigned_machine in m_ready
+                    ):
+                        m_ready[task.assigned_machine] = max(
+                            m_ready[task.assigned_machine],
+                            end_val,
+                        )
+
+        pq = []
+        next_by_job = {}
+        for job in self.jobs:
+            if job.is_canceled:
+                continue
+            pend = [
+                task
+                for task in job.tasks
+                if (
+                    task.stage_id in scoped_stage_ids
+                    and task.status in {"pending", "scheduled"}
+                    and (job.job_id, task.operation_id) in assignments
+                )
+            ]
+            if not pend:
+                continue
+            next_by_job[job.job_id] = pend
+            first = pend[0]
+            rel = (
+                max(now, float(job.ready_time))
+                if first.operation_id == 0
+                else max(now, eff_end.get((job.job_id, first.operation_id - 1), now))
+            )
+            mid = assignments[(job.job_id, first.operation_id)]
+            prev_m = (
+                eff_loc.get((job.job_id, first.operation_id - 1))
+                if first.operation_id > 0
+                else None
+            )
+            tr = (
+                0.0
+                if (prev_m is None or prev_m == mid)
+                else float(self._jobTransportTime(job.job_id, prev_m, mid))
+            )
+            heapq.heappush(pq, (rel + tr, job.job_id, 0, rel))
+
+        job_end = {}
+        shortage_cnt = 0
+        total_tr = 0.0
+        while pq:
+            _, jid, idx, rel = heapq.heappop(pq)
+            pend = next_by_job[jid]
+            task = pend[idx]
+            oid = task.operation_id
+            mid = assignments[(jid, oid)]
+            prev_m = eff_loc.get((jid, oid - 1)) if oid > 0 else None
+            tr = (
+                0.0
+                if (prev_m is None or prev_m == mid)
+                else float(self._jobTransportTime(jid, prev_m, mid))
+            )
+            total_tr += tr
+            r = rel + tr
+            if task.ready_not_before is not None:
+                r = max(r, float(task.ready_not_before))
+            st = max(r, m_ready.get(mid, now))
+
+            reqs = self._operationMaterialRequirements(jid, oid)
+            if reqs and not task.material_consumption_committed and mid in m_stock:
+                stk = m_stock[mid]
+                if any(
+                    stk.get(str(mk), 0.0) + 1e-9 < float(mv)
+                    for mk, mv in reqs.items()
+                ):
+                    shortage_cnt += 1
+                    st += lead
+                    for mk, mv in reqs.items():
+                        mkey = str(mk)
+                        stk[mkey] = max(stk.get(mkey, 0.0), float(mv) * tfac)
+                for mk, mv in reqs.items():
+                    mkey = str(mk)
+                    stk[mkey] = max(0.0, stk.get(mkey, 0.0) - float(mv))
+
+            pt = float(task.processing_times[mid])
+            mach = self.machines[mid]
+            if (
+                mach.machine_status == "degraded"
+                and mach.recovery_time is not None
+                and st < mach.recovery_time
+            ):
+                pt = float(math.floor(pt * DEGRADED_PROCESSING_FACTOR))
+            et = st + pt
+            m_ready[mid] = et
+            eff_end[(jid, oid)] = et
+            eff_loc[(jid, oid)] = mid
+            job_end[jid] = et
+
+            if idx + 1 < len(pend):
+                nxt = pend[idx + 1]
+                nmid = assignments[(jid, nxt.operation_id)]
+                ntr = (
+                    0.0
+                    if nmid == mid
+                    else float(self._jobTransportTime(jid, mid, nmid))
+                )
+                heapq.heappush(pq, (et + ntr, jid, idx + 1, et))
+
+        if not job_end:
+            return (now, 0, 0.0, None)
+        crit_job_id = max(job_end, key=job_end.get)
+        return (float(job_end[crit_job_id]), shortage_cnt, float(total_tr), crit_job_id)
+
+    def _ectUnfinishedAssignments(
+        self,
+        current_time,
+        excluded_machines=None,
+        stage_ids=None,
+        priority_mode="mwkr",
+    ):
+        """Construct load-, transport-, stock-, and degradation-aware ECT assignments."""
+        now = float(current_time)
+        scoped_stage_ids, scoped_machine_ids = self._process_scope(stage_ids)
+        unavailable = {
+            machine.machine_id
+            for machine in self.machines
+            if machine.machine_status in {"failed", "repairing"}
+        }
+        unavailable.update(int(x) for x in (excluded_machines or []))
+
+        m_ready = {mid: now for mid in scoped_machine_ids}
+        m_stock = {
+            mid: {str(k): float(v) for k, v in self.machines[mid].materials.items()}
+            for mid in scoped_machine_ids
+        }
+        lead = float(self.material_replenishment_lead_time)
+        tfac = float(self.material_replenishment_target_factor)
+
+        op_ready = {}
+        op_loc = {}
+        rem_work = {}
+        pending_by_job = {}
+        pq = []
+        for job in self.jobs:
+            if job.is_canceled:
+                continue
+            rw = 0.0
+            for task in job.tasks:
+                if task.status in {"completed", "processing"} or (
+                    task.stage_id not in scoped_stage_ids
+                    and task.assigned_machine is not None
+                ):
+                    eff = self._taskEffectiveEnd(task)
+                    end_val = (
+                        float(task.actual_end)
+                        if task.actual_end is not None
+                        else float(eff if eff is not None else now)
+                    )
+                    op_ready[(job.job_id, task.operation_id)] = end_val
+                    op_loc[(job.job_id, task.operation_id)] = task.assigned_machine
+                    if (
+                        task.status == "processing"
+                        and task.actual_end is None
+                        and task.assigned_machine in m_ready
+                    ):
+                        m_ready[task.assigned_machine] = max(
+                            m_ready[task.assigned_machine],
+                            end_val,
+                        )
+                elif task.status in {"pending", "scheduled", "blocked"}:
+                    cands = [
+                        m for m in task.eligible_machines if m not in unavailable
+                    ] or list(task.eligible_machines)
+                    rw += min((float(task.processing_times[m]) for m in cands), default=0.0)
+            rem_work[job.job_id] = rw
+
+            pend = [
+                task
+                for task in job.tasks
+                if (
+                    task.stage_id in scoped_stage_ids
+                    and task.status in {"pending", "scheduled"}
+                    and not self._isDeferredTask((job.job_id, task.operation_id))
+                )
+            ]
+            if pend:
+                pending_by_job[job.job_id] = pend
+                first = pend[0]
+                rel = (
+                    max(now, float(job.ready_time))
+                    if first.operation_id == 0
+                    else max(now, op_ready.get((job.job_id, first.operation_id - 1), now))
+                )
+                prio = -rw if priority_mode == "mwkr" else rel
+                heapq.heappush(pq, (prio, rel, job.job_id, 0))
+
+        assignments = {}
+        while pq:
+            _, rel, jid, idx = heapq.heappop(pq)
+            pend = pending_by_job[jid]
+            task = pend[idx]
+            oid = task.operation_id
+            cands = [
+                m
+                for m in task.eligible_machines
+                if m not in unavailable and m in m_ready
+            ]
+            if not cands:
+                cands = [
+                    m for m in task.eligible_machines if m not in unavailable
+                ]
+
+            if cands:
+                prev_m = op_loc.get((jid, oid - 1)) if oid > 0 else None
+                reqs = self._operationMaterialRequirements(jid, oid)
+                best_m = None
+                best_key = None
+                for m in cands:
+                    tr = (
+                        0.0
+                        if (prev_m is None or prev_m == m)
+                        else float(self._jobTransportTime(jid, prev_m, m))
+                    )
+                    r = rel + tr
+                    if task.ready_not_before is not None:
+                        r = max(r, float(task.ready_not_before))
+                    st = max(r, m_ready.get(m, now))
+                    short = 0
+                    if reqs and not task.material_consumption_committed and m in m_stock:
+                        stk = m_stock[m]
+                        if any(
+                            stk.get(str(mk), 0.0) + 1e-9 < float(mv)
+                            for mk, mv in reqs.items()
+                        ):
+                            st += lead
+                            short = 1
+                    pt = float(task.processing_times[m])
+                    mach = self.machines[m]
+                    if (
+                        mach.machine_status == "degraded"
+                        and mach.recovery_time is not None
+                        and st < mach.recovery_time
+                    ):
+                        pt = float(math.floor(pt * DEGRADED_PROCESSING_FACTOR))
+                    et = st + pt
+                    key = (et, short, pt, m)
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        best_m = m
+
+                assignments[(jid, oid)] = best_m
+                if reqs and not task.material_consumption_committed and best_m in m_stock:
+                    stk = m_stock[best_m]
+                    if any(
+                        stk.get(str(mk), 0.0) + 1e-9 < float(mv)
+                        for mk, mv in reqs.items()
+                    ):
+                        for mk, mv in reqs.items():
+                            mkey = str(mk)
+                            stk[mkey] = max(stk.get(mkey, 0.0), float(mv) * tfac)
+                    for mk, mv in reqs.items():
+                        mkey = str(mk)
+                        stk[mkey] = max(0.0, stk.get(mkey, 0.0) - float(mv))
+                m_ready[best_m] = best_key[0]
+                op_ready[(jid, oid)] = best_key[0]
+                op_loc[(jid, oid)] = best_m
+                next_rel = best_key[0]
+            else:
+                next_rel = rel
+
+            if idx + 1 < len(pend):
+                prio = -rem_work[jid] if priority_mode == "mwkr" else next_rel
+                heapq.heappush(pq, (prio, next_rel, jid, idx + 1))
+        return assignments
+
+    def _makespanGuardedUnfinishedAssignments(
+        self,
+        current_time,
+        excluded_machines=None,
+        stage_ids=None,
+        max_ls_passes=8,
+        max_ls_evals=60,
+    ):
+        """Select the makespan-minimizing assignment portfolio with Cmax guard."""
+        now = float(current_time)
+        cand_spt = self._greedyUnfinishedAssignments(
+            excluded_machines=excluded_machines,
+            stage_ids=stage_ids,
+        )
+        if not cand_spt:
+            return {}, (now, 0, 0.0, None)
+
+        scoped_stage_ids, scoped_machine_ids = self._process_scope(stage_ids)
+        unavailable = {
+            machine.machine_id
+            for machine in self.machines
+            if machine.machine_status in {"failed", "repairing"}
+        }
+        unavailable.update(int(x) for x in (excluded_machines or []))
+
+        cand_ect_fifo = self._ectUnfinishedAssignments(
+            now,
+            excluded_machines=excluded_machines,
+            stage_ids=stage_ids,
+            priority_mode="fifo",
+        )
+        cand_ect_mwkr = self._ectUnfinishedAssignments(
+            now,
+            excluded_machines=excluded_machines,
+            stage_ids=stage_ids,
+            priority_mode="mwkr",
+        )
+        cand_keep = {}
+        for key, spt_m in cand_spt.items():
+            task = self.jobs[key[0]].tasks[key[1]]
+            cur = task.assigned_machine
+            if (
+                cur is not None
+                and cur not in unavailable
+                and cur in task.eligible_machines
+            ):
+                cand_keep[key] = cur
+            else:
+                cand_keep[key] = cand_ect_mwkr.get(key, spt_m)
+
+        def is_better(sc_new, sc_best):
+            if sc_best is None:
+                return True
+            if sc_new[0] < sc_best[0] - 1e-9:
+                return True
+            if abs(sc_new[0] - sc_best[0]) <= 1e-9:
+                return sc_new[1:3] < sc_best[1:3]
+            return False
+
+        expected_keys = set(cand_spt.keys())
+        best_assign = None
+        best_score = None
+        for cand in (cand_keep, cand_spt, cand_ect_fifo, cand_ect_mwkr):
+            if set(cand.keys()) != expected_keys:
+                continue
+            sc = self._evaluateUnfinishedAssignmentsMakespan(
+                cand,
+                now,
+                stage_ids=scoped_stage_ids,
+                excluded_machines=excluded_machines,
+            )
+            if is_better(sc, best_score):
+                best_score = sc
+                best_assign = dict(cand)
+
+        if best_assign is None:
+            return cand_spt, self._evaluateUnfinishedAssignmentsMakespan(
+                cand_spt,
+                now,
+                stage_ids=scoped_stage_ids,
+                excluded_machines=excluded_machines,
+            )
+
+        # Bounded critical-job local search
+        eval_count = 0
+        for _ in range(int(max_ls_passes)):
+            crit_job = best_score[3]
+            if crit_job is None:
+                break
+            improved = False
+            crit_keys = [k for k in best_assign if k[0] == crit_job]
+            for key in crit_keys:
+                task = self.jobs[key[0]].tasks[key[1]]
+                cur_m = best_assign[key]
+                for alt in task.eligible_machines:
+                    if (
+                        alt == cur_m
+                        or alt in unavailable
+                        or alt not in scoped_machine_ids
+                    ):
+                        continue
+                    if eval_count >= int(max_ls_evals):
+                        break
+                    best_assign[key] = alt
+                    eval_count += 1
+                    sc = self._evaluateUnfinishedAssignmentsMakespan(
+                        best_assign,
+                        now,
+                        stage_ids=scoped_stage_ids,
+                        excluded_machines=excluded_machines,
+                    )
+                    if is_better(sc, best_score):
+                        best_score = sc
+                        cur_m = alt
+                        improved = True
+                    else:
+                        best_assign[key] = cur_m
+                if eval_count >= int(max_ls_evals):
+                    break
+            if not improved or eval_count >= int(max_ls_evals):
+                break
+
+        return best_assign, best_score
+
+    def _makespanGuardedRescheduleUnfinished(self, current_time, stage_ids=None):
+        """Rebuild unfinished work using the makespan-guarded assignment portfolio."""
+        assignments, best_score = self._makespanGuardedUnfinishedAssignments(
+            current_time,
+            stage_ids=stage_ids,
+        )
+        if not assignments:
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": False,
+                "unfinished_task_count": 0,
+                "moved_operation_count": 0,
+                "transport_time_added": 0,
+                "transport_energy_added": 0,
+            }
+
+        result = self.reoptimizeUnfinishedOperations(
+            assignments,
+            current_time=current_time,
+            stage_ids=stage_ids,
+        )
+        return {
+            "applied": True,
+            "reoptimization_strategy": "makespan_guarded_portfolio",
+            "predicted_cmax": float(best_score[0]),
             **result,
         }
 
@@ -3482,7 +4012,7 @@ class Simulator:
                             ]
                         )
                         else (
-                            predecessor_end
+                            max(now, predecessor_end)
                             if predecessor_end is not None
                             else max(now, release_time)
                         )
@@ -3549,6 +4079,8 @@ class Simulator:
                         added_transport_time = inbound_transport
                         added_transport_energy = inbound_energy
 
+            if task.ready_not_before is not None:
+                release_time = max(release_time, float(task.ready_not_before))
             start_time = max(release_time, machine.ready_time)
             end_time = start_time + task.processing_times[machine_id]
             planned = PlannedOperation(
@@ -3988,6 +4520,22 @@ class Simulator:
             return self.handleProcessStageFinishEvent(event)
         elif isinstance(event, ProcessStageBatchScheduleEvent):
             return self.handleProcessStageBatchScheduleEvent(event)
+        elif isinstance(event, ExternalOrderRequestEvent):
+            return self.handleExternalOrderRequestEvent(event)
+        elif isinstance(
+            event,
+            (
+                ControlObservationEvent,
+                HumanPhaseStartEvent,
+                HumanPhaseFinishEvent,
+                ControlComputeCompleteEvent,
+                ControlCommandApplyEvent,
+                ControlFeedbackEvent,
+            ),
+        ):
+            if self.control_policy is not None:
+                return self.control_policy.on_control_event(self, event)
+            return True
         elif isinstance(event, MachineRecoveryEvent):
             self.handleMachineRecoveryEvent(event)
         elif isinstance(event, MaterialReplenishmentEvent):
@@ -4050,6 +4598,20 @@ class Simulator:
                 f"{event.anomaly_type} to machine {event.machine_id} "
                 f"at time {event.timestamp}."
             )
+        if self.control_policy is not None:
+            result = self.applyPhysicalMachineAnomaly(
+                event.machine_id,
+                event.anomaly_type,
+                event.duration,
+                current_time=event.timestamp,
+                disposal_method=event.disposal_method,
+                insert_source=event.insert_source,
+            )
+            event.machine_status = result["machine_status"]
+            event.result = result
+            self.control_policy.on_machine_anomaly_truth(self, result)
+            return True
+
         result = self.startMachineAnomaly(
             event.machine_id,
             event.anomaly_type,
@@ -4176,6 +4738,8 @@ class Simulator:
                     release_time,
                 )
             )
+            if task.ready_not_before is not None:
+                release_time = max(release_time, float(task.ready_not_before))
             start_time = max(release_time, machine.ready_time)
             processing_time = job.operation_times[operation_id][machine_id]
             if not math.isfinite(processing_time):
@@ -5202,6 +5766,16 @@ class Simulator:
         shortages = self._materialShortages(machine, requirements)
         if not shortages:
             return None, None
+        if self.control_policy is not None:
+            self.control_policy.on_material_shortage_truth(
+                self,
+                task,
+                machine,
+                dict(requirements),
+                dict(shortages),
+                current_time,
+            )
+            return None, None
         target_materials = {
             material_id: (
                 required * self.material_replenishment_target_factor
@@ -5849,8 +6423,12 @@ class Simulator:
             or successor.transport_completed
         ):
             return
+        predecessor = job.tasks[operation_id]
         if (
-            successor.transport_start is not None
+            predecessor.status == "completed"
+            and predecessor.actual_end is not None
+            and successor.transport_start is not None
+            and successor.transport_start >= predecessor.actual_end - 1e-9
             and successor.transport_start <= self.curr_time + 1e-9
             and successor.transport_end is not None
             and successor.transport_end > self.curr_time + 1e-9
@@ -5997,3 +6575,1399 @@ class Simulator:
                     segment["target_machine"],
                 )
             )
+
+    def attach_control_policy(self, policy):
+        """Attach or clear a decoupled control policy."""
+        self.control_policy = policy
+
+    def applyPhysicalMachineAnomaly(
+        self,
+        machine_id,
+        anomaly_type,
+        duration,
+        current_time=None,
+        disposal_method=None,
+        insert_source=None,
+    ):
+        """Apply physical downtime/degradation at ``t_occ`` without executing future control decisions."""
+        anomaly = MachineAnomalyType.normalize(anomaly_type)
+        disposal = normalize_machine_anomaly_disposal(
+            disposal_method,
+            anomaly,
+        )
+        try:
+            machine_id = int(machine_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("machine_id must be an integer.") from exc
+        if not 0 <= machine_id < len(self.machines):
+            raise ValueError(f"Unknown machine_id: {machine_id}")
+        duration = validate_machine_anomaly_duration(anomaly, duration)
+
+        now = max(
+            float(self.curr_time),
+            float(self.clock.current_simulation_time),
+        )
+        if current_time is not None:
+            now = max(now, float(current_time))
+        recovery_time = now + duration
+        machine = self.machines[machine_id]
+        if machine.machine_status in {"failed", "repairing"}:
+            raise ValueError(
+                f"Machine {machine_id} already has an active anomaly."
+            )
+
+        if disposal != MachineAnomalyDisposal.NO_ACTION:
+            self.event_queue = [
+                event
+                for event in self.event_queue
+                if not (
+                    isinstance(event, MachineRecoveryEvent)
+                    and event.machine_id == machine_id
+                )
+            ]
+
+        current_tasks = [
+            task
+            for job in self.jobs
+            if not job.is_canceled
+            for task in job.tasks
+            if (
+                task.status == "processing"
+                and task.actual_end is None
+                and task.assigned_machine == machine_id
+            )
+        ]
+        affected = []
+        if disposal in {
+            MachineAnomalyDisposal.WAIT,
+            MachineAnomalyDisposal.MIGRATE,
+            MachineAnomalyDisposal.REOPTIMIZE,
+        }:
+            for task in current_tasks:
+                affected.append(self._interruptTask(task, now))
+        else:
+            affected = [
+                {
+                    "task_id": task.task_id,
+                    "job_id": task.job_id,
+                    "operation_id": task.operation_id,
+                    "machine_id": machine_id,
+                    "actual_start": task.actual_start,
+                }
+                for task in current_tasks
+            ]
+
+        if disposal == MachineAnomalyDisposal.NO_ACTION:
+            for item in affected:
+                item.update({"action": "no_action", "delay": 0})
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "success": True,
+                "machine_id": machine_id,
+                "anomaly_type": anomaly.value,
+                "disposal_method": disposal.value,
+                "insert_source": insert_source,
+                "machine_status": machine.machine_status,
+                "anomaly_started_at": now,
+                "duration": float(duration),
+                "recovery_time": None,
+                "processing_time_factor": getattr(
+                    machine,
+                    "performance_factor",
+                    1.0,
+                ),
+                "interrupted_tasks": affected,
+                "affected_operations": affected,
+                "requires_reoptimization": False,
+            }
+
+        if disposal == MachineAnomalyDisposal.DEGRADED_CONTINUE:
+            machine.machine_status = "degraded"
+            machine.anomaly_type = anomaly.value
+            machine.anomaly_started_at = now
+            machine.recovery_time = recovery_time
+            machine.performance_factor = DEGRADED_PROCESSING_FACTOR
+            for task in current_tasks:
+                self._extendDegradedOperation(
+                    task,
+                    machine_id,
+                    recovery_time,
+                )
+            for item in affected:
+                item.update(
+                    {
+                        "action": "degraded",
+                        "delay": float(duration),
+                    }
+                )
+            self._removeMachinePendingEvents(
+                machine_id,
+                remove_starts=False,
+                remove_transports=False,
+            )
+            for task in current_tasks:
+                self._ensureDegradedFinishEvent(task, now)
+        elif disposal == MachineAnomalyDisposal.REOPTIMIZE:
+            machine.machine_status = "failed"
+            machine.anomaly_type = anomaly.value
+            machine.anomaly_started_at = now
+            machine.recovery_time = recovery_time
+            machine.performance_factor = 1.0
+            self._removeMachinePendingEvents(
+                machine_id,
+                remove_starts=True,
+                remove_transports=False,
+            )
+            for task in current_tasks:
+                self._requeueInterruptedTask(
+                    task,
+                    machine_id,
+                    machine_id,
+                    now,
+                    recovery_time,
+                )
+                # Clear ready_not_before so healthy alternatives can run
+                # immediately once migrated/reoptimized after t_apply,
+                # while machine.machine_status=="failed" blocks machine_id.
+                task.ready_not_before = None
+                task.planned_start = now
+                task.planned_end = now + task.processing_times[machine_id]
+                planned = next(
+                    (
+                        op
+                        for op in self.planned_operations
+                        if (
+                            op.job_id == task.job_id
+                            and op.operation_id == task.operation_id
+                        )
+                    ),
+                    None,
+                )
+                if planned is not None:
+                    planned.start_time = task.planned_start
+                    planned.end_time = task.planned_end
+            self.deferUnavailableTasks(current_time=now)
+        else:
+            # WAIT or MIGRATE: physically stop machine_id until recovery_time;
+            # actual migration on MIGRATE happens later at t_apply.
+            machine.machine_status = "repairing"
+            machine.anomaly_type = anomaly.value
+            machine.anomaly_started_at = now
+            machine.recovery_time = recovery_time
+            machine.performance_factor = 1.0
+            self._removeMachinePendingEvents(
+                machine_id,
+                remove_starts=True,
+                remove_transports=False,
+            )
+            for task in current_tasks:
+                self._requeueInterruptedTask(
+                    task,
+                    machine_id,
+                    machine_id,
+                    now,
+                    recovery_time,
+                )
+                affected_item = next(
+                    item
+                    for item in affected
+                    if item.get("task_id") == task.task_id
+                )
+                affected_item.update(
+                    {
+                        "action": "delayed",
+                        "original_machine": machine_id,
+                        "target_machine": machine_id,
+                        "ready_not_before": recovery_time,
+                        "delay": float(duration),
+                    }
+                )
+
+        self.addEvent(
+            MachineRecoveryEvent(
+                self.newEventId(),
+                recovery_time,
+                machine_id,
+                anomaly.value,
+                anomaly_started_at=now,
+                disposal_method=disposal.value,
+                insert_source=insert_source,
+            )
+        )
+        self.updateEventQueue()
+        self.refreshRealtimeObjectives()
+        return {
+            "success": True,
+            "machine_id": machine_id,
+            "anomaly_type": anomaly.value,
+            "disposal_method": disposal.value,
+            "insert_source": insert_source,
+            "machine_status": machine.machine_status,
+            "anomaly_started_at": now,
+            "duration": float(duration),
+            "recovery_time": recovery_time,
+            "processing_time_factor": (
+                DEGRADED_PROCESSING_FACTOR
+                if disposal == MachineAnomalyDisposal.DEGRADED_CONTINUE
+                else 1.0
+            ),
+            "interrupted_tasks": affected,
+            "affected_operations": affected,
+            "requires_reoptimization": (
+                disposal == MachineAnomalyDisposal.REOPTIMIZE
+            ),
+        }
+
+    def dispatchMaterialReplenishment(
+        self,
+        job_id,
+        operation_id,
+        machine_id,
+        requirements,
+        apply_time,
+    ):
+        """Dispatch replenishment at ``t_apply`` after fresh state re-validation."""
+        job_id = int(job_id)
+        operation_id = int(operation_id)
+        machine_id = int(machine_id)
+        now = float(apply_time)
+        if not 0 <= machine_id < len(self.machines):
+            return {"applied": False, "obsolete_reason": "unknown_machine"}
+        if not 0 <= job_id < len(self.jobs):
+            return {"applied": False, "obsolete_reason": "unknown_job"}
+        job = self.jobs[job_id]
+        if not 0 <= operation_id < len(job.tasks):
+            return {"applied": False, "obsolete_reason": "unknown_operation"}
+        task = job.tasks[operation_id]
+        machine = self.machines[machine_id]
+        key = (job_id, operation_id, machine_id)
+
+        if (
+            job.is_canceled
+            or task.status in {"canceled", "completed", "processing"}
+            or task.material_consumption_committed
+        ):
+            return {
+                "applied": False,
+                "obsolete_reason": "task_no_longer_pending",
+            }
+        if task.assigned_machine != machine_id:
+            return {
+                "applied": False,
+                "obsolete_reason": "operation_moved",
+            }
+        pending_recovery_id = self.pending_material_recoveries.get(key)
+        if pending_recovery_id is not None and any(
+            ev.id == pending_recovery_id
+            and isinstance(ev, MaterialRecoveryEvent)
+            for ev in self.event_queue
+        ):
+            return {
+                "applied": False,
+                "obsolete_reason": "replenishment_already_in_transit",
+            }
+        self.pending_material_recoveries.pop(key, None)
+
+        reqs = dict(
+            requirements
+            or self._operationMaterialRequirements(job_id, operation_id)
+        )
+        shortages = self._materialShortages(machine, reqs)
+        if not shortages:
+            first_op = machine.nextPendingOperation()
+            if (
+                first_op is not None
+                and first_op.job_id == job_id
+                and first_op.operation_id == operation_id
+            ):
+                self._startReadyOperationIfPossible(machine_id, now)
+                self.updateEventQueue()
+                self.refreshRealtimeObjectives()
+            return {
+                "applied": False,
+                "obsolete_reason": "stock_already_sufficient",
+            }
+
+        target_materials = {
+            material_id: required * self.material_replenishment_target_factor
+            for material_id, required in reqs.items()
+        }
+        replenishment_materials = {
+            material_id: max(
+                0.0,
+                target - float(machine.materials.get(material_id, 0.0)),
+            )
+            for material_id, target in target_materials.items()
+        }
+        available = {
+            material_id: float(machine.materials.get(material_id, 0.0))
+            for material_id in reqs
+        }
+        replenishment_event = MaterialReplenishmentEvent(
+            self.newEventId(),
+            now,
+            machine_id,
+            job_id,
+            operation_id,
+            reqs,
+            replenishment_materials,
+            available,
+            target_materials=target_materials,
+            shortage_materials=shortages,
+            lead_time=self.material_replenishment_lead_time,
+        )
+        recovery_time = now + self.material_replenishment_lead_time
+        recovery_event = MaterialRecoveryEvent(
+            self.newEventId(),
+            recovery_time,
+            machine_id,
+            job_id,
+            operation_id,
+            reqs,
+            replenishment_materials,
+            target_materials=target_materials,
+            shortage_materials=shortages,
+            replenishment_event_id=replenishment_event.id,
+            lead_time=self.material_replenishment_lead_time,
+        )
+        self.pending_material_recoveries[key] = recovery_event.id
+        self.addEvent(replenishment_event)
+        self.addEvent(recovery_event)
+        self.updateEventQueue()
+        return {
+            "applied": True,
+            "t_effect": recovery_time,
+            "affected_operations": [
+                {
+                    "job_id": job_id,
+                    "operation_id": operation_id,
+                    "machine_id": machine_id,
+                    "recovery_at": recovery_time,
+                }
+            ],
+        }
+
+    def handleExternalOrderRequestEvent(self, event):
+        if self.control_policy is not None:
+            self.control_policy.on_external_order_request(self, event)
+            return True
+        from simulator.control_policy import ControlCommand
+
+        if event.request_kind == "insert":
+            cmd = ControlCommand(
+                command_id=f"SYNC-{event.id}",
+                episode_id="",
+                cause_id=event.cause_id,
+                action_type="insert_orders",
+                payload={
+                    "seed": int(event.seed),
+                    "order_source": event.order_source,
+                    "job_specs": list(event.job_specs),
+                    "mode": "reoptimize",
+                },
+            )
+        else:
+            cmd = ControlCommand(
+                command_id=f"SYNC-{event.id}",
+                episode_id="",
+                cause_id=event.cause_id,
+                action_type="cancel_orders",
+                payload={
+                    "job_ids": list(event.job_ids),
+                    "mode": "reoptimize",
+                },
+            )
+        event.result = self.applyControlCommand(cmd, float(event.timestamp))
+        return True
+
+    def register_frozen_jobs(
+        self,
+        job_specs,
+        current_time,
+        order_source="scenario",
+    ):
+        """Construct and register deterministic Jobs from frozen scenario specs."""
+        now = float(current_time)
+        next_task_id = sum(job.operation_count for job in self.jobs)
+        num_machines = len(self.machines)
+        t_mat = (
+            getattr(self, "transport_time", None)
+            or (
+                self.jobs[0].transport_time_matrix
+                if self.jobs and self.jobs[0].transport_time_matrix is not None
+                else [[0.0] * num_machines for _ in range(num_machines)]
+            )
+        )
+        e_mat = (
+            getattr(self, "transport_energy", None)
+            or (
+                self.jobs[0].transport_energy_matrix
+                if self.jobs and self.jobs[0].transport_energy_matrix is not None
+                else [[0.0] * num_machines for _ in range(num_machines)]
+            )
+        )
+        new_jobs = []
+        for spec in job_specs:
+            job_id = len(self.jobs)
+            tasks = []
+            operation_times = []
+            operation_energy = []
+            for op_idx, tspec in enumerate(spec["tasks"]):
+                pt = {
+                    int(k): float(v)
+                    for k, v in tspec["processing_times"].items()
+                }
+                pe = {
+                    int(k): float(v)
+                    for k, v in tspec["processing_energies"].items()
+                }
+                mc = {
+                    str(k): float(v)
+                    for k, v in (tspec.get("material_consumption") or {}).items()
+                }
+                stage_id = int(tspec.get("stage_id", 1))
+                stage_op_id = int(tspec.get("stage_operation_id", op_idx))
+                task = Task(
+                    task_id=next_task_id + op_idx,
+                    job_id=job_id,
+                    operation_id=op_idx,
+                    processing_times=pt,
+                    processing_energies=pe,
+                    predecessor_id=(
+                        next_task_id + op_idx - 1 if op_idx > 0 else None
+                    ),
+                    stage_id=stage_id,
+                    stage_operation_id=stage_op_id,
+                    material_consumption=mc,
+                )
+                if task.stage_id > 1:
+                    task.status = "blocked"
+                tasks.append(task)
+                operation_times.append(
+                    [
+                        pt.get(machine_id, float("inf"))
+                        for machine_id in range(num_machines)
+                    ]
+                )
+                operation_energy.append(
+                    [
+                        pe.get(machine_id, float("inf"))
+                        for machine_id in range(num_machines)
+                    ]
+                )
+            for idx in range(len(tasks) - 1):
+                tasks[idx].successor_id = tasks[idx + 1].task_id
+            next_task_id += len(tasks)
+            ready_time = max(now, float(spec.get("ready_time", now)))
+            due_time = float(spec.get("due_time", ready_time + 100.0))
+            job = Job(
+                job_id=job_id,
+                operation_count=len(tasks),
+                operation_times=operation_times,
+                operation_energy=operation_energy,
+                ready_time=ready_time,
+                due_time=due_time,
+                earliness_cost=float(spec.get("earliness_cost", 1.0)),
+                tardiness_cost=float(spec.get("tardiness_cost", 5.0)),
+                weight=float(spec.get("weight", 1.0)),
+                tasks=tasks,
+                priority=int(spec.get("priority", 0)),
+                transport_time_matrix=copy.deepcopy(t_mat),
+                transport_energy_matrix=copy.deepcopy(e_mat),
+                material_consumption=dict(
+                    spec.get("material_consumption") or {}
+                ),
+            )
+            self.jobs.append(job)
+            self.job_queue.append(
+                Order(job.job_id, job.priority, job.ready_time)
+            )
+            new_jobs.append(job)
+
+        order_batch = self.registerOrderBatch(
+            [job.job_id for job in new_jobs],
+            now,
+            source=order_source,
+        )
+        return new_jobs, order_batch
+
+    def _appendJobsFifo(self, new_jobs, now):
+        """Append new jobs at compatible machine queue tails using native SPT selection."""
+        now = float(now)
+        new_ids = {job.job_id for job in new_jobs}
+        processing_job_ids = {
+            order.job_id for order in self.processing_queue
+        }
+        remaining_queue = []
+        for queued_order in self.job_queue:
+            if queued_order.job_id in new_ids:
+                if queued_order.job_id not in processing_job_ids:
+                    self.processing_queue.append(queued_order)
+                    processing_job_ids.add(queued_order.job_id)
+            else:
+                remaining_queue.append(queued_order)
+        self.job_queue = remaining_queue
+
+        appended = []
+        for job in new_jobs:
+            prev_end = max(now, float(job.ready_time))
+            prev_machine = None
+            for task in job.tasks:
+                if task.stage_id != 1 or task.status != "pending":
+                    continue
+                candidates = [
+                    m
+                    for m in task.eligible_machines
+                    if self.machines[m].machine_status
+                    not in {"failed", "repairing"}
+                ]
+                if not candidates:
+                    recoverable = [
+                        m
+                        for m in task.eligible_machines
+                        if self.machines[m].recovery_time is not None
+                    ]
+                    if not recoverable:
+                        break
+                    fallback = min(
+                        recoverable,
+                        key=lambda m: (
+                            self.machines[m].recovery_time,
+                            task.processing_times[m],
+                            m,
+                        ),
+                    )
+                    task.ready_not_before = max(
+                        now,
+                        float(self.machines[fallback].recovery_time),
+                    )
+                    self.deferred_anomaly_tasks[(job.job_id, task.operation_id)] = fallback
+                    break
+
+                # Same compatible machine-selection key (SPT, machine_id)
+                target_machine = min(
+                    candidates,
+                    key=lambda m: (task.processing_times[m], m),
+                )
+                machine = self.machines[target_machine]
+                if (
+                    task.operation_id == 0
+                    or prev_machine is None
+                    or prev_machine == target_machine
+                ):
+                    source_machine = prev_machine
+                    t_time = 0.0
+                    t_energy = 0.0
+                    t_start = None
+                    t_end = None
+                    release_time = prev_end
+                    t_completed = True
+                    cur_loc = target_machine
+                    segments = []
+                else:
+                    source_machine = prev_machine
+                    t_time = self._jobTransportTime(
+                        job.job_id,
+                        prev_machine,
+                        target_machine,
+                    )
+                    t_energy = self._jobTransportEnergy(
+                        job.job_id,
+                        prev_machine,
+                        target_machine,
+                    )
+                    t_start = max(now, prev_end)
+                    t_end = t_start + t_time
+                    release_time = t_end
+                    t_completed = t_time <= 0
+                    cur_loc = (
+                        target_machine if t_completed else prev_machine
+                    )
+                    segments = [
+                        {
+                            "source_machine": prev_machine,
+                            "target_machine": target_machine,
+                            "transport_start": t_start,
+                            "transport_end": t_end,
+                            "transport_time": t_time,
+                            "transport_energy": t_energy,
+                            "completed": t_completed,
+                        }
+                    ]
+
+                start_time = max(release_time, float(machine.ready_time), now)
+                end_time = start_time + task.processing_times[target_machine]
+                planned = PlannedOperation(
+                    job_id=job.job_id,
+                    operation_id=task.operation_id,
+                    machine_id=target_machine,
+                    start_time=start_time,
+                    end_time=end_time,
+                    transport_segments=[dict(seg) for seg in segments],
+                )
+                task.status = "scheduled"
+                task.assigned_machine = target_machine
+                task.planned_start = start_time
+                task.planned_end = end_time
+                task.source_machine = source_machine
+                task.transport_time = t_time
+                task.transport_energy = t_energy
+                task.transport_start = t_start
+                task.transport_end = t_end
+                task.transport_completed = t_completed
+                task.transport_segments = [dict(seg) for seg in segments]
+                task.current_location_machine = cur_loc
+                self.assignTaskPlan(task, planned)
+                machine.enqueueOperation(planned)
+                machine.ready_time = end_time
+                self.scheduled_operations[target_machine].append(
+                    [job.job_id, task.operation_id]
+                )
+                self.planned_operations.append(planned)
+
+                if not t_completed and t_time > 0:
+                    self.addEvent(
+                        TransportFinishEvent(
+                            self.newEventId(),
+                            t_end,
+                            job.job_id,
+                            task.operation_id,
+                            target_machine,
+                        )
+                    )
+                if (
+                    machine.machine_status not in {"busy", "failed", "repairing"}
+                    and machine.nextPendingOperation() == planned
+                ):
+                    if machine.machine_status != "degraded":
+                        machine.machine_status = "scheduled"
+                    self.addEvent(
+                        OperationStartEvent(
+                            self.newEventId(),
+                            start_time,
+                            job.job_id,
+                            task.operation_id,
+                            target_machine,
+                        )
+                    )
+
+                appended.append(
+                    {
+                        "job_id": job.job_id,
+                        "operation_id": task.operation_id,
+                        "machine_id": target_machine,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                    }
+                )
+                prev_end = end_time
+                prev_machine = target_machine
+
+        self.deferUnavailableTasks(current_time=now)
+        self.updateEventQueue()
+        self.refreshRealtimeObjectives()
+        return {
+            "applied": bool(appended),
+            "mode": "fifo_append",
+            "appended_operations": appended,
+        }
+
+    def _moveSingleScheduledTask(
+        self,
+        task,
+        old_machine,
+        target_machine,
+        now,
+        clear_ready_not_before=True,
+    ):
+        """Move one unstarted pending/scheduled task to ``target_machine``."""
+        now = float(now)
+        if task.status not in {"pending", "scheduled"} or task.actual_start is not None:
+            return None
+        job = self.jobs[task.job_id]
+        if job.is_canceled:
+            return None
+        op_id = task.operation_id
+
+        # Check whether an inbound transport segment is currently in-flight.
+        active_seg = next(
+            (
+                dict(seg)
+                for seg in task.transport_segments
+                if (
+                    not seg["completed"]
+                    and seg.get("transport_end") is not None
+                    and seg["transport_end"] > now + 1e-9
+                    and seg.get("transport_start") is not None
+                    and seg["transport_start"] <= now + 1e-9
+                )
+            ),
+            None,
+        )
+
+        # Strip old OperationStartEvents and future (not-in-flight) TransportFinishEvents.
+        self.event_queue = [
+            ev
+            for ev in self.event_queue
+            if not (
+                isinstance(ev, OperationStartEvent)
+                and ev.job_id == task.job_id
+                and ev.operation_id == op_id
+            )
+            and not (
+                isinstance(ev, TransportFinishEvent)
+                and ev.job_id == task.job_id
+                and ev.operation_id == op_id
+                and (
+                    active_seg is None
+                    or ev.machine_id != active_seg["target_machine"]
+                    or not math.isclose(
+                        float(ev.timestamp),
+                        float(active_seg["transport_end"]),
+                        rel_tol=0.0,
+                        abs_tol=1e-9,
+                    )
+                )
+            )
+        ]
+
+        # Remove from old machine queue.
+        if old_machine is not None and 0 <= old_machine < len(self.machines):
+            old_m = self.machines[old_machine]
+            old_m.pending_operations = [
+                op
+                for op in old_m.pending_operations
+                if not (op.job_id == task.job_id and op.operation_id == op_id)
+            ]
+            self.scheduled_operations[old_machine] = [
+                item
+                for item in self.scheduled_operations[old_machine]
+                if not (item[0] == task.job_id and item[1] == op_id)
+            ]
+            has_proc = any(
+                t.status == "processing"
+                and t.actual_end is None
+                and t.assigned_machine == old_machine
+                for j in self.jobs
+                for t in j.tasks
+            )
+            if old_m.machine_status not in {"failed", "repairing", "degraded"}:
+                if has_proc:
+                    old_m.machine_status = "busy"
+                elif old_m.pending_operations:
+                    old_m.machine_status = "scheduled"
+                else:
+                    old_m.machine_status = "idle"
+                    old_m.ready_time = max(now, float(old_m.ready_time))
+
+        self._clearUnstartedSuccessorTransport(task, now)
+
+        if clear_ready_not_before:
+            task.ready_not_before = None
+        base_ready = (
+            float(task.ready_not_before)
+            if task.ready_not_before is not None
+            else now
+        )
+
+        if op_id == 0:
+            release_time = max(now, float(job.ready_time), base_ready)
+            task.source_machine = None
+            task.transport_start = None
+            task.transport_end = None
+            task.transport_time = 0
+            task.transport_energy = 0
+            task.transport_completed = True
+            task.transport_segments = []
+            task.current_location_machine = target_machine
+        else:
+            pred = job.tasks[op_id - 1]
+            if pred.status != "completed" or pred.actual_end is None:
+                task.source_machine = pred.assigned_machine
+                task.transport_start = None
+                task.transport_end = None
+                task.transport_time = 0
+                task.transport_energy = 0
+                task.transport_completed = False
+                task.transport_segments = []
+                task.current_location_machine = pred.assigned_machine
+                pred_end = (
+                    self._taskEffectiveEnd(pred)
+                    if pred.status == "processing"
+                    else (pred.planned_end if pred.planned_end is not None else now)
+                )
+                est_t = (
+                    self._jobTransportTime(
+                        job.job_id,
+                        pred.assigned_machine,
+                        target_machine,
+                    )
+                    if pred.assigned_machine is not None
+                    else 0.0
+                )
+                release_time = max(now, float(pred_end) + est_t, base_ready)
+            else:
+                if task.transport_completed:
+                    cur_loc = self._taskCurrentLocation(task)
+                    if cur_loc is None:
+                        cur_loc = pred.assigned_machine
+                    if cur_loc == target_machine:
+                        release_time = max(now, base_ready)
+                        task.current_location_machine = target_machine
+                    else:
+                        if not task.transport_segments and task.transport_energy:
+                            task.committed_transport_energy += task.transport_energy
+                        t_time = self._jobTransportTime(
+                            job.job_id,
+                            cur_loc,
+                            target_machine,
+                        )
+                        t_energy = self._jobTransportEnergy(
+                            job.job_id,
+                            cur_loc,
+                            target_machine,
+                        )
+                        t_start = now
+                        t_end = t_start + t_time
+                        seg = {
+                            "source_machine": cur_loc,
+                            "target_machine": target_machine,
+                            "transport_start": t_start,
+                            "transport_end": t_end,
+                            "transport_time": t_time,
+                            "transport_energy": t_energy,
+                            "completed": t_time <= 0,
+                        }
+                        task.transport_segments.append(seg)
+                        task.source_machine = cur_loc
+                        task.transport_start = t_start
+                        task.transport_end = t_end
+                        task.transport_time = t_time
+                        task.transport_energy = t_energy
+                        task.transport_completed = seg["completed"]
+                        task.current_location_machine = (
+                            target_machine if seg["completed"] else cur_loc
+                        )
+                        if not seg["completed"] and t_time > 0:
+                            self.addEvent(
+                                TransportFinishEvent(
+                                    self.newEventId(),
+                                    t_end,
+                                    job.job_id,
+                                    op_id,
+                                    target_machine,
+                                )
+                            )
+                        release_time = max(now, t_end, base_ready)
+                elif active_seg is not None:
+                    completed_segs = [
+                        dict(s)
+                        for s in task.transport_segments
+                        if s["completed"]
+                    ]
+                    new_segs = completed_segs + [dict(active_seg)]
+                    if active_seg["target_machine"] != target_machine:
+                        t2_time = self._jobTransportTime(
+                            job.job_id,
+                            active_seg["target_machine"],
+                            target_machine,
+                        )
+                        t2_energy = self._jobTransportEnergy(
+                            job.job_id,
+                            active_seg["target_machine"],
+                            target_machine,
+                        )
+                        t2_start = max(now, float(active_seg["transport_end"]))
+                        t2_end = t2_start + t2_time
+                        seg2 = {
+                            "source_machine": active_seg["target_machine"],
+                            "target_machine": target_machine,
+                            "transport_start": t2_start,
+                            "transport_end": t2_end,
+                            "transport_time": t2_time,
+                            "transport_energy": t2_energy,
+                            "completed": False,
+                        }
+                        new_segs.append(seg2)
+                        if t2_time > 0:
+                            self.addEvent(
+                                TransportFinishEvent(
+                                    self.newEventId(),
+                                    t2_end,
+                                    job.job_id,
+                                    op_id,
+                                    target_machine,
+                                )
+                            )
+                        release_time = max(now, t2_end, base_ready)
+                    else:
+                        release_time = max(
+                            now,
+                            float(active_seg["transport_end"]),
+                            base_ready,
+                        )
+                    task.transport_segments = new_segs
+                    task.source_machine = active_seg["source_machine"]
+                    task.transport_start = active_seg["transport_start"]
+                    task.transport_end = active_seg["transport_end"]
+                    task.transport_time = active_seg["transport_time"]
+                    task.transport_energy = active_seg["transport_energy"]
+                    task.transport_completed = False
+                else:
+                    cur_loc = self._taskCurrentLocation(task)
+                    if cur_loc is None:
+                        cur_loc = pred.assigned_machine
+                    if cur_loc == target_machine:
+                        task.source_machine = cur_loc
+                        task.transport_start = None
+                        task.transport_end = None
+                        task.transport_time = 0
+                        task.transport_energy = 0
+                        task.transport_completed = True
+                        task.current_location_machine = target_machine
+                        release_time = max(now, float(pred.actual_end), base_ready)
+                    else:
+                        t_time = self._jobTransportTime(
+                            job.job_id,
+                            cur_loc,
+                            target_machine,
+                        )
+                        t_energy = self._jobTransportEnergy(
+                            job.job_id,
+                            cur_loc,
+                            target_machine,
+                        )
+                        t_start = max(now, float(pred.actual_end))
+                        t_end = t_start + t_time
+                        seg = {
+                            "source_machine": cur_loc,
+                            "target_machine": target_machine,
+                            "transport_start": t_start,
+                            "transport_end": t_end,
+                            "transport_time": t_time,
+                            "transport_energy": t_energy,
+                            "completed": t_time <= 0,
+                        }
+                        task.transport_segments = [seg]
+                        task.source_machine = cur_loc
+                        task.transport_start = t_start
+                        task.transport_end = t_end
+                        task.transport_time = t_time
+                        task.transport_energy = t_energy
+                        task.transport_completed = seg["completed"]
+                        task.current_location_machine = (
+                            target_machine if seg["completed"] else cur_loc
+                        )
+                        if not seg["completed"] and t_time > 0:
+                            self.addEvent(
+                                TransportFinishEvent(
+                                    self.newEventId(),
+                                    t_end,
+                                    job.job_id,
+                                    op_id,
+                                    target_machine,
+                                )
+                            )
+                        release_time = max(now, t_end, base_ready)
+
+        dest = self.machines[target_machine]
+        start_time = max(release_time, float(dest.ready_time), now)
+        end_time = start_time + task.processing_times[target_machine]
+
+        planned = next(
+            (
+                op
+                for op in self.planned_operations
+                if op.job_id == task.job_id and op.operation_id == op_id
+            ),
+            None,
+        )
+        if planned is None:
+            planned = PlannedOperation(
+                job_id=task.job_id,
+                operation_id=op_id,
+                machine_id=target_machine,
+                start_time=start_time,
+                end_time=end_time,
+                transport_segments=[dict(s) for s in task.transport_segments],
+            )
+            self.planned_operations.append(planned)
+        else:
+            planned.machine_id = target_machine
+            planned.start_time = start_time
+            planned.end_time = end_time
+            planned.status = "scheduled"
+            planned.source_machine = task.source_machine
+            planned.transport_start = task.transport_start
+            planned.transport_end = task.transport_end
+            planned.transport_time = task.transport_time
+            planned.transport_energy = task.transport_energy
+            planned.transport_segments = [
+                dict(s) for s in task.transport_segments
+            ]
+
+        task.status = "scheduled"
+        task.assigned_machine = target_machine
+        task.planned_start = start_time
+        task.planned_end = end_time
+        self.assignTaskPlan(task, planned)
+        dest.enqueueOperation(planned)
+        dest.ready_time = end_time
+        if [task.job_id, op_id] not in self.scheduled_operations[target_machine]:
+            self.scheduled_operations[target_machine].append(
+                [task.job_id, op_id]
+            )
+
+        dest_has_proc = any(
+            t.status == "processing"
+            and t.actual_end is None
+            and t.assigned_machine == target_machine
+            for j in self.jobs
+            for t in j.tasks
+        )
+        first_op = dest.nextPendingOperation()
+        if (
+            not dest_has_proc
+            and dest.machine_status not in {"failed", "repairing"}
+            and first_op is not None
+            and first_op.job_id == task.job_id
+            and first_op.operation_id == op_id
+        ):
+            if dest.machine_status != "degraded":
+                dest.machine_status = "scheduled"
+            self.addEvent(
+                OperationStartEvent(
+                    self.newEventId(),
+                    start_time,
+                    task.job_id,
+                    op_id,
+                    target_machine,
+                )
+            )
+
+        return {
+            "job_id": task.job_id,
+            "operation_id": op_id,
+            "old_machine_id": old_machine,
+            "new_machine_id": target_machine,
+            "start_time": start_time,
+            "end_time": end_time,
+        }
+
+    def applyControlCommand(self, cmd, current_time):
+        """Validate and apply a delayed or closed-loop control command at ``t_apply``."""
+        now = float(current_time)
+        action = str(cmd.action_type)
+        payload = dict(cmd.payload or {})
+
+        if action in {
+            MachineAnomalyDisposal.NO_ACTION.value,
+            MachineAnomalyDisposal.WAIT.value,
+            MachineAnomalyDisposal.DEGRADED_CONTINUE.value,
+        }:
+            return {
+                "applied": True,
+                "t_effect": now,
+                "affected_operations": [],
+                "reason": f"confirmed_{action}",
+            }
+
+        if action == "dispatch_material":
+            return self.dispatchMaterialReplenishment(
+                job_id=payload["job_id"],
+                operation_id=payload["operation_id"],
+                machine_id=payload["machine_id"],
+                requirements=payload.get("requirements"),
+                apply_time=now,
+            )
+
+        if action == "migrate_task":
+            machine_id = int(payload["machine_id"])
+            if self.machines[machine_id].machine_status not in {
+                "failed",
+                "repairing",
+            }:
+                return {
+                    "applied": False,
+                    "obsolete_reason": "machine_already_recovered",
+                }
+            task_keys = [tuple(item) for item in (payload.get("task_keys") or [])]
+            unavailable = {
+                m.machine_id
+                for m in self.machines
+                if m.machine_status in {"failed", "repairing"}
+            }
+            moved = []
+            for job_id, op_id in task_keys:
+                job = self.jobs[int(job_id)]
+                task = job.tasks[int(op_id)]
+                if (
+                    job.is_canceled
+                    or task.status not in {"pending", "scheduled"}
+                    or task.assigned_machine != machine_id
+                ):
+                    continue
+                candidates = [
+                    m
+                    for m in task.eligible_machines
+                    if m != machine_id and m not in unavailable
+                ]
+                if not candidates:
+                    continue
+                target_machine = min(
+                    candidates,
+                    key=lambda m: (task.processing_times[m], m),
+                )
+                entry = self._moveSingleScheduledTask(
+                    task,
+                    machine_id,
+                    target_machine,
+                    now,
+                    clear_ready_not_before=True,
+                )
+                if entry is not None:
+                    moved.append(entry)
+            if not moved:
+                return {
+                    "applied": False,
+                    "obsolete_reason": "no_migratable_tasks",
+                }
+            self.plan_revision += 1
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": True,
+                "t_effect": now,
+                "affected_operations": moved,
+            }
+
+        if action == "local_migrate_machine":
+            machine_id = int(payload["machine_id"])
+            if self.machines[machine_id].machine_status not in {
+                "failed",
+                "repairing",
+            }:
+                return {
+                    "applied": False,
+                    "obsolete_reason": "machine_already_recovered",
+                }
+            unavailable = {
+                m.machine_id
+                for m in self.machines
+                if m.machine_status in {"failed", "repairing"}
+            }
+            tasks_on_machine = sorted(
+                (
+                    task
+                    for job in self.jobs
+                    if not job.is_canceled
+                    for task in job.tasks
+                    if (
+                        task.assigned_machine == machine_id
+                        and task.status in {"pending", "scheduled"}
+                        and not self._isDeferredTask((job.job_id, task.operation_id))
+                    )
+                ),
+                key=lambda t: (
+                    t.planned_start if t.planned_start is not None else now,
+                    t.job_id,
+                    t.operation_id,
+                ),
+            )
+            moved = []
+            for task in tasks_on_machine:
+                candidates = [
+                    m
+                    for m in task.eligible_machines
+                    if m != machine_id and m not in unavailable
+                ]
+                if not candidates:
+                    continue
+                target_machine = min(
+                    candidates,
+                    key=lambda m: (task.processing_times[m], m),
+                )
+                entry = self._moveSingleScheduledTask(
+                    task,
+                    machine_id,
+                    target_machine,
+                    now,
+                    clear_ready_not_before=True,
+                )
+                if entry is not None:
+                    moved.append(entry)
+            if not moved:
+                return {
+                    "applied": False,
+                    "obsolete_reason": "no_migratable_tasks",
+                }
+            self.plan_revision += 1
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": True,
+                "t_effect": now,
+                "affected_operations": moved,
+            }
+
+        if action == "reoptimize_stage":
+            machine_id = payload.get("machine_id")
+            reason = str(payload.get("reason", ""))
+            if (
+                reason != "machine_recovery_rebalance"
+                and machine_id is not None
+                and self.machines[int(machine_id)].machine_status
+                not in {"failed", "repairing"}
+            ):
+                return {
+                    "applied": False,
+                    "obsolete_reason": "machine_already_recovered",
+                }
+            process_id = int(
+                payload.get("process_id")
+                or (
+                    self.machines[int(machine_id)].stage_id
+                    if machine_id is not None
+                    else 1
+                )
+            )
+            if self.control_policy is not None:
+                res = self.control_policy.resolve_stage_reoptimizer(
+                    self,
+                    process_id,
+                    now,
+                )
+            else:
+                res = self._greedyRescheduleUnfinished(
+                    now,
+                    stage_ids={process_id},
+                )
+            if not res.get("applied", False):
+                return {
+                    "applied": False,
+                    "obsolete_reason": "no_unfinished_operations_in_scope",
+                }
+            self.plan_revision += 1
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": True,
+                "t_effect": now,
+                "affected_operations": list(res.get("moved_operations") or []),
+                "reoptimization": res,
+            }
+
+        if action == "insert_orders":
+            job_specs = list(payload.get("job_specs") or [])
+            mode = str(payload.get("mode", "reoptimize"))
+            order_source = str(payload.get("order_source", "scenario"))
+            if not job_specs:
+                res = self.submitRandomJobsAndReoptimize(
+                    current_time=now,
+                    seed=int(payload.get("seed", 0)),
+                    order_source=order_source,
+                )
+                self.plan_revision += 1
+                self.updateEventQueue()
+                self.refreshRealtimeObjectives()
+                return {
+                    "applied": True,
+                    "t_effect": now,
+                    "affected_operations": list(res.get("moved_operations") or []),
+                    "reoptimization": res,
+                }
+            new_jobs, order_batch = self.register_frozen_jobs(
+                job_specs,
+                now,
+                order_source=order_source,
+            )
+            if mode == "reoptimize":
+                queued_orders = list(self.job_queue)
+                processing_ids = {o.job_id for o in self.processing_queue}
+                self.processing_queue.extend(
+                    o for o in queued_orders if o.job_id not in processing_ids
+                )
+                self.job_queue.clear()
+                if self.control_policy is not None:
+                    reopt = self.control_policy.resolve_reoptimizer(
+                        self,
+                        now,
+                        stage_ids=None,
+                    )
+                else:
+                    assignments = self._greedyUnfinishedAssignments()
+                    reopt = self.reoptimizeUnfinishedOperations(
+                        assignments,
+                        current_time=now,
+                    )
+            else:
+                reopt = self._appendJobsFifo(new_jobs, now)
+            self.plan_revision += 1
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": True,
+                "t_effect": now,
+                "order_id": order_batch.order_id,
+                "job_ids": [job.job_id for job in new_jobs],
+                "affected_operations": [
+                    {
+                        "job_id": job.job_id,
+                        "operation_id": task.operation_id,
+                        "machine_id": task.assigned_machine,
+                    }
+                    for job in new_jobs
+                    for task in job.tasks
+                    if task.stage_id == 1
+                ],
+                "reoptimization": reopt,
+            }
+
+        if action == "cancel_orders":
+            raw_ids = [int(jid) for jid in (payload.get("job_ids") or [])]
+            mode = str(payload.get("mode", "reoptimize"))
+            valid_ids = [
+                jid
+                for jid in raw_ids
+                if (
+                    0 <= jid < len(self.jobs)
+                    and not self.jobs[jid].is_canceled
+                    and any(
+                        t.status not in {"completed", "canceled"}
+                        for t in self.jobs[jid].tasks
+                    )
+                )
+            ]
+            if not valid_ids:
+                return {
+                    "applied": False,
+                    "obsolete_reason": "orders_already_completed_or_canceled",
+                }
+            for jid in valid_ids:
+                self.cancelJob(jid, current_time=now, reschedule=False)
+            if mode == "reoptimize":
+                if self.control_policy is not None:
+                    reopt = self.control_policy.resolve_reoptimizer(
+                        self,
+                        now,
+                        stage_ids=None,
+                    )
+                else:
+                    reopt = self._greedyRescheduleUnfinished(now)
+            else:
+                reopt = {"applied": False, "mode": "local_compact"}
+            self.plan_revision += 1
+            self.updateEventQueue()
+            self.refreshRealtimeObjectives()
+            return {
+                "applied": True,
+                "t_effect": now,
+                "affected_operations": [{"job_id": jid} for jid in valid_ids],
+                "reoptimization": reopt,
+            }
+
+        return {
+            "applied": False,
+            "obsolete_reason": f"unknown_command_action:{action}",
+        }

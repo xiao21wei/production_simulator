@@ -350,6 +350,84 @@ def _validate_config(config):
                 "knowledge_graph",
             )
 
+    control = config.get("control")
+    if control is not None:
+        if not isinstance(control, dict):
+            raise ValueError("control must be a JSON object.")
+        mode = control.get("mode", "closed_loop")
+        if mode not in {"closed_loop", "manual"}:
+            raise ValueError("control.mode must be 'closed_loop' or 'manual'.")
+        for key in ("rule_compute_time", "solve_compute_time"):
+            if key in control:
+                _require_non_negative_number(control, key, "control")
+
+    human_control = config.get("human_control")
+    if human_control is not None:
+        if not isinstance(human_control, dict):
+            raise ValueError("human_control must be a JSON object.")
+        if "time_scale" in human_control:
+            _require_non_negative_number(
+                human_control,
+                "time_scale",
+                "human_control",
+            )
+        if "deterministic" in human_control and not isinstance(
+            human_control["deterministic"],
+            bool,
+        ):
+            raise ValueError("human_control.deterministic must be a boolean.")
+        for key in ("planner_count", "stage_coordinator_count"):
+            if key in human_control:
+                val = human_control[key]
+                if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                    raise ValueError(
+                        f"human_control.{key} must be a positive integer."
+                    )
+        if "escalation_tardiness_threshold" in human_control:
+            _require_non_negative_number(
+                human_control,
+                "escalation_tardiness_threshold",
+                "human_control",
+            )
+        phase_durations = human_control.get("phase_durations")
+        if phase_durations is not None:
+            if not isinstance(phase_durations, dict):
+                raise ValueError(
+                    "human_control.phase_durations must be a JSON object."
+                )
+            for phase_name, bounds in phase_durations.items():
+                if (
+                    not isinstance(bounds, list)
+                    or len(bounds) != 3
+                    or any(
+                        isinstance(v, bool)
+                        or not isinstance(v, (int, float))
+                        or v < 0
+                        for v in bounds
+                    )
+                ):
+                    raise ValueError(
+                        f"human_control.phase_durations.{phase_name} must be "
+                        "[low, mode, high] of non-negative numbers."
+                    )
+                if not (bounds[0] <= bounds[1] <= bounds[2]):
+                    raise ValueError(
+                        f"human_control.phase_durations.{phase_name} must "
+                        "satisfy low <= mode <= high."
+                    )
+
+
+def _require_non_negative_number(section, key, section_name):
+    value = section.get(key)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or value < 0
+    ):
+        raise ValueError(
+            f"{section_name}.{key} must be a non-negative number."
+        )
+
 
 def _require_positive_number(section, key, section_name):
     value = section.get(key)

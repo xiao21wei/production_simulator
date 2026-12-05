@@ -18,6 +18,13 @@ class EventType(Enum):
     MACHINE_RECOVERY = "machine_recovery"
     MATERIAL_REPLENISHMENT = "material_replenishment"
     MATERIAL_RECOVERY = "material_recovery"
+    EXTERNAL_ORDER_REQUEST = "external_order_request"
+    CONTROL_OBSERVATION = "control_observation"
+    HUMAN_PHASE_START = "human_phase_start"
+    HUMAN_PHASE_FINISH = "human_phase_finish"
+    CONTROL_COMPUTE_COMPLETE = "control_compute_complete"
+    CONTROL_COMMAND_APPLY = "control_command_apply"
+    CONTROL_FEEDBACK = "control_feedback"
 
 
 class BaseEvent:
@@ -56,6 +63,20 @@ class BaseEvent:
             return EventType.MATERIAL_REPLENISHMENT
         elif isinstance(self, MaterialRecoveryEvent):
             return EventType.MATERIAL_RECOVERY
+        elif isinstance(self, ExternalOrderRequestEvent):
+            return EventType.EXTERNAL_ORDER_REQUEST
+        elif isinstance(self, ControlObservationEvent):
+            return EventType.CONTROL_OBSERVATION
+        elif isinstance(self, HumanPhaseStartEvent):
+            return EventType.HUMAN_PHASE_START
+        elif isinstance(self, HumanPhaseFinishEvent):
+            return EventType.HUMAN_PHASE_FINISH
+        elif isinstance(self, ControlComputeCompleteEvent):
+            return EventType.CONTROL_COMPUTE_COMPLETE
+        elif isinstance(self, ControlCommandApplyEvent):
+            return EventType.CONTROL_COMMAND_APPLY
+        elif isinstance(self, ControlFeedbackEvent):
+            return EventType.CONTROL_FEEDBACK
         # elif isinstance(self, OrderUpdateEvent):
         #     return EventType.ORDER_UPDATE
         # elif isinstance(self, OperationTimeUpdateEvent):
@@ -352,6 +373,102 @@ class MachineRecoveryEvent(BaseEvent):
             None if insert_source is None else str(insert_source)
         )
         self.machine_status = None
+        self.result = None
+
+
+class ExternalOrderRequestEvent(BaseEvent):
+    """External arrival of a frozen order insert or cancel script request."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        request_kind,
+        cause_id,
+        seed=0,
+        job_specs=None,
+        job_ids=None,
+        order_source="script",
+    ):
+        super().__init__(id, timestamp)
+        self.request_kind = str(request_kind)
+        self.cause_id = str(cause_id)
+        self.seed = int(seed)
+        self.job_specs = list(job_specs or [])
+        self.job_ids = [int(job_id) for job_id in (job_ids or [])]
+        self.order_source = str(order_source)
+        self.result = None
+
+
+class ControlObservationEvent(BaseEvent):
+    """Notification that a disturbance fact becomes observable to a policy."""
+
+    def __init__(self, id, timestamp, cause_id, category, payload=None):
+        super().__init__(id, timestamp)
+        self.cause_id = str(cause_id)
+        self.category = str(category)
+        self.payload = dict(payload or {})
+        self.result = None
+
+
+class HumanPhaseStartEvent(BaseEvent):
+    """Start execution of one human workflow phase on reserved resources."""
+
+    def __init__(self, id, timestamp, episode_id, phase_name, resources=None):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.phase_name = str(phase_name)
+        self.resources = list(resources or [])
+        self.result = None
+
+
+class HumanPhaseFinishEvent(BaseEvent):
+    """Finish execution of one human workflow phase and release resources."""
+
+    def __init__(self, id, timestamp, episode_id, phase_name, resources=None):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.phase_name = str(phase_name)
+        self.resources = list(resources or [])
+        self.result = None
+
+
+class ControlComputeCompleteEvent(BaseEvent):
+    """Completion of rule evaluation or solver computation on event clock."""
+
+    def __init__(self, id, timestamp, episode_id, optimizer, compute_time=0.0):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.optimizer = str(optimizer)
+        self.compute_time = float(compute_time)
+        self.result = None
+
+
+class ControlCommandApplyEvent(BaseEvent):
+    """Validate and apply an approved control command onto the simulator."""
+
+    def __init__(self, id, timestamp, episode_id, command=None):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.command = dict(command or {})
+        self.result = None
+
+
+class ControlFeedbackEvent(BaseEvent):
+    """Non-blocking human shop-floor feedback and episode archival event."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        episode_id,
+        phase_duration=0.0,
+        resources=None,
+    ):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.phase_duration = float(phase_duration)
+        self.resources = list(resources or [])
         self.result = None
 
 # class OrderUpdateEvent(BaseEvent):

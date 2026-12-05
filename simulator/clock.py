@@ -139,3 +139,19 @@ class SimulationClock:
     def _rebase(self):
         self._anchor_wall_time = self._monotonic()
         self._anchor_simulation_time = self.current_simulation_time
+
+    def __deepcopy__(self, memo):
+        cloned = type(self)(
+            real_time_step=self._real_time_step,
+            speed=self._speed,
+            realtime=self._realtime,
+            monotonic_fn=self._monotonic,
+            sleep_fn=self._sleep,
+        )
+        memo[id(self)] = cloned
+        cloned.current_simulation_time = float(self.current_simulation_time)
+        cloned.is_running = False
+        cloned._anchor_wall_time = None
+        cloned._anchor_simulation_time = None
+        cloned._pause_event = None
+        return cloned

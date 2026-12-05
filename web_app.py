@@ -34,10 +34,17 @@ from simulator.dataset import (
     load_model_additional_text,
 )
 from simulator.event import (
+    ExternalOrderRequestEvent,
     MachineAnomalyEvent,
     OrderCancelEvent,
     OrderInsertEvent,
 )
+from simulator.comparison_service import (
+    PairedComparisonService,
+    summarize_control_episodes,
+)
+from simulator.human_control import ManualControlPolicy
+from simulator.scenario_replay import _build_frozen_job_specs
 from simulator.reoptimization import (
     HLS_OPTION_FIELDS,
     REOPTIMIZATION_API_ENDPOINTS,
@@ -127,6 +134,14 @@ EVENT_FIELDS = (
     "materials_before_recovery",
     "target_materials",
     "kg_summary",
+    "episode_id",
+    "cause_id",
+    "phase_name",
+    "resources",
+    "optimizer",
+    "compute_time",
+    "phase_duration",
+    "request_kind",
 )
 
 
@@ -154,6 +169,9 @@ def serialize_event(event, simulator):
             "disposal_method",
             "insert_source",
             "knowledge_decision",
+            "obsolete_reason",
+            "t_effect",
+            "applied",
         ):
             if key in result:
                 event_data[key] = result[key]
@@ -400,6 +418,14 @@ class DashboardState:
         self.auto_machine_anomaly_count = 0
         self.next_auto_machine_anomaly_time = None
         self.last_auto_machine_anomaly = None
+        self.control_mode = "closed_loop"
+        self.control_state = {
+            "mode": "closed_loop",
+            "episodes": [],
+            "active_episodes": [],
+            "calendar_bookings": {},
+            "summary": summarize_control_episodes([]),
+        }
 
     def prepare(self, speed):
         with self.lock:
@@ -432,6 +458,13 @@ class DashboardState:
             self.auto_machine_anomaly_count = 0
             self.next_auto_machine_anomaly_time = None
             self.last_auto_machine_anomaly = None
+            self.control_state = {
+                "mode": self.control_mode,
+                "episodes": [],
+                "active_episodes": [],
+                "calendar_bookings": {},
+                "summary": summarize_control_episodes([]),
+            }
 
     def set_running(self, simulator):
         with self.lock:
@@ -519,6 +552,8 @@ class DashboardState:
                 "anomaly_handling": {
                     "enabled": self.anomaly_handling_enabled,
                 },
+                "control_mode": self.control_mode,
+                "control": self.control_state,
             }
 
     def _update_simulator(self, simulator):
@@ -641,6 +676,39 @@ class DashboardState:
             self.process_plans = {}
             self.process_machine_states = {}
         self.objectives = dict(getattr(simulator, "objectives", {}))
+        policy = getattr(simulator, "control_policy", None)
+        episodes = (
+            [ep.to_dict() for ep in policy.iter_episodes()]
+            if policy is not None and hasattr(policy, "iter_episodes")
+            else []
+        )
+        active_episodes = [
+            ep
+            for ep in episodes
+            if ep.get("t_closed") is None or ep.get("t_apply") is None
+        ]
+        cal = getattr(policy, "calendar", None)
+        bookings = (
+            {k: list(v) for k, v in cal._bookings.items()}
+            if cal is not None
+            else {}
+        )
+        self.control_state = {
+            "mode": getattr(policy, "mode", None) or self.control_mode,
+            "reoptimization_method": getattr(
+                simulator,
+                "long_failure_reoptimization_method",
+                "Greedy",
+            ),
+            "plan_revision": int(getattr(simulator, "plan_revision", 0)),
+            "human_config": dict(
+                getattr(simulator, "human_control_config", {}) or {}
+            ),
+            "episodes": episodes,
+            "active_episodes": active_episodes,
+            "calendar_bookings": bookings,
+            "summary": summarize_control_episodes(episodes),
+        }
 
 
 class SimulationManager:
@@ -709,7 +777,7 @@ class SimulationManager:
         self.simulator = None
         self.selected_source = None
         self.thread = None
-        self.start_lock = threading.Lock()
+        self.start_lock = threading.RLock()
         self.mutation_lock = threading.RLock()
         self.scheduler_lock = threading.Lock()
         self.scheduler_factory = scheduler_factory
@@ -822,11 +890,86 @@ class SimulationManager:
         self.output_dir = Path(
             tempfile.mkdtemp(prefix="production_simulator_web_")
         )
+        self.control_config = dict(config.get("control") or {})
+        self.human_control_config = dict(config.get("human_control") or {})
+        self.control_mode = str(
+            self.control_config.get("mode", "closed_loop")
+        ).strip().lower()
+        if self.control_mode not in {"closed_loop", "manual"}:
+            self.control_mode = "closed_loop"
+        self.state.control_mode = self.control_mode
+        self.state.control_state["mode"] = self.control_mode
+        self.comparison_service = PairedComparisonService(self.config_path)
 
-    def start(self, dataset_id=None):
+    def get_control_config(self):
+        return {
+            "mode": self.control_mode,
+            "control": dict(self.control_config),
+            "human_control": dict(self.human_control_config),
+            "reoptimization_method": self.long_failure_reoptimization_method,
+        }
+
+    def set_control_config(
+        self,
+        mode=None,
+        time_scale=None,
+        deterministic=None,
+        planner_count=None,
+        stage_coordinator_count=None,
+    ):
+        with self.start_lock:
+            is_running = (
+                self.thread is not None and self.thread.is_alive()
+            )
+            if mode is not None:
+                norm_mode = str(mode).strip().lower()
+                if norm_mode not in {"closed_loop", "manual"}:
+                    raise ValueError(
+                        "control mode must be 'closed_loop' or 'manual'."
+                    )
+                if is_running and norm_mode != self.control_mode:
+                    raise ValueError(
+                        "Cannot switch control mode while simulation is running."
+                    )
+                self.control_mode = norm_mode
+                self.control_config["mode"] = norm_mode
+            if time_scale is not None:
+                if isinstance(time_scale, bool):
+                    raise ValueError("time_scale must be numeric.")
+                ts = float(time_scale)
+                if ts < 0.0:
+                    raise ValueError("time_scale must be non-negative.")
+                self.human_control_config["time_scale"] = ts
+            if deterministic is not None:
+                self.human_control_config["deterministic"] = bool(deterministic)
+            if planner_count is not None:
+                pc = int(planner_count)
+                if pc < 1:
+                    raise ValueError("planner_count must be >= 1.")
+                self.human_control_config["planner_count"] = pc
+            if stage_coordinator_count is not None:
+                sc = int(stage_coordinator_count)
+                if sc < 1:
+                    raise ValueError("stage_coordinator_count must be >= 1.")
+                self.human_control_config["stage_coordinator_count"] = sc
+
+            with self.state.lock:
+                self.state.control_mode = self.control_mode
+                self.state.control_state["mode"] = self.control_mode
+                self.state.control_state["human_config"] = dict(
+                    self.human_control_config
+                )
+        return self.get_control_config()
+
+    def start(self, dataset_id=None, control_mode=None, time_scale=None):
         with self.start_lock:
             if self.thread is not None and self.thread.is_alive():
                 return False
+            if control_mode is not None or time_scale is not None:
+                self.set_control_config(
+                    mode=control_mode,
+                    time_scale=time_scale,
+                )
             if self.reoptimization_animation_timer is not None:
                 self.reoptimization_animation_timer.cancel()
             self.reoptimization_animation_timer = None
@@ -1149,6 +1292,15 @@ class SimulationManager:
             self.simulator.machine_recovery_reoptimizer = (
                 self._reoptimize_after_machine_recovery
             )
+            if self.control_mode == "manual":
+                manual_policy = ManualControlPolicy(
+                    human_config=self.human_control_config,
+                    control_config=self.control_config,
+                    master_seed=int(self.simulator.seed),
+                    scenario_id="live_monitor",
+                    replicate_id=0,
+                )
+                self.simulator.attach_control_policy(manual_policy)
             self.auto_job_submission_triggered = False
             self.auto_job_submission_count = 0
             self.state.auto_job_submission_enabled = (
@@ -1844,6 +1996,47 @@ class SimulationManager:
                     raise ValueError("Simulation must be running to submit a job.")
                 self.state.status = "reoptimizing"
 
+            if getattr(self.simulator, "control_policy", None) is not None:
+                self.simulator.pause()
+                try:
+                    now = self._current_event_timestamp()
+                    job_count = max(3, self.simulator.initial_job_count // 2)
+                    specs = _build_frozen_job_specs(
+                        self.simulator,
+                        ready_base=now,
+                        count=job_count,
+                        rng=random.Random(int(seed)),
+                        priority=1,
+                    )
+                    event = ExternalOrderRequestEvent(
+                        self.simulator.newEventId(),
+                        now,
+                        "insert",
+                        cause_id=f"live_insert:{now:.2f}:{int(seed)}",
+                        seed=int(seed),
+                        order_source=order_source,
+                        job_specs=specs,
+                    )
+                    self._dispatch_current_event(event)
+                    with self.state.lock:
+                        self.state.status = "running"
+                        self.state._update_simulator(self.simulator)
+                    return {
+                        "success": True,
+                        "control_mode": "manual",
+                        "deferred_to_human_workflow": True,
+                        "optimizer": "human_manual_workflow",
+                        "event_id": event.id,
+                        "event_type": type(event).__name__,
+                        "event_timestamp": event.timestamp,
+                    }
+                except Exception:
+                    with self.state.lock:
+                        self.state.status = "running"
+                    raise
+                finally:
+                    self.simulator.resume()
+
             self.simulator.pause()
             try:
                 event = OrderInsertEvent(
@@ -1908,6 +2101,11 @@ class SimulationManager:
 
     def cancel_job(self, job_id):
         """Cancel a Job and publish the updated Job list immediately."""
+        if (
+            self.simulator is not None
+            and getattr(self.simulator, "control_policy", None) is not None
+        ):
+            return self.cancel_jobs([int(job_id)])
         with self.mutation_lock:
             with self.state.lock:
                 if self.simulator is None:
@@ -1959,6 +2157,45 @@ class SimulationManager:
                         "Simulation must be running to cancel jobs."
                     )
                 self.state.status = "reoptimizing"
+
+            if getattr(self.simulator, "control_policy", None) is not None:
+                self.simulator.pause()
+                try:
+                    if not isinstance(job_ids, (list, tuple)) or not job_ids:
+                        raise ValueError("job_ids must be a non-empty list.")
+                    normalized_ids = [int(jid) for jid in job_ids]
+                    now = self._current_event_timestamp()
+                    event = ExternalOrderRequestEvent(
+                        self.simulator.newEventId(),
+                        now,
+                        "cancel",
+                        cause_id=(
+                            f"live_cancel:{now:.2f}:"
+                            + ",".join(str(x) for x in normalized_ids)
+                        ),
+                        job_ids=normalized_ids,
+                        order_source="manual",
+                    )
+                    self._dispatch_current_event(event)
+                    with self.state.lock:
+                        self.state.status = "running"
+                        self.state._update_simulator(self.simulator)
+                    return {
+                        "success": True,
+                        "control_mode": "manual",
+                        "deferred_to_human_workflow": True,
+                        "pending_job_ids": normalized_ids,
+                        "canceled_job_ids": [],
+                        "event_id": event.id,
+                        "event_type": type(event).__name__,
+                        "event_timestamp": event.timestamp,
+                    }
+                except Exception:
+                    with self.state.lock:
+                        self.state.status = "running"
+                    raise
+                finally:
+                    self.simulator.resume()
 
             self.simulator.pause()
             try:
@@ -2126,6 +2363,38 @@ class SimulationManager:
                         "未获取远程知识图谱结果，按设备异常类型匹配处置方式。"
                     ],
                 }
+
+            if getattr(self.simulator, "control_policy", None) is not None:
+                anomaly_event = MachineAnomalyEvent(
+                    self.simulator.newEventId(),
+                    self._current_event_timestamp(),
+                    machine_id,
+                    anomaly,
+                    duration,
+                    disposal_method=disposal_method,
+                    insert_source=insert_source,
+                    knowledge_decision=knowledge_summary,
+                )
+                if kg_summary is not None:
+                    anomaly_event.kg_summary = kg_summary
+                self._dispatch_current_event(anomaly_event)
+                result = anomaly_event.result
+                with self.state.lock:
+                    self.state.status = "running"
+                    self.state._update_simulator(self.simulator)
+                result = {
+                    **result,
+                    "control_mode": "manual",
+                    "deferred_to_human_workflow": True,
+                    "reschedule_method": None,
+                    "disposal_method": disposal_method,
+                    "knowledge_decision": knowledge_summary,
+                    "event_id": anomaly_event.id,
+                    "event_type": type(anomaly_event).__name__,
+                    "event_timestamp": anomaly_event.timestamp,
+                }
+                anomaly_event.result = result
+                return result
 
             if disposal_method == "reoptimize":
                 with self.state.lock:
@@ -3642,6 +3911,65 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if parsed.path == "/api/control/config":
+            self._send_json(self.server.manager.get_control_config())
+            return
+        if parsed.path == "/api/comparison/suite":
+            self._send_json(
+                self.server.manager.comparison_service.get_suite_info()
+            )
+            return
+        if parsed.path == "/api/comparison/saved-screening":
+            try:
+                self._send_json(
+                    self.server.manager.comparison_service.load_saved_screening()
+                )
+            except FileNotFoundError as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=404,
+                )
+            return
+        if parsed.path == "/api/comparison/status":
+            query = parse_qs(parsed.query)
+            job_id = query.get("job_id", [None])[0]
+            try:
+                self._send_json(
+                    self.server.manager.comparison_service.get_job(job_id)
+                )
+            except KeyError as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=404,
+                )
+            return
+        if parsed.path == "/api/comparison/export":
+            query = parse_qs(parsed.query)
+            job_id = query.get("job_id", [None])[0]
+            fmt = query.get("format", ["json"])[0]
+            try:
+                content, ctype, filename = (
+                    self.server.manager.comparison_service.export_job(
+                        job_id=job_id,
+                        fmt=fmt,
+                    )
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{filename}"',
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+            except (KeyError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            return
         self._serve_static(parsed.path)
 
     def do_POST(self):
@@ -3650,12 +3978,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/start":
             try:
                 started = self.server.manager.start(
-                    body.get("dataset_id")
+                    body.get("dataset_id"),
+                    control_mode=body.get("control_mode"),
+                    time_scale=body.get("time_scale"),
                 )
                 self._send_json(
                     {
                         "started": started,
                         "status": self.server.manager.state.status,
+                        "control_mode": self.server.manager.control_mode,
                         "dataset_id": (
                             self.server.manager.selected_source["id"]
                         ),
@@ -4158,6 +4489,40 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json(payload)
+            return
+        if parsed.path == "/api/control/config":
+            try:
+                updated = self.server.manager.set_control_config(
+                    mode=body.get("mode"),
+                    time_scale=body.get("time_scale"),
+                    deterministic=body.get("deterministic"),
+                    planner_count=body.get("planner_count"),
+                    stage_coordinator_count=body.get(
+                        "stage_coordinator_count"
+                    ),
+                )
+                self._send_json({"success": True, **updated})
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            return
+        if parsed.path == "/api/comparison/run":
+            try:
+                job = self.server.manager.comparison_service.start_job(body)
+                self._send_json({"success": True, "job": job})
+            except (TypeError, ValueError, RuntimeError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
             return
         self._send_json({"error": "Not found."}, status=404)
 

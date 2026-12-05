@@ -83,5 +83,29 @@
     "enabled": true,
     "base_url": "http://127.0.0.1:8081",
     "timeout": 2.5
+  },
+  "control": {
+    "mode": "closed_loop",
+    "time_unit": "minute",
+    "rule_compute_time": 0.1,
+    "solve_compute_time": 0.5
+  },
+  "human_control": {
+    "time_scale": 1.0,
+    "deterministic": false,
+    "planner_count": 1,
+    "stage_coordinator_count": 1,
+    "escalation_tardiness_threshold": 30.0,
+    "parameter_source": "de Snoo et al. (2011) IJPR Table 4 & Automotive Andon 4-Tier Escalation (1 sim unit = 1 min)",
+    "phase_durations": {
+      "verify_sudden_fault": [2.0, 3.5, 6.0],
+      "verify_hidden_or_order": [3.5, 7.0, 11.5],
+      "assess_simple": [2.5, 4.5, 7.0],
+      "assess_complex": [4.5, 8.0, 14.0],
+      "coordinate": [5.0, 9.0, 16.0],
+      "decide_release_local": [2.5, 4.5, 8.0],
+      "decide_release_escalation": [7.0, 12.0, 18.0],
+      "feedback": [2.0, 3.5, 5.5]
+    }
   }
 }

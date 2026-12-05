@@ -192,6 +192,12 @@ const elements = {
   materialBoardView: document.querySelector("#material-board-view"),
   kgBoardTab: document.querySelector("#kg-board-tab"),
   kgBoardView: document.querySelector("#kg-board-view"),
+  controlTraceTab: document.querySelector("#control-trace-tab"),
+  controlTraceView: document.querySelector("#control-trace-view"),
+  controlModeSelect: document.querySelector("#control-mode-select"),
+  humanTimeScaleSelect: document.querySelector("#human-time-scale-select"),
+  comparisonViewButton: document.querySelector("#comparison-view-button"),
+  comparisonPage: document.querySelector("#comparison-page"),
   kgModelTab: document.querySelector("#kg-model-tab"),
   kgModelPanel: document.querySelector("#kg-model-panel"),
   anomalyModelTab: document.querySelector("#anomaly-model-tab"),
@@ -517,6 +523,7 @@ function resetView() {
   elements.timelineBody.scrollTop = 0;
   setDashboardTab(app.activeTab);
   window.KGPanel?.reset?.();
+  window.ControlComparison?.resetLiveTrace?.();
 }
 
 function setDashboardTab(tab) {
@@ -525,12 +532,14 @@ function setDashboardTab(tab) {
     "machine-board",
     "material-board",
     "kg-board",
+    "control-trace",
   ]);
   app.activeTab = validTabs.has(tab) ? tab : "schedule";
   const showingSchedule = app.activeTab === "schedule";
   const showingMachineBoard = app.activeTab === "machine-board";
   const showingMaterialBoard = app.activeTab === "material-board";
   const showingKgBoard = app.activeTab === "kg-board";
+  const showingControlTrace = app.activeTab === "control-trace";
   elements.scheduleView.classList.toggle("hidden", !showingSchedule);
   elements.machineBoardView.classList.toggle(
     "hidden",
@@ -541,6 +550,7 @@ function setDashboardTab(tab) {
     !showingMaterialBoard,
   );
   elements.kgBoardView?.classList.toggle("hidden", !showingKgBoard);
+  elements.controlTraceView?.classList.toggle("hidden", !showingControlTrace);
   elements.scheduleTab.classList.toggle("active", showingSchedule);
   elements.machineBoardTab.classList.toggle(
     "active",
@@ -551,6 +561,7 @@ function setDashboardTab(tab) {
     showingMaterialBoard,
   );
   elements.kgBoardTab?.classList.toggle("active", showingKgBoard);
+  elements.controlTraceTab?.classList.toggle("active", showingControlTrace);
   elements.scheduleTab.setAttribute(
     "aria-selected",
     String(showingSchedule),
@@ -567,6 +578,10 @@ function setDashboardTab(tab) {
     "aria-selected",
     String(showingKgBoard),
   );
+  elements.controlTraceTab?.setAttribute(
+    "aria-selected",
+    String(showingControlTrace),
+  );
   if (showingMachineBoard) {
     syncDetectionWithSimulation(app.status);
     window.requestAnimationFrame(() => {
@@ -577,6 +592,8 @@ function setDashboardTab(tab) {
     renderMaterialInventoryBoard();
   } else if (showingKgBoard) {
     window.KGPanel?.onTabActivated?.(app.activeProcessId);
+  } else if (showingControlTrace) {
+    window.ControlComparison?.onTraceTabActivated?.();
   }
 }
 
@@ -2841,21 +2858,35 @@ function knowledgeGraphPropertyLabel(key) {
 }
 
 function setActivePage(page) {
-  const normalized = page === "model-test" ? "model-test" : "monitor";
+  const normalized =
+    page === "model-test"
+      ? "model-test"
+      : page === "comparison"
+        ? "comparison"
+        : "monitor";
   app.activePage = normalized;
   const showingModelTest = normalized === "model-test";
-  elements.monitorPage.classList.toggle("hidden", showingModelTest);
+  const showingComparison = normalized === "comparison";
+  const showingMonitor = normalized === "monitor";
+  elements.monitorPage.classList.toggle("hidden", !showingMonitor);
   elements.modelTestPage.classList.toggle("hidden", !showingModelTest);
+  elements.comparisonPage?.classList.toggle("hidden", !showingComparison);
   elements.topbar.classList.toggle("model-test-mode", showingModelTest);
-  elements.monitorViewButton.classList.toggle("active", !showingModelTest);
+  elements.topbar.classList.toggle("comparison-mode", showingComparison);
+  elements.monitorViewButton.classList.toggle("active", showingMonitor);
   elements.modelTestViewButton.classList.toggle("active", showingModelTest);
+  elements.comparisonViewButton?.classList.toggle("active", showingComparison);
   elements.monitorViewButton.setAttribute(
     "aria-selected",
-    String(!showingModelTest),
+    String(showingMonitor),
   );
   elements.modelTestViewButton.setAttribute(
     "aria-selected",
     String(showingModelTest),
+  );
+  elements.comparisonViewButton?.setAttribute(
+    "aria-selected",
+    String(showingComparison),
   );
   if (showingModelTest) {
     if (elements.anomalyDialog.open) {
@@ -2872,11 +2903,23 @@ function setActivePage(page) {
     });
     return;
   }
+  if (showingComparison) {
+    if (elements.anomalyDialog.open) {
+      elements.anomalyDialog.close();
+    }
+    if (elements.cancelJobsDialog.open) {
+      elements.cancelJobsDialog.close();
+    }
+    window.ControlComparison?.onPageActivated?.();
+    return;
+  }
   window.requestAnimationFrame(() => {
     resizeMachineCharts();
     renderMachineDetectionCharts();
     if (app.activeTab === "kg-board") {
       window.KGPanel?.onTabActivated?.(app.activeProcessId);
+    } else if (app.activeTab === "control-trace") {
+      window.ControlComparison?.onTraceTabActivated?.();
     }
   });
 }
@@ -6570,6 +6613,7 @@ function applySnapshot(snapshot) {
     elements.errorBanner.textContent = snapshot.error;
   }
   window.KGPanel?.syncMachineStates?.(snapshot);
+  window.ControlComparison?.syncLiveSnapshot?.(snapshot);
 }
 
 async function poll() {
@@ -6609,7 +6653,11 @@ async function startSimulation() {
     const response = await fetch("/api/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dataset_id: datasetId }),
+      body: JSON.stringify({
+        dataset_id: datasetId,
+        control_mode: elements.controlModeSelect?.value || "closed_loop",
+        time_scale: Number(elements.humanTimeScaleSelect?.value || 1.0),
+      }),
     });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
@@ -7004,6 +7052,10 @@ elements.kgBoardTab?.addEventListener(
   "click",
   () => setDashboardTab("kg-board"),
 );
+elements.controlTraceTab?.addEventListener(
+  "click",
+  () => setDashboardTab("control-trace"),
+);
 elements.startButton.addEventListener("click", startSimulation);
 elements.autoJobSubmit.addEventListener(
   "change",
@@ -7024,6 +7076,10 @@ elements.monitorViewButton.addEventListener(
 elements.modelTestViewButton.addEventListener(
   "click",
   () => setActivePage("model-test"),
+);
+elements.comparisonViewButton?.addEventListener(
+  "click",
+  () => setActivePage("comparison"),
 );
 elements.anomalyModelTab.addEventListener(
   "click",
@@ -7169,6 +7225,7 @@ window.addEventListener("resize", () => {
   resizeMachineCharts();
   resizeHlsGanttChart();
   resizeAnomalyTestCharts();
+  window.ControlComparison?.resizeCharts?.();
 });
 elements.timelineBody.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "PageDown") {

@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/kg_panel.css">
+  <link rel="stylesheet" href="/control_comparison.css">
 </head>
 <body>
   <header class="topbar">
@@ -30,6 +31,14 @@
             aria-selected="false"
           >
             模型测试
+          </button>
+          <button
+            id="comparison-view-button"
+            class="page-switch-button"
+            type="button"
+            aria-selected="false"
+          >
+            效率对比评估
           </button>
         </nav>
       </div>
@@ -101,6 +110,26 @@
     <button id="reoptimize-button" class="secondary-button" type="button" disabled>
       执行重调度
     </button>
+    <label class="control-mode-picker" for="control-mode-select">
+      管控模式
+    </label>
+    <select id="control-mode-select" aria-label="选择管控模式">
+      <option value="closed_loop" selected>闭环管控</option>
+      <option value="manual">人工管控</option>
+    </select>
+    <label
+      id="human-time-scale-wrap"
+      class="human-scale-picker hidden"
+      for="human-time-scale-select"
+    >
+      人工倍率
+      <select id="human-time-scale-select" aria-label="选择人工响应倍率">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2.0x</option>
+      </select>
+    </label>
     <button id="pause-button" class="secondary-button pause-button" type="button" disabled>
       暂停
     </button>
@@ -213,6 +242,16 @@
               aria-controls="kg-board-view"
             >
               推理知识图谱
+            </button>
+            <button
+              id="control-trace-tab"
+              class="view-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="control-trace-view"
+            >
+              管控流程追踪
             </button>
           </div>
           <div id="clock-readout" class="clock-readout">T+0000</div>
@@ -356,6 +395,34 @@
             <div id="kg-sop-section" class="kg-drawer-card hidden"></div>
             <div id="kg-node-inspector" class="kg-drawer-card hidden"></div>
           </aside>
+        </div>
+      </div>
+
+      <div
+        id="control-trace-view"
+        class="control-trace-view hidden"
+        role="tabpanel"
+        aria-labelledby="control-trace-tab"
+      >
+        <div id="control-trace-summary" class="control-trace-summary"></div>
+        <div class="control-trace-body">
+          <div class="trace-episodes-pane">
+            <div class="trace-pane-title">
+              <span>5 阶段处置事件与响应时序</span>
+              <span id="trace-episode-count" class="count-badge">0 条</span>
+            </div>
+            <div id="trace-episodes-list">
+              <div class="empty-state">等待运行开始</div>
+            </div>
+          </div>
+          <div class="trace-resources-pane">
+            <div class="trace-pane-title">
+              <span>计划员与工艺协调员有限资源队列</span>
+            </div>
+            <div id="trace-resources-list">
+              <div class="empty-state">人工资源日历仅在“人工管控”模式下启用。</div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -892,6 +959,216 @@
     </section>
   </main>
 
+  <main id="comparison-page" class="comparison-page page-view hidden">
+    <section class="cmp-panel">
+      <div class="cmp-header-row">
+        <div class="cmp-title-block">
+          <h2>闭环管控 vs 传统人工管控效率对比评估</h2>
+          <p>严格遵循相同初始快照、同源外部扰动与统一离散事件时钟（指标 1.1 配对评测机制）</p>
+        </div>
+        <div class="cmp-config-badges">
+          <span id="cmp-badge-reopt" class="cmp-badge">重调度策略: Greedy</span>
+          <span class="cmp-badge">时间标尺: 1 单位 = 1 分钟</span>
+          <span id="cmp-badge-source" class="cmp-badge">依据: de Snoo et al. (2011) &amp; Andon</span>
+        </div>
+      </div>
+
+      <div class="cmp-controls-grid">
+        <label class="cmp-field">
+          <span>评估方式</span>
+          <select id="cmp-run-mode">
+            <option value="suite" selected>标准冻结套件 (benchmark_suite_v1)</option>
+            <option value="single">单算例快速配对</option>
+          </select>
+        </label>
+
+        <div id="cmp-single-box" class="cmp-single-box hidden">
+          <div class="cmp-controls-grid">
+            <label class="cmp-field">
+              <span>算例</span>
+              <select id="cmp-dataset-select"></select>
+            </label>
+            <label class="cmp-field">
+              <span>扰动场景</span>
+              <select id="cmp-scenario-select"></select>
+            </label>
+            <label class="cmp-field">
+              <span>随机种子</span>
+              <input id="cmp-seed-input" type="number" value="42" min="0" max="999999">
+            </label>
+          </div>
+        </div>
+
+        <label class="cmp-field">
+          <span>重复次数 (S1–S4)</span>
+          <input id="cmp-replicates" type="number" value="1" min="1" max="5">
+        </label>
+
+        <label class="cmp-field">
+          <span>人工倍率</span>
+          <select id="cmp-time-scale">
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1.0x (实证基准)</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </label>
+
+        <label class="cmp-field">
+          <span>人工耗时采样</span>
+          <select id="cmp-sampling-mode">
+            <option value="stochastic" selected>三角随机 (CRN配对)</option>
+            <option value="deterministic">确定性均值期望</option>
+          </select>
+        </label>
+
+        <div class="cmp-checkbox-group">
+          <label>
+            <input id="cmp-opt-sensitivity" type="checkbox">
+            <span>敏感性扫描 (0.5x–2.0x)</span>
+          </label>
+          <label>
+            <input id="cmp-opt-ablation" type="checkbox">
+            <span>2×2 消融 (M1/M2/A1/A2)</span>
+          </label>
+        </div>
+
+        <div class="cmp-actions">
+          <button id="cmp-run-button" type="button">开始配对评估</button>
+          <button id="cmp-load-saved-button" class="secondary-button" type="button">
+            加载历史筛选结果
+          </button>
+          <button id="cmp-export-json" class="secondary-button cmp-mini-btn" type="button" disabled>
+            导出 JSON
+          </button>
+          <button id="cmp-export-csv" class="secondary-button cmp-mini-btn" type="button" disabled>
+            导出 CSV
+          </button>
+          <button id="cmp-export-md" class="secondary-button cmp-mini-btn" type="button" disabled>
+            导出 Markdown
+          </button>
+        </div>
+      </div>
+
+      <div id="cmp-suite-box" class="cmp-suite-box">
+        <div class="cmp-suite-toolbar">
+          <span id="cmp-suite-selected-count">已选 0 / 0 个场景</span>
+          <div class="cmp-suite-toolbar-actions">
+            <button id="cmp-suite-select-all" class="secondary-button cmp-mini-btn" type="button">
+              全选套件场景
+            </button>
+            <button id="cmp-suite-clear" class="secondary-button cmp-mini-btn" type="button">
+              清空选择
+            </button>
+          </div>
+        </div>
+        <div id="cmp-suite-checklist" class="cmp-suite-checklist"></div>
+      </div>
+
+      <div class="cmp-progress-wrap">
+        <span id="cmp-status-pill" class="status-pill idle">待命</span>
+        <div class="cmp-progress-track">
+          <div id="cmp-progress-fill" class="cmp-progress-fill"></div>
+        </div>
+        <span id="cmp-progress-text" class="trace-ep-meta">请选择套件或算例后点击“开始配对评估”</span>
+      </div>
+    </section>
+
+    <section class="cmp-kpi-grid">
+      <div class="cmp-kpi-card">
+        <div class="cmp-kpi-label">层级平均效率提升 η (S1–S4)</div>
+        <div class="cmp-kpi-value-row">
+          <strong id="cmp-kpi-eta" class="cmp-kpi-value">--</strong>
+          <span id="cmp-kpi-eta-badge" class="cmp-badge">目标 ≥25%</span>
+        </div>
+        <div class="cmp-kpi-sub">公式：η = (T_H − T_A) / T_H × 100%</div>
+      </div>
+      <div class="cmp-kpi-card">
+        <div class="cmp-kpi-label">传统人工平均完工 T_H</div>
+        <div class="cmp-kpi-value-row">
+          <strong id="cmp-kpi-th" class="cmp-kpi-value">--</strong>
+        </div>
+        <div class="cmp-kpi-sub">5 阶段人因串口 + 有限资源排队</div>
+      </div>
+      <div class="cmp-kpi-card">
+        <div class="cmp-kpi-label">闭环管控平均完工 T_A</div>
+        <div class="cmp-kpi-value-row">
+          <strong id="cmp-kpi-ta" class="cmp-kpi-value">--</strong>
+        </div>
+        <div class="cmp-kpi-sub">秒级感知融合与全局重调度协同</div>
+      </div>
+      <div class="cmp-kpi-card">
+        <div class="cmp-kpi-label">独立因果与可行性审计</div>
+        <div class="cmp-kpi-value-row">
+          <strong id="cmp-kpi-audit" class="cmp-kpi-value">--</strong>
+        </div>
+        <div class="cmp-kpi-sub">Cmax 复算 · 零重叠 · 零穿越 · 零负库存</div>
+      </div>
+    </section>
+
+    <section class="cmp-charts-grid">
+      <div class="cmp-panel cmp-chart-card">
+        <div class="cmp-chart-head">
+          <h3>完工时间 T_H vs T_A 与效率提升 η (%)</h3>
+        </div>
+        <div id="cmp-main-chart" class="cmp-chart-canvas"></div>
+      </div>
+
+      <div class="cmp-panel cmp-chart-card">
+        <div class="cmp-chart-head">
+          <h3>机制拆解与敏感性分析</h3>
+          <div class="cmp-subtab-group">
+            <button class="cmp-subtab-btn active" type="button" data-mode="phases">
+              5阶段拆解
+            </button>
+            <button class="cmp-subtab-btn" type="button" data-mode="sensitivity">
+              敏感性曲线
+            </button>
+            <button class="cmp-subtab-btn" type="button" data-mode="ablation">
+              2×2 消融
+            </button>
+          </div>
+        </div>
+        <div id="cmp-detail-chart" class="cmp-chart-canvas"></div>
+      </div>
+    </section>
+
+    <section class="cmp-bottom-grid">
+      <div class="cmp-panel">
+        <div class="cmp-chart-head" style="margin-bottom:10px;">
+          <h3>配对评测明细（点击行可查看逐事件人工 5 阶段流水）</h3>
+        </div>
+        <div class="cmp-table-wrap">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th>算例</th>
+                <th>场景</th>
+                <th>rep</th>
+                <th>基准 T_ref</th>
+                <th>T_H (人工)</th>
+                <th>T_A (闭环)</th>
+                <th>ΔCmax</th>
+                <th>η (%)</th>
+                <th>审计</th>
+              </tr>
+            </thead>
+            <tbody id="cmp-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="cmp-panel">
+        <div class="cmp-chart-head" style="margin-bottom:10px;">
+          <h3>选中场次处置事件流水</h3>
+        </div>
+        <div id="cmp-episode-drawer" class="cmp-drawer-list">
+          <div class="empty-state">尚未选中对比记录。</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
   <dialog
     id="anomaly-dialog"
     class="cancel-dialog anomaly-dialog"
@@ -994,5 +1271,6 @@
   <script src="/vendor/echarts.min.js"></script>
   <script src="/app.js"></script>
   <script src="/kg_panel.js"></script>
+  <script src="/control_comparison.js"></script>
 </body>
 </html>
