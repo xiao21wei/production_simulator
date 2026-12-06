@@ -30,6 +30,11 @@ from simulator.event import (
     MachineRecoveryEvent,
     OrderInsertEvent,
 )
+from simulator.human_control import (
+    ManualControlWorkflow,
+    default_manual_control_config,
+    validate_manual_control_config,
+)
 from simulator.simulator import Simulator
 
 
@@ -98,6 +103,7 @@ def default_comparison_config(default_dataset_id=None):
             "jobs_per_order_min": 1,
             "jobs_per_order_max": 5,
         },
+        "manual_control": default_manual_control_config(),
         "closed_loop": {
             "initial_scheduling_method": "Greedy",
             "order_anomaly_method": "Greedy",
@@ -348,6 +354,10 @@ def validate_comparison_config(config):
     if hls_time <= 0 or lns_time <= 0:
         raise ValueError("HLS and LNS time budgets must be positive.")
 
+    manual_control = validate_manual_control_config(
+        config.get("manual_control")
+    )
+
     config.update(
         {
             "seed": seed,
@@ -355,6 +365,7 @@ def validate_comparison_config(config):
             "anomaly_seed": anomaly_seed,
             "dataset_ids": dataset_ids,
             "initial_schedule_strategy": initial_schedule_strategy,
+            "manual_control": manual_control,
             "scenario": {
                 "order_anomaly": order_anomaly,
                 "equipment_anomaly": equipment_anomaly,
@@ -472,6 +483,45 @@ def aggregate_comparison_results(results):
         }
 
     manual_summary = aggregate_mode(manual_results)
+    workflow_entries = [
+        res.get("manual_workflow")
+        for res in manual_results
+        if isinstance(res.get("manual_workflow"), dict)
+    ]
+    if workflow_entries:
+        delays = [
+            float(entry["avg_decision_delay"])
+            for entry in workflow_entries
+            if int(entry.get("episode_count", 0)) > 0
+        ]
+        waits = [
+            float(entry["avg_queue_wait"])
+            for entry in workflow_entries
+            if int(entry.get("episode_count", 0)) > 0
+        ]
+        manual_summary["manual_workflow"] = {
+            "enabled": any(bool(entry.get("enabled")) for entry in workflow_entries),
+            "planner_count": workflow_entries[0].get("planner_count", 1),
+            "stage_coordinator_count": workflow_entries[0].get(
+                "stage_coordinator_count", 1
+            ),
+            "phase_durations": dict(workflow_entries[0].get("phase_durations", {})),
+            "episode_count": sum(
+                int(entry.get("episode_count", 0)) for entry in workflow_entries
+            ),
+            "obsolete_count": sum(
+                int(entry.get("obsolete_count", 0)) for entry in workflow_entries
+            ),
+            "merged_count": sum(
+                int(entry.get("merged_count", 0)) for entry in workflow_entries
+            ),
+            "avg_decision_delay": (
+                round(sum(delays) / len(delays), 3) if delays else 0.0
+            ),
+            "avg_queue_wait": (
+                round(sum(waits) / len(waits), 3) if waits else 0.0
+            ),
+        }
     closed_summary = aggregate_mode(closed_results)
     baseline_manual_makespans = [
         float(
@@ -614,6 +664,7 @@ def aggregate_comparison_results(results):
             ),
         },
         "anomaly_plans": anomaly_plans,
+        "manual_control": successful[0].get("manual_control", {}),
         "closed_loop_config": successful[0].get(
             "closed_loop_config",
             {},
@@ -842,6 +893,9 @@ class ManagementEfficiencyRunner:
             manual_methods,
             "Greedy",
             event_plan=event_plan,
+            use_manual_workflow=bool(
+                config.get("manual_control", {}).get("enabled", True)
+            ),
             progress_callback=report,
             progress_range=(
                 50 if cached_anomaly_events else 42,
@@ -872,6 +926,7 @@ class ManagementEfficiencyRunner:
             "success": True,
             "scenario": config["scenario"],
             "test_mode": config["test_mode"],
+            "manual_control": config.get("manual_control", {}),
             "closed_loop_config": configured_closed_loop,
             "applied_rescheduling_methods": closed_methods,
             "anomaly_seed": int(config["anomaly_seed"]),
@@ -897,6 +952,7 @@ class ManagementEfficiencyRunner:
         long_failure_method,
         event_plan=None,
         include_schedule=True,
+        use_manual_workflow=False,
         progress_callback=None,
         progress_range=(0, 100),
         progress_stage="运行管控场景",
@@ -949,6 +1005,166 @@ class ManagementEfficiencyRunner:
         simulator.machine_recovery_reoptimizer = (
             manager._reoptimize_after_machine_recovery
         )
+        reoptimization_calls = []
+        event_timeline = []
+        manual_workflow = None
+        if use_manual_workflow:
+            def execute_manual_action(sim, episode, now):
+                action = episode.action_type
+                payload = episode.payload
+                now = float(now)
+
+                def _record_manual_greedy_reopt(trigger_name):
+                    self._unblock_all_stages(sim)
+                    assignments = sim._greedyUnfinishedAssignments()
+                    reopt_result = {}
+                    if assignments:
+                        reopt_result = self._apply_all_process_assignments(
+                            manager,
+                            assignments,
+                            current_time=now,
+                            clamp_new_transport_to_now=True,
+                        )
+                    trigger_event_id = payload.get("trigger_event_id")
+                    if trigger_name == "equipment_recovery":
+                        trigger_event_id = payload.get(
+                            "recovery_trigger_event_id", trigger_event_id
+                        )
+                    reoptimization_calls.append(
+                        {
+                            "method": "Greedy",
+                            "config": {},
+                            "process_id": 0,
+                            "process_ids": [1, 2, 3, 4],
+                            "merged": True,
+                            "phase": "anomaly",
+                            "trigger": trigger_name,
+                            "timestamp": (
+                                payload.get("trigger_timestamp", now)
+                                if trigger_event_id is not None
+                                else now
+                            ),
+                            "applied_timestamp": now,
+                            "trigger_event_id": trigger_event_id,
+                            "episode_id": episode.episode_id,
+                            "manual_delayed": True,
+                        }
+                    )
+                    return reopt_result
+
+                if action == "no_action":
+                    return {"applied": False}
+
+                if action in {"wait", "degraded_continue"}:
+                    m_id = int(payload["machine_id"])
+                    mach = sim.machines[m_id]
+                    if mach.machine_status not in {
+                        "failed",
+                        "repairing",
+                        "degraded",
+                    }:
+                        return {
+                            "applied": False,
+                            "obsolete_reason": "machine_recovered_before_decision",
+                        }
+                    return {"applied": True}
+
+                if action == "migrate":
+                    m_id = int(payload["machine_id"])
+                    mach = sim.machines[m_id]
+                    if mach.machine_status not in {"failed", "repairing"}:
+                        return {
+                            "applied": False,
+                            "obsolete_reason": "machine_recovered_before_decision",
+                        }
+                    mig = sim.migrateInterruptedTasksSPT(
+                        m_id,
+                        payload.get("interrupted_task_keys", []),
+                        now,
+                        payload.get("recovery_time"),
+                    )
+                    self._recalculate_unfinished_times(
+                        manager,
+                        current_time=now,
+                        injected_events=[
+                            {
+                                "machine_id": m_id,
+                                "disposal_method": "migrate",
+                                "recovery_time": payload.get("recovery_time"),
+                            }
+                        ],
+                        clamp_new_transport_to_now=True,
+                    )
+                    return {"applied": True, "migrated": mig.get("moved", [])}
+
+                if action == "long_failure_reoptimize":
+                    m_id = int(payload["machine_id"])
+                    mach = sim.machines[m_id]
+                    if mach.machine_status not in {"failed", "repairing"}:
+                        return {
+                            "applied": False,
+                            "obsolete_reason": "machine_recovered_before_decision",
+                        }
+                    unavailable = {
+                        m.machine_id
+                        for m in sim.machines
+                        if m.machine_status in {"failed", "repairing"}
+                    }
+                    for job in sim.jobs:
+                        if job.is_canceled or job.job_id in sim.pending_manual_order_jobs:
+                            continue
+                        for task in job.tasks:
+                            if (
+                                task.status in {"pending", "scheduled"}
+                                and task.assigned_machine == m_id
+                                and any(c not in unavailable for c in task.eligible_machines)
+                            ):
+                                task.ready_not_before = None
+                    sim.deferUnavailableTasks(current_time=now)
+                    res = _record_manual_greedy_reopt("equipment_anomaly")
+                    return {"applied": True, **res}
+
+                if action == "recovery_reoptimize":
+                    res = _record_manual_greedy_reopt("equipment_recovery")
+                    return {"applied": True, **res}
+
+                if action == "order_insert":
+                    job_ids = list(payload.get("job_ids", []))
+                    sim.releasePendingManualOrderJobs(job_ids, now)
+                    res = _record_manual_greedy_reopt("order_insert")
+                    return {"applied": True, "released_job_ids": job_ids, **res}
+
+                if action == "material_replenishment":
+                    waiting = list(payload.get("waiting_tasks", []))
+                    any_dispatched = False
+                    last_reason = None
+                    for item in waiting:
+                        d_res = sim.dispatchApprovedMaterialReplenishment(
+                            item["job_id"],
+                            item["operation_id"],
+                            item["machine_id"],
+                            now,
+                        )
+                        if d_res.get("dispatched"):
+                            any_dispatched = True
+                        elif d_res.get("obsolete_reason"):
+                            last_reason = d_res.get("obsolete_reason")
+                    if not any_dispatched:
+                        return {
+                            "applied": False,
+                            "obsolete_reason": (
+                                last_reason or "stock_recovered_before_decision"
+                            ),
+                        }
+                    return {"applied": True}
+
+                return {"applied": False}
+
+            manual_workflow = ManualControlWorkflow(
+                config=config.get("manual_control"),
+                action_executor=execute_manual_action,
+            )
+            simulator.manual_control_workflow = manual_workflow
         manager.simulator = simulator
         manager.state.selected_dataset = {
             "id": source["id"],
@@ -966,8 +1182,6 @@ class ManagementEfficiencyRunner:
                 }
             )
 
-        reoptimization_calls = []
-        event_timeline = []
         manager._management_trigger_context = None
         original_reoptimize = manager.reoptimize_command
 
@@ -1194,6 +1408,8 @@ class ManagementEfficiencyRunner:
             "inserted_order_specs": [],
             "equipment_model_checks": [],
             "cached_anomaly_applications": [],
+            "event_counts": event_counts,
+            "event_timeline": event_timeline,
         }
         self._run_scenario(
             manager,
@@ -1320,6 +1536,9 @@ class ManagementEfficiencyRunner:
             "order_cancel_count": event_counts.get(
                 "OrderCancelEvent",
                 0,
+            ),
+            "manual_workflow": (
+                manual_workflow.summary() if manual_workflow is not None else None
             ),
             "runtime_seconds": elapsed,
         }
@@ -1836,7 +2055,9 @@ class ManagementEfficiencyRunner:
     @staticmethod
     def _unblock_all_stages(simulator):
         for job in simulator.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in getattr(
+                simulator, "pending_manual_order_jobs", ()
+            ):
                 continue
             for task in job.tasks:
                 if task.status == "blocked":
@@ -1848,6 +2069,7 @@ class ManagementEfficiencyRunner:
         manager,
         assignments,
         current_time,
+        clamp_new_transport_to_now=False,
     ):
         """Apply one combined assignment map to every process uniformly."""
         cls._unblock_all_stages(manager.simulator)
@@ -1855,6 +2077,7 @@ class ManagementEfficiencyRunner:
             assignments,
             current_time=current_time,
             stage_ids=None,
+            clamp_new_transport_to_now=clamp_new_transport_to_now,
         )
         with manager.state.lock:
             manager.state.plan = [
@@ -1872,6 +2095,7 @@ class ManagementEfficiencyRunner:
         manager,
         current_time,
         injected_events,
+        clamp_new_transport_to_now=False,
     ):
         """Apply type-specific downtime constraints without changing methods."""
         simulator = manager.simulator
@@ -1921,7 +2145,9 @@ class ManagementEfficiencyRunner:
         ):
             assignments.setdefault(key, machine_id)
         for job in simulator.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in getattr(
+                simulator, "pending_manual_order_jobs", ()
+            ):
                 continue
             for task in job.tasks:
                 if task.status not in {"pending", "scheduled"}:
@@ -1952,6 +2178,7 @@ class ManagementEfficiencyRunner:
             preserve_unavailable_assignments=True,
             respect_ready_not_before=True,
             defer_unavailable=True,
+            clamp_new_transport_to_now=clamp_new_transport_to_now,
         )
         with manager.state.lock:
             manager.state.plan = [
@@ -2370,7 +2597,7 @@ class ManagementEfficiencyRunner:
     ):
         action = scheduled_event["type"]
         simulator = manager.simulator
-        scenario = config["scenario"]
+        workflow = getattr(simulator, "manual_control_workflow", None)
         if action == "order_insert":
             event_seed = int(
                 scheduled_event.get(
@@ -2378,6 +2605,56 @@ class ManagementEfficiencyRunner:
                     int(config["seed"]) + len(state["inserted_order_ids"]),
                 )
             )
+            if workflow is not None:
+                now = float(simulator.curr_time)
+                order_event = OrderInsertEvent(
+                    simulator.newEventId(),
+                    now,
+                    seed=event_seed,
+                    source="manual",
+                    reschedule=False,
+                    job_count=int(scheduled_event["job_count"]),
+                )
+                staged = simulator.stageOrderInsertForManualApproval(
+                    current_time=now,
+                    seed=event_seed,
+                    order_source="manual",
+                    job_count=int(scheduled_event["job_count"]),
+                )
+                order_event.order_id = staged.get("order_id")
+                order_event.job_ids = list(staged.get("job_ids", []))
+                order_event.job_count = int(staged.get("job_count", 0))
+                order_event.result = staged
+                state["event_counts"][type(order_event).__name__] += 1
+                state["event_timeline"].append(
+                    {
+                        "event_id": int(order_event.id),
+                        "timestamp": now,
+                        "trigger": "order_insert",
+                        "details": {
+                            "order_source": order_event.order_source,
+                            "order_id": order_event.order_id,
+                            "job_count": order_event.job_count,
+                            "job_ids": list(order_event.job_ids),
+                        },
+                    }
+                )
+                order_id = staged.get("order_id")
+                if order_id is not None:
+                    state["inserted_order_ids"].append(order_id)
+                state["inserted_order_specs"].append(
+                    {
+                        "time": now,
+                        "order_id": order_id,
+                        "job_count": int(staged.get("job_count", 0)),
+                        "job_ids": list(staged.get("job_ids", [])),
+                    }
+                )
+                staged["trigger_event_id"] = int(order_event.id)
+                staged["trigger_timestamp"] = now
+                workflow.on_order_insert(simulator, staged, now)
+                return
+
             result = manager.submit_random_jobs(
                 seed=event_seed,
                 order_source="manual",
@@ -2398,6 +2675,76 @@ class ManagementEfficiencyRunner:
             return
         if action == "cached_equipment_anomaly":
             reoptimization_count_before = len(reoptimization_calls)
+            if workflow is not None:
+                now = float(simulator.curr_time)
+                machine_id = int(scheduled_event["machine_id"])
+                mach_before = simulator.machines[machine_id]
+                if mach_before.machine_status in {"failed", "repairing"}:
+                    state["cached_anomaly_applications"].append(
+                        {
+                            **dict(scheduled_event),
+                            "applied": False,
+                            "reason": "active_anomaly",
+                        }
+                    )
+                    return
+                anom_event = MachineAnomalyEvent(
+                    simulator.newEventId(),
+                    now,
+                    machine_id,
+                    scheduled_event["anomaly_type"],
+                    int(scheduled_event["duration"]),
+                    disposal_method=scheduled_event["disposal_method"],
+                    insert_source="detection",
+                )
+                try:
+                    simulator.handleEvent(anom_event)
+                except ValueError as exc:
+                    if "already has an active anomaly" in str(exc):
+                        state["cached_anomaly_applications"].append(
+                            {
+                                **dict(scheduled_event),
+                                "applied": False,
+                                "reason": "active_anomaly",
+                            }
+                        )
+                        return
+                    raise
+                result = dict(anom_event.result or {})
+                time_recalculated = False
+                disposal = result.get("disposal_method")
+                if disposal in {"wait", "migrate", "reoptimize"}:
+                    recalculated = self._recalculate_unfinished_times(
+                        manager,
+                        current_time=now,
+                        injected_events=[
+                            {
+                                "machine_id": machine_id,
+                                "disposal_method": "wait",
+                                "recovery_time": result.get("recovery_time"),
+                            }
+                        ],
+                    )
+                    time_recalculated = bool(recalculated.get("applied"))
+                result["trigger_event_id"] = int(anom_event.id)
+                result["trigger_timestamp"] = now
+                workflow.on_machine_anomaly(simulator, result, now)
+                state["cached_anomaly_applications"].append(
+                    {
+                        **dict(scheduled_event),
+                        "applied": True,
+                        "reoptimization_triggered": False,
+                        "time_recalculated": time_recalculated,
+                        "result": {
+                            "event_id": int(anom_event.id),
+                            "machine_status": result.get("machine_status"),
+                            "recovery_time": result.get("recovery_time"),
+                            "disposal_method": disposal,
+                        },
+                    }
+                )
+                return
+
             try:
                 result = manager.handle_machine_anomaly(
                     int(scheduled_event["machine_id"]),
@@ -2464,7 +2811,7 @@ class ManagementEfficiencyRunner:
             return
         if action == "equipment_detection":
             process_id = int(scheduled_event["process_id"])
-            _, machine_count = _process_machine_range(
+            machine_offset, machine_count = _process_machine_range(
                 simulator,
                 process_id,
             )
@@ -2482,6 +2829,117 @@ class ManagementEfficiencyRunner:
                     f"(process_id={process_id}, t={model_time}): {exc}"
                 ) from exc
             predictions = prediction.get("predictions", [])
+            if workflow is not None:
+                now = float(simulator.curr_time)
+                injected_machine_ids = []
+                injected_events = []
+                handled_local_ids = set()
+                for item in predictions:
+                    if not isinstance(item, dict) or not item.get("is_alarm"):
+                        continue
+                    try:
+                        local_id = int(item.get("machine_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if local_id in handled_local_ids:
+                        continue
+                    machine_id = machine_offset + local_id
+                    if not 0 <= machine_id < len(simulator.machines):
+                        continue
+                    mach = simulator.machines[machine_id]
+                    if (
+                        mach.anomaly_type is not None
+                        or mach.machine_status in {"failed", "repairing", "degraded"}
+                    ):
+                        continue
+                    handled_local_ids.add(local_id)
+                    raw_type = item.get("anomaly_type")
+                    try:
+                        anomaly = MachineAnomalyType.normalize(raw_type)
+                    except (TypeError, ValueError):
+                        rng = random.Random(
+                            int(config["anomaly_seed"])
+                            + model_time * 104729
+                            + machine_id * 1000003
+                        )
+                        anomaly = rng.choice(list(MachineAnomalyType))
+                    try:
+                        duration = validate_machine_anomaly_duration(
+                            anomaly,
+                            item.get(
+                                "recommended_duration",
+                                MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly],
+                            ),
+                        )
+                    except (TypeError, ValueError):
+                        duration = MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]
+                    try:
+                        disposal_method = normalize_machine_anomaly_disposal(
+                            item.get("disposal_method", item.get("recommended_method")),
+                            anomaly,
+                        ).value
+                    except (TypeError, ValueError):
+                        disposal_method = DEFAULT_DISPOSAL_BY_ANOMALY[anomaly].value
+                    anom_event = MachineAnomalyEvent(
+                        simulator.newEventId(),
+                        now,
+                        machine_id,
+                        anomaly.value,
+                        int(duration),
+                        disposal_method=disposal_method,
+                        insert_source="detection",
+                    )
+                    simulator.handleEvent(anom_event)
+                    res = dict(anom_event.result or {})
+                    res["trigger_event_id"] = int(anom_event.id)
+                    res["trigger_timestamp"] = now
+                    injected_machine_ids.append(machine_id)
+                    injected_events.append(
+                        {
+                            "machine_id": machine_id,
+                            "disposal_method": res.get("disposal_method"),
+                            "recovery_time": res.get("recovery_time"),
+                        }
+                    )
+                    workflow.on_machine_anomaly(simulator, res, now)
+                time_recalculated = False
+                wait_updates = [
+                    {
+                        "machine_id": ev["machine_id"],
+                        "disposal_method": "wait",
+                        "recovery_time": ev.get("recovery_time"),
+                    }
+                    for ev in injected_events
+                    if ev.get("disposal_method") in {"wait", "migrate", "reoptimize"}
+                ]
+                if wait_updates:
+                    recalculated = self._recalculate_unfinished_times(
+                        manager,
+                        current_time=now,
+                        injected_events=wait_updates,
+                    )
+                    time_recalculated = bool(recalculated.get("applied"))
+                state["equipment_model_checks"].append(
+                    {
+                        "time": now,
+                        "process_id": process_id,
+                        "model_time": int(prediction.get("t", model_time)),
+                        "prediction_count": len(predictions),
+                        "alarm_count": sum(
+                            bool(item.get("is_alarm"))
+                            for item in predictions
+                            if isinstance(item, dict)
+                        ),
+                        "injected_machine_ids": injected_machine_ids,
+                        "reoptimization_triggered": False,
+                        "time_recalculated": time_recalculated,
+                        "disposal_methods": [
+                            ev.get("disposal_method") for ev in injected_events
+                        ],
+                    }
+                )
+                return
+
             reoptimization_count_before = len(reoptimization_calls)
             injection = manager.handle_prediction_alarms(
                 int(

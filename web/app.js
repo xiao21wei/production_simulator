@@ -4410,6 +4410,24 @@ function renderManagementKpis(container, result) {
     ["完成作业", `${result.finished_jobs} / ${result.total_jobs}`],
     ["取消作业", result.canceled_jobs],
     ["重调度次数", result.reoptimization_count],
+    ...(
+      result.manual_workflow
+        ? [
+            [
+              "人工事件单 / 作废",
+              `${result.manual_workflow.episode_count ?? 0} / ${result.manual_workflow.obsolete_count ?? 0}`,
+            ],
+            [
+              "平均决策时延",
+              `${formatManagementMetric(result.manual_workflow.avg_decision_delay, 1)} min`,
+            ],
+            [
+              "人工排队等待",
+              `${formatManagementMetric(result.manual_workflow.avg_queue_wait, 1)} min`,
+            ],
+          ]
+        : []
+    ),
   ];
   for (const [label, value] of items) {
     const card = document.createElement("div");

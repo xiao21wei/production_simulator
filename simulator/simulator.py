@@ -33,6 +33,9 @@ EVENT_QUEUE_PRIORITIES = {
     OrderCancelEvent: 1,
     MachineAnomalyEvent: 1,
     JobSubmitEvent: 1,
+    ManualPhaseStartEvent: 1,
+    ManualPhaseFinishEvent: 1,
+    ManualCommandApplyEvent: 1,
     JobStartEvent: 2,
     TransportFinishEvent: 3,
     MachineRecoveryEvent: 3,
@@ -43,6 +46,7 @@ EVENT_QUEUE_PRIORITIES = {
     ProcessStageFinishEvent: 6,
     ProcessStageBatchScheduleEvent: 7,
     JobFinishEvent: 8,
+    ManualFeedbackFinishEvent: 8,
 }
 PROCESS_INTERSTAGE_TIME = {
     2: 2,
@@ -107,6 +111,9 @@ class Simulator:
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
         self.pending_material_recoveries = {}
+        self.manual_control_workflow = None
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
         self.scheduled_operations = []
         self.completed_operations = set()
 
@@ -560,6 +567,8 @@ class Simulator:
         self.deferred_process_stage_tasks = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
 
     def init(
@@ -676,6 +685,8 @@ class Simulator:
         self.deferred_process_stage_tasks = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
 
         # 初始 ScheduleEvent 从 job_queue 获取作业，生成完整机器队列
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
@@ -829,10 +840,15 @@ class Simulator:
                 self.pending_event_timestamp = None
 
     def _recoverUnscheduledOperations(self):
+        if (
+            self.manual_control_workflow is not None
+            and self.manual_control_workflow.has_pending_commands()
+        ):
+            return False
         unfinished = [
             task
             for job in self.jobs
-            if not job.is_canceled
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
             for task in job.tasks
             if task.status in {"pending", "scheduled", "processing"}
         ]
@@ -1650,7 +1666,8 @@ class Simulator:
             machine.anomaly_started_at = now
             machine.recovery_time = recovery_time
             machine.performance_factor = 1.0
-            self.deferUnavailableTasks(current_time=now)
+            if self.manual_control_workflow is None:
+                self.deferUnavailableTasks(current_time=now)
         else:
             machine.machine_status = "repairing"
             machine.anomaly_type = anomaly.value
@@ -1675,9 +1692,16 @@ class Simulator:
             MachineAnomalyDisposal.WAIT,
             MachineAnomalyDisposal.MIGRATE,
         }:
+            defer_manual_migrate = (
+                disposal == MachineAnomalyDisposal.MIGRATE
+                and self.manual_control_workflow is not None
+            )
             for task in current_tasks:
                 target_machine = machine_id
-                if disposal == MachineAnomalyDisposal.MIGRATE:
+                if (
+                    disposal == MachineAnomalyDisposal.MIGRATE
+                    and not defer_manual_migrate
+                ):
                     candidates = [
                         candidate
                         for candidate in task.eligible_machines
@@ -1710,15 +1734,30 @@ class Simulator:
                 affected_item.update(
                     {
                         "action": (
-                            "moved"
-                            if target_machine != machine_id
-                            else "delayed"
+                            "pending_manual_migrate"
+                            if defer_manual_migrate
+                            else (
+                                "moved"
+                                if target_machine != machine_id
+                                else "delayed"
+                            )
                         ),
                         "original_machine": machine_id,
                         "target_machine": target_machine,
                         "ready_not_before": recovery_time,
                         "delay": float(recovery_time - now),
                     }
+                )
+        elif disposal == MachineAnomalyDisposal.REOPTIMIZE and (
+            self.manual_control_workflow is not None
+        ):
+            for task in current_tasks:
+                self._requeueInterruptedTask(
+                    task,
+                    machine_id,
+                    machine_id,
+                    now,
+                    recovery_time,
                 )
 
         self.addEvent(
@@ -1749,6 +1788,9 @@ class Simulator:
                 else 1.0
             ),
             "affected_operations": affected,
+            "interrupted_task_keys": [
+                [task.job_id, task.operation_id] for task in current_tasks
+            ],
             "requires_reoptimization": (
                 disposal == MachineAnomalyDisposal.REOPTIMIZE
             ),
@@ -2193,7 +2235,16 @@ class Simulator:
                 == MachineAnomalyType.LONG_FAILURE.value
             )
         )
-        if should_reoptimize and self.machine_recovery_reoptimizer is not None:
+        if self.manual_control_workflow is not None:
+            self.manual_control_workflow.on_machine_recovery(
+                self,
+                event.machine_id,
+                event.timestamp,
+                event.anomaly_type,
+                event_disposal,
+                trigger_event_id=int(event.id),
+            )
+        elif should_reoptimize and self.machine_recovery_reoptimizer is not None:
             recovery_reoptimization = self.machine_recovery_reoptimizer(
                 event.machine_id,
                 event.timestamp,
@@ -2819,7 +2870,7 @@ class Simulator:
         )
         assignments = {}
         for job in self.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in self.pending_manual_order_jobs:
                 continue
             for task in job.tasks:
                 key = (job.job_id, task.operation_id)
@@ -2882,6 +2933,7 @@ class Simulator:
         preserve_unavailable_assignments=False,
         respect_ready_not_before=False,
         defer_unavailable=True,
+        clamp_new_transport_to_now=False,
     ):
         """
         使用外部模型给出的机器分配重建未加工工序队列。
@@ -2981,6 +3033,28 @@ class Simulator:
             for job in self.jobs
             for task in job.tasks
         }
+        for job_id, task_list in (
+            (job.job_id, job.tasks)
+            for job in self.jobs
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
+        ):
+            for task in task_list:
+                key = (job_id, task.operation_id)
+                if key not in assignments:
+                    continue
+                new_m = assignments[key]
+                old_m = old_machines.get(key)
+                if (
+                    not respect_ready_not_before
+                    and old_m is not None
+                    and old_m in unavailable_machines
+                    and new_m not in unavailable_machines
+                ):
+                    task.ready_not_before = None
+                if old_m is not None and new_m != old_m:
+                    self.pending_manual_material_shortages.discard(
+                        (job_id, task.operation_id, old_m)
+                    )
         old_transport_states = {
             (job.job_id, task.operation_id): {
                 "assigned_machine": task.assigned_machine,
@@ -3023,7 +3097,7 @@ class Simulator:
         unfinished_tasks = [
             (job.job_id, task)
             for job in self.jobs
-            if not job.is_canceled
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
             for task in job.tasks
             if task.status in {"pending", "scheduled"}
             and task.stage_id in scoped_stage_ids
@@ -3157,7 +3231,7 @@ class Simulator:
 
         operation_queue = []
         for job in self.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in self.pending_manual_order_jobs:
                 continue
             next_task = next(
                 (
@@ -3527,6 +3601,11 @@ class Simulator:
                             else max(now, release_time)
                         )
                     )
+                    if clamp_new_transport_to_now:
+                        transport_available_time = max(
+                            now,
+                            transport_available_time,
+                        )
                     if (
                         source_machine is None
                         or source_machine == machine_id
@@ -4209,10 +4288,162 @@ class Simulator:
             return self.handleMaterialReplenishmentEvent(event)
         elif isinstance(event, MaterialRecoveryEvent):
             return self.handleMaterialRecoveryEvent(event)
+        elif isinstance(
+            event,
+            (
+                ManualPhaseStartEvent,
+                ManualPhaseFinishEvent,
+                ManualCommandApplyEvent,
+                ManualFeedbackFinishEvent,
+            ),
+        ):
+            if self.manual_control_workflow is None:
+                return False
+            return self.manual_control_workflow.handle_event(self, event)
         else:
             print(f"Error: Unknown event type {type(event)} with ID {event.id}.")
             return False
         return True
+
+    def stageOrderInsertForManualApproval(
+        self,
+        current_time=None,
+        seed=0,
+        order_source="manual",
+        job_count=None,
+    ):
+        """Generate dynamic jobs at ``t_occ`` and hold release for manual approval."""
+        now = self.curr_time if current_time is None else float(current_time)
+        initial_jobs = list(self.jobs[:self.initial_job_count])
+        requested_job_count = (
+            max(1, int(job_count))
+            if job_count is not None
+            else max(3, self.initial_job_count // 2)
+        )
+        new_jobs = []
+        for index in range(requested_job_count):
+            if self.process_definitions:
+                job = self._generate_process_chain_job(
+                    self.jobs,
+                    now,
+                    int(seed) + index,
+                    template_jobs=initial_jobs,
+                )
+            else:
+                job = generate_random_job(
+                    self.jobs,
+                    len(self.machines),
+                    now,
+                    int(seed) + index,
+                    template_jobs=initial_jobs,
+                )
+            self.jobs.append(job)
+            self.job_queue.append(
+                Order(job.job_id, job.priority, now)
+            )
+            self.pending_manual_order_jobs.add(job.job_id)
+            new_jobs.append(job)
+
+        order_batch = self.registerOrderBatch(
+            [job.job_id for job in new_jobs],
+            now,
+            source=order_source,
+        )
+        return {
+            "order_id": order_batch.order_id,
+            "order_source": order_batch.source,
+            "job_ids": list(order_batch.job_ids),
+            "job_count": len(new_jobs),
+            "submitted_at": now,
+        }
+
+    def releasePendingManualOrderJobs(self, job_ids, current_time):
+        """Move staged dynamic jobs into ``processing_queue`` once approved."""
+        released = []
+        target_ids = {int(job_id) for job_id in job_ids}
+        remaining_queue = []
+        processing_job_ids = {
+            existing_order.job_id
+            for existing_order in self.processing_queue
+        }
+        for order in self.job_queue:
+            if order.job_id in target_ids:
+                self.pending_manual_order_jobs.discard(order.job_id)
+                if order.job_id not in processing_job_ids:
+                    self.processing_queue.append(order)
+                    processing_job_ids.add(order.job_id)
+                released.append(order.job_id)
+            else:
+                remaining_queue.append(order)
+        self.job_queue = remaining_queue
+        for job_id in target_ids:
+            self.pending_manual_order_jobs.discard(job_id)
+        return released
+
+    def migrateInterruptedTasksSPT(
+        self,
+        machine_id,
+        task_keys,
+        current_time,
+        recovery_time,
+    ):
+        """Migrate interrupted tasks to shortest-processing-time available machines."""
+        now = float(current_time)
+        machine_id = int(machine_id)
+        machine = self.machines[machine_id]
+        if machine.machine_status not in {"failed", "repairing"}:
+            return {"applied": False, "obsolete_reason": "machine_recovered_before_decision", "moved": []}
+
+        moved = []
+        for job_id, operation_id in task_keys:
+            job_id = int(job_id)
+            operation_id = int(operation_id)
+            if not 0 <= job_id < len(self.jobs):
+                continue
+            job = self.jobs[job_id]
+            if job.is_canceled or not 0 <= operation_id < len(job.tasks):
+                continue
+            task = job.tasks[operation_id]
+            if task.status in {"processing", "completed", "canceled"}:
+                continue
+            if task.assigned_machine != machine_id:
+                continue
+            candidates = [
+                candidate
+                for candidate in task.eligible_machines
+                if (
+                    candidate != machine_id
+                    and self.machines[candidate].machine_status
+                    not in {"failed", "repairing"}
+                )
+            ]
+            if not candidates:
+                continue
+            target_machine = min(
+                candidates,
+                key=lambda candidate: (
+                    task.processing_times[candidate],
+                    candidate,
+                ),
+            )
+            self._requeueInterruptedTask(
+                task,
+                machine_id,
+                target_machine,
+                now,
+                float(recovery_time) if recovery_time is not None else now,
+            )
+            moved.append(
+                {
+                    "job_id": job_id,
+                    "operation_id": operation_id,
+                    "old_machine_id": machine_id,
+                    "new_machine_id": target_machine,
+                }
+            )
+        self.updateEventQueue()
+        self.refreshRealtimeObjectives()
+        return {"applied": True, "moved": moved}
 
     def handleOrderInsertEvent(self, event):
         if self.log_tag:
@@ -4624,11 +4855,17 @@ class Simulator:
             return False
         job = self.jobs[operation.job_id]
         task = job.tasks[operation.operation_id]
+        if job.job_id in self.pending_manual_order_jobs:
+            return False
         if (
             operation.job_id,
             operation.operation_id,
             machine_id,
-        ) in self.pending_material_recoveries:
+        ) in self.pending_material_recoveries or (
+            operation.job_id,
+            operation.operation_id,
+            machine_id,
+        ) in self.pending_manual_material_shortages:
             return False
         if (
             job.is_canceled
@@ -5421,7 +5658,7 @@ class Simulator:
         requirements,
         current_time,
     ):
-        """Create one replenishment/recovery pair for a blocked operation."""
+        """Create one replenishment/recovery pair or defer to manual workflow."""
         if task.material_consumption_committed or not requirements:
             return None, None
         key = (task.job_id, task.operation_id, machine.machine_id)
@@ -5437,6 +5674,36 @@ class Simulator:
         shortages = self._materialShortages(machine, requirements)
         if not shortages:
             return None, None
+
+        if self.manual_control_workflow is not None:
+            self.pending_manual_material_shortages.add(key)
+            self.manual_control_workflow.on_material_shortage(
+                self,
+                task,
+                machine,
+                requirements,
+                shortages,
+                current_time,
+            )
+            return None, None
+
+        return self._createMaterialRecoveryEvents(
+            task,
+            machine,
+            requirements,
+            shortages,
+            current_time,
+        )
+
+    def _createMaterialRecoveryEvents(
+        self,
+        task,
+        machine,
+        requirements,
+        shortages,
+        current_time,
+    ):
+        key = (task.job_id, task.operation_id, machine.machine_id)
         target_materials = {
             material_id: (
                 required * self.material_replenishment_target_factor
@@ -5486,6 +5753,52 @@ class Simulator:
         self.addEvent(replenishment_event)
         self.addEvent(recovery_event)
         return replenishment_event, recovery_event
+
+    def dispatchApprovedMaterialReplenishment(
+        self,
+        job_id,
+        operation_id,
+        machine_id,
+        current_time,
+    ):
+        """Dispatch approved replenishment at ``t_apply`` after rechecking stock."""
+        job_id = int(job_id)
+        operation_id = int(operation_id)
+        machine_id = int(machine_id)
+        key = (job_id, operation_id, machine_id)
+        self.pending_manual_material_shortages.discard(key)
+        if not 0 <= job_id < len(self.jobs) or not 0 <= machine_id < len(self.machines):
+            return {"dispatched": False, "obsolete_reason": "invalid_target"}
+        job = self.jobs[job_id]
+        if job.is_canceled or not 0 <= operation_id < len(job.tasks):
+            return {"dispatched": False, "obsolete_reason": "job_canceled"}
+        task = job.tasks[operation_id]
+        if task.status in {"completed", "processing", "canceled"} or task.material_consumption_committed:
+            return {"dispatched": False, "obsolete_reason": "task_already_started_or_finished"}
+        if task.assigned_machine != machine_id:
+            return {"dispatched": False, "obsolete_reason": "task_reassigned_before_release"}
+
+        machine = self.machines[machine_id]
+        requirements = self._operationMaterialRequirements(job_id, operation_id)
+        shortages = self._materialShortages(machine, requirements) if requirements else {}
+        if not shortages:
+            self._startReadyOperationIfPossible(machine_id, float(current_time))
+            self.updateEventQueue()
+            return {"dispatched": False, "obsolete_reason": "stock_recovered_before_decision"}
+
+        replenishment_event, recovery_event = self._createMaterialRecoveryEvents(
+            task,
+            machine,
+            requirements,
+            shortages,
+            float(current_time),
+        )
+        self.updateEventQueue()
+        return {
+            "dispatched": True,
+            "replenishment_event_id": replenishment_event.id if replenishment_event else None,
+            "recovery_event_id": recovery_event.id if recovery_event else None,
+        }
 
     def handleMaterialReplenishmentEvent(self, event):
         """Dispatch the missing quantity toward the selected machine."""
