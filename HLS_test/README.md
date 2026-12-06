@@ -49,9 +49,33 @@ Problem，FJSP）的混合搜索求解器。实例包含多个作业，每个作
    拓扑排序和最长路径计算开始时间与 makespan。候选若产生环、漏排工序或机器冲突，会被
    判定为不可行；最终结果还会同时进行稀疏和稠密 makespan 一致性校验。
 
-当前 TGAgent 包关闭 COPT、Greedy RL 和 Tabu RL，只使用 HLS 自身初始解与上述启发式、
-元启发式搜索方法。`additional_lines` 可以被接口接收和校验，但它描述的是多目标扩展
-信息，不参与当前单目标 makespan 优化。
+8. **固定种子并行组合。** 默认使用 `2`、`49`、`65`、`97` 四组固定种子并行运行原生
+   HLS，共享同一个总时间预算，并返回 makespan 最小的可行解。固定种子保证结果可复现，
+   同时降低单次随机搜索陷入局部最优的风险。
+
+当前 TGAgent 包关闭 COPT、CP-SAT、Greedy RL 和 Tabu RL，只使用 HLS 自身初始解与上述
+启发式、元启发式搜索方法。CP-SAT 可在 `config.json` 中通过
+`inference.cpsat_enabled` 显式开启，默认配置为 `false`。`additional_lines` 可以被
+接口接收并校验，但它描述的是多目标扩展信息，不参与当前单目标 makespan 优化。
+
+Brandimarte 默认 60 秒回归结果如下，对比值取同一页面中 HCPGA、NSGA2、DRL 和六个
+规则方法的最佳有效结果：
+
+| 实例 | HLS makespan | 最佳对比方法 makespan | 结论 |
+|---|---:|---:|---|
+| Mk01 | 40 | 40（HCPGA） | 并列最优 |
+| Mk02 | 27 | 29（HCPGA） | HLS 更优 |
+| Mk03 | 204 | 204（FIFO_EET / DRL） | 并列最优 |
+| Mk04 | 60 | 60（HCPGA） | 并列最优 |
+| Mk05 | 173 | 177（HCPGA） | HLS 更优 |
+| Mk06 | 64 | 73（FIFO_EET） | HLS 更优 |
+| Mk07 | 141 | 165（FIFO_EET） | HLS 更优 |
+| Mk08 | 523 | 523（HCPGA / DRL） | 并列最优 |
+| Mk09 | 311 | 333（DRL） | HLS 更优 |
+| Mk10 | 224 | 247（FIFO_EET） | HLS 更优 |
+
+优化前纯原生 HLS 的平均 makespan 为 `182.1`，固定种子组合后为 `176.7`。四个并列
+实例本身已经达到已知最佳 makespan，因此不存在严格更小的可行解。
 
 ## 1. 数据格式核对结论
 
@@ -134,7 +158,8 @@ POST /api/reoptimize/hls
 旧的 `/api/hls-reoptimize` 已移除。模拟器只采用 HLS 返回的机器分配，
 开始/结束时间、运输时间及其他目标均由模拟器重新计算。
 
-未提供 `total_time_seconds` 时，默认使用 `20` 秒搜索预算。快速连通性测试可以在请求中显式传入更小值；需要更充分的搜索时，也可以在允许范围内手动提高该值。
+未提供 `total_time_seconds` 时，默认使用 `60` 秒搜索预算。并行种子组合共享该墙钟
+预算；快速连通性测试可以在请求中显式传入更小值。
 
 ```json
 {
@@ -145,15 +170,18 @@ POST /api/reoptimize/hls
 ```
 
 `test_input.json` 已使用 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs`
-的真实文件内容，并未设置 `total_time_seconds`，因此测试会实际使用 20 秒
+的真实文件内容，并未设置 `total_time_seconds`，因此测试会实际使用 60 秒
 默认预算。
 
 返回内容包括：
 
 - `objectives.makespan`：当前 HLS 优化的目标。
+- `seed`：本次实际产生最优候选的固定种子。
+- `seeds_tried`：原生 HLS 并行组合尝试的固定种子集合。
 - `schedule`：按作业和工序返回所选机器、开始时间、结束时间和加工时间。
 - `feasible`：机器不重叠、作业工序顺序正确且工序完整时为 `true`。
 - `copt_enabled`：本包固定为 `false`。
+- `cpsat_enabled`：可选 CP-SAT 候选是否启用，默认 `false`。
 - `additional_data_valid`：请求带 `additional_lines` 时表示该文件结构是否有效。
 - `additional_data_used`：本包固定为 `false`。
 

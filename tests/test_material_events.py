@@ -185,6 +185,42 @@ class MaterialEventTest(unittest.TestCase):
             replenishment_event.id,
         )
 
+    def test_pending_material_recovery_blocks_repeated_start_attempts(self):
+        simulator = self._simulator()
+        for machine in simulator.machines:
+            operation = machine.nextPendingOperation()
+            if operation is None:
+                continue
+            job_id = operation.job_id
+            operation_id = operation.operation_id
+            if not simulator._operationMaterialRequirements(
+                job_id,
+                operation_id,
+            ):
+                continue
+            simulator.pending_material_recoveries[
+                (job_id, operation_id, machine.machine_id)
+            ] = -1
+            before = sum(
+                1
+                for event in simulator.event_queue
+                if isinstance(event, OperationStartEvent)
+            )
+            self.assertFalse(
+                simulator._startReadyOperationIfPossible(
+                    machine.machine_id,
+                    simulator.curr_time,
+                )
+            )
+            after = sum(
+                1
+                for event in simulator.event_queue
+                if isinstance(event, OperationStartEvent)
+            )
+            self.assertEqual(after, before)
+            return
+        self.fail("No material-consuming scheduled operation found.")
+
     def test_all_four_processes_have_start_material_requirements(self):
         config = load_simulator_config(DEFAULT_CONFIG_PATH)
         sources = list_dataset_sources(

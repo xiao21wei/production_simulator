@@ -1,20 +1,23 @@
 {
   "inference": {
-    "default_total_time_seconds": 20,
+    "default_total_time_seconds": 60,
     "max_total_time_seconds": 300,
-    "max_input_chars": 2000000
+    "max_input_chars": 2000000,
+    "cpsat_enabled": false,
+    "portfolio_seeds": [2, 49, 65, 97],
+    "max_parallel_runs": 8
   },
   "runtime": {
     "binary": "runtime/bin/production_scheduling",
     "copt_enabled": false
   },
   "search_defaults": {
-    "seed": 0,
-    "search_mode": 0.6,
-    "random_strategy": 0.5,
-    "max_repeat_count": 1000,
-    "max_iter_count": 45,
-    "population_size": 32,
-    "tabu_length": 30
+    "seed": 2,
+    "search_mode": 0.75,
+    "random_strategy": 0.3,
+    "max_repeat_count": 100000,
+    "max_iter_count": 200,
+    "population_size": 96,
+    "tabu_length": 60
   }
 }

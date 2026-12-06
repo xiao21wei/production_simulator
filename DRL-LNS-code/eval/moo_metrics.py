@@ -156,6 +156,17 @@ def pick_by_fifo_ratio(
     return int(np.argmin(dists))
 
 
+def pick_by_hypervolume(
+    candidates: Sequence[Obj3],
+    fifo_ref: Obj3,
+) -> int:
+    """Return the candidate with the largest FIFO-normalized 3D HV."""
+    if not candidates:
+        raise ValueError("candidates is empty")
+    scores = [hv_single(obj, fifo_ref) for obj in candidates]
+    return int(np.argmax(scores))
+
+
 def normalize_to_fifo_ratio(obj: Obj3, fifo_ref: Obj3) -> Tuple[float, float, float]:
     """Map objectives to FIFO ratio space (1.0 = same as FIFO on each axis)."""
     mk, en, pen = obj

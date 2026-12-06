@@ -655,7 +655,7 @@ class JobCancellationTest(unittest.TestCase):
         class FakeManager:
             state = SimpleNamespace()
 
-            def cancel_job(self, job_id):
+            def cancel_order(self, job_id, process_id=1):
                 calls.append(job_id)
                 return {
                     "success": True,
@@ -695,7 +695,7 @@ class JobCancellationTest(unittest.TestCase):
         class FakeManager:
             state = SimpleNamespace()
 
-            def cancel_jobs(self, job_ids):
+            def cancel_jobs(self, job_ids, process_id=1):
                 calls.append(job_ids)
                 return {
                     "success": True,
@@ -713,7 +713,10 @@ class JobCancellationTest(unittest.TestCase):
                     "http://127.0.0.1:"
                     f"{server.server_address[1]}/api/jobs/cancel"
                 ),
-                data=json.dumps({"job_ids": [2, 4]}).encode("utf-8"),
+                data=json.dumps({
+                    "job_ids": [2, 4],
+                    "order_ids": [],
+                }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
@@ -758,7 +761,12 @@ class JobCancellationTest(unittest.TestCase):
         class FakeManager:
             state = SimpleNamespace()
 
-            def cancel_orders(self, order_ids, job_ids=None):
+            def cancel_orders(
+                self,
+                order_ids,
+                job_ids=None,
+                process_id=1,
+            ):
                 calls.append((order_ids, job_ids))
                 return {
                     "success": True,

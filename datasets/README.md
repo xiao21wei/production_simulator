@@ -16,7 +16,7 @@
 | IAC | `raw` + `add` + `delivery_cost` |
 
 标准 API 为 `/api/reoptimize/{greedy|drl|lns|hls|iac}`。实时监控页面的
-LNS 请求只限制 60 秒总计算时间，范围为 DRL 初始解和 LNS 搜索，不包含
+LNS 请求只限制 30 秒总计算时间，范围为 DRL 初始解和 LNS 搜索，不包含
 模型加载与结果写入。
 
 ## 1. 四工艺调度数据

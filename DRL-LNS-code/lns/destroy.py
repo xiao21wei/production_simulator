@@ -79,14 +79,30 @@ def _high_penalty_ops(sim: SimulationResult, inst: FJSPInstance, k: int) -> List
         completion = sim.job_completion[j]
         due = inst.job_feat[j, 2]
         w = inst.job_feat[j, 0]
+        early_c = inst.job_feat[j, 3]
+        tardy_c = inst.job_feat[j, 4]
+        earliness = max(0.0, due - completion)
         tardy = max(0.0, completion - due)
-        scores.append((w * tardy, int(inst.end_ope_biases[j])))
+        penalty = w * (
+            earliness * early_c + tardy * tardy_c
+        )
+        scores.append(
+            (
+                penalty,
+                int(inst.end_ope_biases[j]),
+                j,
+            )
+        )
     scores.sort(reverse=True)
     ops = []
-    for _, last in scores:
-        ops.append(last)
-        if len(ops) >= k:
-            break
+    for _, _, job in scores:
+        first = int(inst.num_ope_biases[job])
+        last = int(inst.end_ope_biases[job])
+        job_ops = list(range(first, last + 1))
+        for ope in reversed(job_ops):
+            ops.append(ope)
+            if len(ops) >= k:
+                return ops
     return ops[:k]
 
 

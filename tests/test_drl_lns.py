@@ -1,5 +1,6 @@
 import csv
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,6 +177,83 @@ class DRLLNSSolverTest(unittest.TestCase):
             "2\t18\t631\t4\t3",
             captured["add_text"],
         )
+
+    def test_process_timeout_returns_persisted_incumbent(self):
+        captured = {}
+
+        def fake_timeout_run(command, **kwargs):
+            captured["timeout"] = kwargs["timeout"]
+            output_dir = Path(command[command.index("--output_dir") + 1])
+            solution_dir = output_dir / "solution"
+            solution_dir.mkdir(parents=True)
+            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns.txt").write_text(
+                "2\n"
+                "2 0 0 0 1\n"
+                "0\n"
+                "SEQUENCE\n"
+                "0 1\n",
+                encoding="utf-8",
+            )
+            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns_schedule.json").write_text(
+                json.dumps(
+                    {
+                        "objectives": {
+                            "makespan": 118,
+                            "energy": 190,
+                            "penalty": 25,
+                        },
+                        "time_limit_reached": True,
+                        "lns_iterations": 37,
+                        "lns_improvements": 4,
+                        "schedule": [
+                            {
+                                "job_id": 0,
+                                "operation_index": 0,
+                                "operation_id": 0,
+                                "machine_id": 0,
+                                "start_time": 0,
+                                "end_time": 10,
+                                "processing_time": 10,
+                            },
+                            {
+                                "job_id": 0,
+                                "operation_index": 1,
+                                "operation_id": 1,
+                                "machine_id": 0,
+                                "start_time": 10,
+                                "end_time": 25,
+                                "processing_time": 15,
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with (
+            patch(
+                "simulator.drl_lns.resolve_python_executable",
+                return_value="/fake/python",
+            ),
+            patch(
+                "simulator.drl_lns.subprocess.run",
+                side_effect=fake_timeout_run,
+            ),
+        ):
+            result = solve_drl_lns(
+                DEFAULT_DATASET_ROOT / "raw" / INSTANCE_NAME,
+                config_path="DRL-LNS-code/config_lns_benchmark.json",
+                num_samples=1,
+                seed=7,
+                timeout=60,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["time_limit_reached"])
+        self.assertEqual(result["objectives"]["makespan"], 118)
+        self.assertEqual(result["lns_iterations"], 37)
+        self.assertEqual(captured["timeout"], 90)
 
     def test_unknown_lns_option_is_rejected(self):
         with self.assertRaises(ValueError):

@@ -10,6 +10,7 @@ from common.instance import FJSPInstance
 from eval.fast_scheduler import FastScheduleEvaluator
 from eval.moo_metrics import (
     ParetoArchive,
+    hv_single,
     scalarized_score,
     weighted_relative_reward,
     weighted_relative_total,
@@ -34,6 +35,7 @@ class LNSConfig:
     cooling_rate: float = 0.995
     elite_size: int = 8
     no_improve_restart: int = 80
+    restart_mode: str = "hv"
     destroy_operators: List[str] = field(default_factory=lambda: [
         "random_ops_seq",
         "random_ops_ma",
@@ -53,6 +55,7 @@ class LNSConfig:
     accept_fastpath_eps: float = 0.005
     intensification_passes: int = 3
     intensification_max_targets: int = 20
+    selection_mode: str = "hypervolume"
 
     @classmethod
     def from_dict(cls, d: Dict) -> "LNSConfig":
@@ -74,6 +77,7 @@ class LNSConfig:
             cooling_rate=float(d.get("cooling_rate", 0.995)),
             elite_size=int(d.get("elite_size", 8)),
             no_improve_restart=int(d.get("no_improve_restart", 80)),
+            restart_mode=str(d.get("restart_mode", "hv")),
             destroy_operators=list(d.get("destroy_operators", cls().destroy_operators)),
             destroy_operator_weights={str(k): float(v) for k, v in op_weights.items()},
             polish=bool(d.get("polish", True)),
@@ -86,6 +90,7 @@ class LNSConfig:
             accept_fastpath_eps=float(d.get("accept_fastpath_eps", 0.005)),
             intensification_passes=int(d.get("intensification_passes", 3)),
             intensification_max_targets=int(d.get("intensification_max_targets", 20)),
+            selection_mode=str(d.get("selection_mode", "hypervolume")),
         )
 
 
@@ -102,6 +107,7 @@ class LNSResult:
     history: List[Dict] = field(default_factory=list)
     accept_count: int = 0
     reject_count: int = 0
+    time_limit_reached: bool = False
 
 
 def _accept_candidate(
@@ -116,8 +122,21 @@ def _accept_candidate(
     iter_idx: int = 0,
     rng: Optional[random.Random] = None,
     use_drl_repair: bool = False,
+    reference_objectives: Optional[
+        Tuple[float, float, float]
+    ] = None,
 ) -> bool:
     eps = config.accept_fastpath_eps
+    if (
+        config.accept_mode == "hypervolume"
+        and reference_objectives is not None
+    ):
+        current_hv = hv_single(current_obj, reference_objectives)
+        candidate_hv = hv_single(cand_obj, reference_objectives)
+        if candidate_hv > current_hv + eps:
+            return True
+        if iter_idx % 8 != 0:
+            return False
     mo_pairwise = weighted_relative_reward(current_obj, cand_obj, config.weights)
     mo_total_cand = weighted_relative_total(cand_obj, init_obj, config.weights)
     mo_total_cur = weighted_relative_total(current_obj, init_obj, config.weights)
@@ -192,6 +211,7 @@ def run_lns(
     drl_env=None,
     drl_model=None,
     lns_policy=None,
+    reference_objectives: Optional[Tuple[float, float, float]] = None,
 ) -> LNSResult:
     config = config or LNSConfig()
     rng = random.Random(config.seed)
@@ -208,12 +228,21 @@ def run_lns(
     current_obj = init_obj
     best = init_sol.copy()
     best_obj = init_obj
+    hv_best = init_sol.copy()
+    hv_best_obj = init_obj
+    hv_best_score = (
+        hv_single(init_obj, reference_objectives)
+        if reference_objectives is not None
+        else None
+    )
 
     improvements = 0
     accept_count = 0
     reject_count = 0
     start = time.time()
+    deadline = start + max(0.0, float(config.time_limit_sec))
     iters = 0
+    time_limit_reached = False
     no_improve = 0
     destroy_frac = config.destroy_fraction
     history: List[Dict] = []
@@ -233,9 +262,35 @@ def run_lns(
             })
             last_hist_t = elapsed
 
+    def _consider_hv(
+        sol: ScheduleSolution,
+        obj: Tuple[float, float, float],
+    ) -> None:
+        nonlocal hv_best, hv_best_obj, hv_best_score
+        if reference_objectives is None:
+            return
+        score = hv_single(obj, reference_objectives)
+        if hv_best_score is None or score > hv_best_score + 1e-12:
+            hv_best = sol.copy()
+            hv_best_obj = obj
+            hv_best_score = score
+
+    def _best_archive_index() -> int:
+        if reference_objectives is None or not pareto.objectives:
+            idx, _ = pareto.best_scalarized(config.weights)
+            return idx
+        scores = [
+            hv_single(obj, reference_objectives)
+            for obj in pareto.objectives
+        ]
+        return max(range(len(scores)), key=scores.__getitem__)
+
     _record_best(0.0, force=True)
 
-    while iters < config.max_iters and (time.time() - start) < config.time_limit_sec:
+    while iters < config.max_iters:
+        if time.time() >= deadline:
+            time_limit_reached = True
+            break
         iters += 1
         op_name = sample_destroy_operator(
             config.destroy_operators, rng, config.destroy_operator_weights or None
@@ -266,6 +321,7 @@ def run_lns(
         )
         cand_obj = candidate.objectives or evaluator.evaluate(candidate)
         candidate.objectives = cand_obj
+        _consider_hv(candidate, cand_obj)
 
         accept = _accept_candidate(
             current_obj,
@@ -279,6 +335,7 @@ def run_lns(
             iter_idx=iters,
             rng=rng,
             use_drl_repair=use_drl_repair,
+            reference_objectives=reference_objectives,
         )
 
         if accept:
@@ -302,32 +359,57 @@ def run_lns(
 
         _record_best(time.time() - start)
 
+        if time.time() >= deadline:
+            time_limit_reached = True
+            break
+
         if no_improve > config.no_improve_restart and config.elite_size > 0 and pareto.solutions:
-            idx, _ = pareto.best_scalarized(config.weights)
+            idx = (
+                rng.randrange(len(pareto.solutions))
+                if (
+                    reference_objectives is not None
+                    and config.restart_mode == "random"
+                )
+                else _best_archive_index()
+            )
             current = pareto.solutions[idx].copy()
             current_obj = pareto.objectives[idx]
             no_improve = 0
             destroy_frac = min(config.destroy_fraction_boost, config.destroy_fraction + 0.1)
 
-    best = repair_ma_local_search(
-        best,
-        instance,
-        evaluator,
-        set(range(best.num_opes)),
-        config.weights,
-        passes=config.intensification_passes,
-        max_targets=config.intensification_max_targets,
-    )
-    if config.polish:
-        for _ in range(2):
-            best = polish_sequence_swaps(best, evaluator, config.weights, max_swaps=5, rng=rng)
-    sim_b = evaluator.simulate(best)
-    best.dispatch_order = sim_b.dispatch_order
-    best_obj = (sim_b.makespan, sim_b.energy, sim_b.penalty)
-    best.objectives = best_obj
+    # Reserve time for serializing the incumbent instead of starting another
+    # expensive intensification pass after the requested budget has elapsed.
+    finalization_guard_sec = min(1.0, max(0.1, config.time_limit_sec * 0.05))
+    can_finalize = time.time() < deadline - finalization_guard_sec
+    if can_finalize:
+        best = repair_ma_local_search(
+            best,
+            instance,
+            evaluator,
+            set(range(best.num_opes)),
+            config.weights,
+            passes=config.intensification_passes,
+            max_targets=config.intensification_max_targets,
+        )
+        if config.polish and time.time() < deadline - finalization_guard_sec:
+            for _ in range(2):
+                best = polish_sequence_swaps(
+                    best,
+                    evaluator,
+                    config.weights,
+                    max_swaps=5,
+                    rng=rng,
+                )
+                if time.time() >= deadline - finalization_guard_sec:
+                    break
+        sim_b = evaluator.simulate(best)
+        best.dispatch_order = sim_b.dispatch_order
+        best_obj = (sim_b.makespan, sim_b.energy, sim_b.penalty)
+        best.objectives = best_obj
+        _consider_hv(best, best_obj)
 
-    if pareto.solutions:
-        idx, _ = pareto.best_scalarized(config.weights)
+    if can_finalize and pareto.solutions:
+        idx = _best_archive_index()
         if scalarized_score(pareto.objectives[idx], config.weights) < scalarized_score(best_obj, config.weights):
             best = pareto.solutions[idx].copy()
             best_obj = pareto.objectives[idx]
@@ -335,7 +417,7 @@ def run_lns(
             sim_p = evaluator.simulate(best)
             best.dispatch_order = sim_p.dispatch_order
 
-    if not mo_total_improved(best_obj, init_obj, config.weights):
+    if can_finalize and not mo_total_improved(best_obj, init_obj, config.weights):
         for sol, obj in zip(pareto.solutions, pareto.objectives):
             if weighted_relative_total(obj, init_obj, config.weights) < weighted_relative_total(best_obj, init_obj, config.weights):
                 best = sol.copy()
@@ -344,10 +426,28 @@ def run_lns(
                 sim_alt = evaluator.simulate(best)
                 best.dispatch_order = sim_alt.dispatch_order
 
+    if reference_objectives is not None:
+        best_hv = hv_single(best_obj, reference_objectives)
+        if hv_best_score is not None and hv_best_score > best_hv + 1e-12:
+            best = hv_best.copy()
+            best_obj = hv_best_obj
+            best.objectives = best_obj
+            sim_hv = evaluator.simulate(best)
+            best.dispatch_order = sim_hv.dispatch_order
+
     pareto.add(best.copy(), best_obj)
 
     elites = [s.copy() for s in pareto.solutions[: config.elite_size]]
     elite_objs = list(pareto.objectives[: config.elite_size])
+    if hv_best_score is not None:
+        hv_key = (tuple(hv_best.machines), tuple(hv_best.sequence))
+        elite_keys = {
+            (tuple(sol.machines), tuple(sol.sequence))
+            for sol in elites
+        }
+        if hv_key not in elite_keys:
+            elites.append(hv_best.copy())
+            elite_objs.append(hv_best_obj)
 
     elapsed = time.time() - start
     _record_best(elapsed, force=True)
@@ -364,4 +464,5 @@ def run_lns(
         history=history,
         accept_count=accept_count,
         reject_count=reject_count,
+        time_limit_reached=time_limit_reached,
     )

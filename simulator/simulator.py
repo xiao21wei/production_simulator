@@ -104,6 +104,8 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.preferred_machine_assignments = {}
+        self.preferred_start_times = {}
         self.pending_material_recoveries = {}
         self.scheduled_operations = []
         self.completed_operations = set()
@@ -556,6 +558,8 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.preferred_machine_assignments = {}
+        self.preferred_start_times = {}
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
 
     def init(
@@ -670,6 +674,8 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.preferred_machine_assignments = {}
+        self.preferred_start_times = {}
 
         # 初始 ScheduleEvent 从 job_queue 获取作业，生成完整机器队列
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
@@ -1398,7 +1404,7 @@ class Simulator:
             )
         return result
 
-    def cancelJobs(self, job_ids, current_time=None):
+    def cancelJobs(self, job_ids, current_time=None, reschedule=True):
         """Cancel multiple Jobs under one prevalidated batch operation."""
         if not isinstance(job_ids, (list, tuple)):
             raise ValueError("job_ids must be a list of integers.")
@@ -1457,7 +1463,7 @@ class Simulator:
         ]
         greedy_reschedule = (
             self._greedyRescheduleUnfinished(now)
-            if results
+            if results and reschedule
             else {
                 "applied": False,
                 "unfinished_task_count": 0,
@@ -2589,6 +2595,14 @@ class Simulator:
                     release_time,
                 )
             )
+            if (
+                respect_ready_not_before
+                and task.ready_not_before is not None
+            ):
+                release_time = max(
+                    release_time,
+                    float(task.ready_not_before),
+                )
             start_time = max(release_time, machine.ready_time)
             end_time = (
                 start_time
@@ -2865,6 +2879,9 @@ class Simulator:
         current_time=None,
         excluded_machines=None,
         stage_ids=None,
+        preserve_unavailable_assignments=False,
+        respect_ready_not_before=False,
+        defer_unavailable=True,
     ):
         """
         使用外部模型给出的机器分配重建未加工工序队列。
@@ -2877,7 +2894,8 @@ class Simulator:
         scoped_stage_ids, scoped_machine_ids = self._process_scope(
             stage_ids
         )
-        self.deferUnavailableTasks(current_time=now)
+        if defer_unavailable:
+            self.deferUnavailableTasks(current_time=now)
         old_queue_positions = {}
         for machine_id in sorted(scoped_machine_ids):
             machine_operations = sorted(
@@ -2914,7 +2932,19 @@ class Simulator:
                 or task.stage_id not in scoped_stage_ids
             ):
                 continue
-            assignments[key] = int(machine_id)
+            try:
+                machine_id = int(machine_id)
+            except (TypeError, ValueError):
+                machine_id = None
+            if machine_id not in task.eligible_machines:
+                machine_id = min(
+                    task.eligible_machines,
+                    key=lambda candidate: (
+                        task.processing_times[candidate],
+                        candidate,
+                    ),
+                )
+            assignments[key] = machine_id
         unavailable_machines = {
             machine.machine_id
             for machine in self.machines
@@ -2925,6 +2955,8 @@ class Simulator:
             for machine_id in (excluded_machines or [])
         )
         for key, machine_id in list(assignments.items()):
+            if preserve_unavailable_assignments:
+                continue
             task = self.jobs[key[0]].tasks[key[1]]
             if machine_id not in unavailable_machines:
                 continue
@@ -3154,6 +3186,14 @@ class Simulator:
                     (job.job_id, next_operation_id - 1)
                 ]
                 release_time = max(now, predecessor_end or now)
+            if (
+                respect_ready_not_before
+                and next_task.ready_not_before is not None
+            ):
+                release_time = max(
+                    release_time,
+                    float(next_task.ready_not_before),
+                )
             heapq.heappush(
                 operation_queue,
                 (
@@ -3549,6 +3589,14 @@ class Simulator:
                         added_transport_time = inbound_transport
                         added_transport_energy = inbound_energy
 
+            if (
+                respect_ready_not_before
+                and task.ready_not_before is not None
+            ):
+                release_time = max(
+                    release_time,
+                    float(task.ready_not_before),
+                )
             start_time = max(release_time, machine.ready_time)
             end_time = start_time + task.processing_times[machine_id]
             planned = PlannedOperation(
@@ -3638,6 +3686,15 @@ class Simulator:
                     ],
                     now,
                 )
+                next_task = job.tasks[next_operation_id]
+                if (
+                    respect_ready_not_before
+                    and next_task.ready_not_before is not None
+                ):
+                    next_release_time = max(
+                        next_release_time,
+                        float(next_task.ready_not_before),
+                    )
                 heapq.heappush(
                     operation_queue,
                     (
@@ -3750,11 +3807,161 @@ class Simulator:
             "process_ids": sorted(scoped_stage_ids),
         }
 
+    def applyModelSchedule(self, schedule_rows):
+        """Apply a validated global model schedule using its model times.
+
+        This is intended for an untouched initial state. It preserves the
+        solver's cross-process operation order and start/end times rather than
+        rebuilding the plan with release-time heuristics.
+        """
+        if self.curr_time > 1e-9:
+            raise ValueError(
+                "A model schedule can only be applied at simulation time 0."
+            )
+        if not isinstance(schedule_rows, list) or not schedule_rows:
+            raise ValueError("schedule_rows must be a non-empty list.")
+        rows_by_key = {}
+        for row in schedule_rows:
+            job_id = int(row["job_id"])
+            operation_id = int(
+                row.get("operation_index", row.get("operation_id"))
+            )
+            rows_by_key[(job_id, operation_id)] = row
+
+        self.event_queue = [
+            event
+            for event in self.event_queue
+            if not isinstance(
+                event,
+                (
+                    OperationStartEvent,
+                    OperationFinishEvent,
+                    TransportFinishEvent,
+                    ProcessStageBatchScheduleEvent,
+                    ProcessStageFinishEvent,
+                ),
+            )
+        ]
+        for machine in self.machines:
+            machine.clearPendingOperations()
+            machine.machine_status = "idle"
+            machine.ready_time = 0
+        self.scheduled_operations = [
+            [] for _ in self.machines
+        ]
+        self.planned_operations = []
+        self.completed_operations = set()
+        self.schedule.schedule_items = [[] for _ in self.machines]
+        self.schedule.start_time = [[] for _ in self.machines]
+        self.schedule.end_time = [[] for _ in self.machines]
+
+        for job in self.jobs:
+            if job.is_canceled:
+                continue
+            for task in job.tasks:
+                row = rows_by_key.get((job.job_id, task.operation_id))
+                if row is None:
+                    raise ValueError(
+                        f"Model schedule is missing task {task.task_id}."
+                    )
+                machine_id = int(row["machine_id"])
+                if machine_id not in task.eligible_machines:
+                    raise ValueError(
+                        f"Task {task.task_id} cannot run on machine {machine_id}"
+                    )
+                start_time = float(row["start_time"])
+                end_time = float(row["end_time"])
+                if start_time < 0 or end_time < start_time:
+                    raise ValueError(
+                        f"Invalid model time for task {task.task_id}."
+                    )
+                task.status = "scheduled"
+                task.assigned_machine = machine_id
+                task.planned_start = start_time
+                task.planned_end = end_time
+                task.actual_start = None
+                task.actual_end = None
+                task.waiting_time = 0
+                task.source_machine = None
+                task.transport_start = None
+                task.transport_end = None
+                task.transport_time = 0
+                task.transport_energy = 0
+                task.transport_completed = True
+                task.transport_segments = []
+                task.current_location_machine = machine_id
+                task.ready_not_before = None
+                task.material_consumption_committed = False
+                planned = PlannedOperation(
+                    job_id=job.job_id,
+                    operation_id=task.operation_id,
+                    machine_id=machine_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    stage_id=task.stage_id,
+                    stage_operation_id=task.stage_operation_id,
+                )
+                self.assignTaskPlan(task, planned)
+                self.machines[machine_id].enqueueOperation(planned)
+                self.scheduled_operations[machine_id].append(
+                    [job.job_id, task.operation_id]
+                )
+                self.planned_operations.append(planned)
+
+        for machine_id, machine in enumerate(self.machines):
+            machine.pending_operations.sort(
+                key=lambda operation: (
+                    operation.start_time,
+                    operation.job_id,
+                    operation.operation_id,
+                )
+            )
+            machine.ready_time = max(
+                (
+                    operation.end_time
+                    for operation in machine.pending_operations
+                ),
+                default=0,
+            )
+            first_operation = machine.nextPendingOperation()
+            if first_operation is not None:
+                self.addEvent(
+                    OperationStartEvent(
+                        self.newEventId(),
+                        first_operation.start_time,
+                        first_operation.job_id,
+                        first_operation.operation_id,
+                        machine_id,
+                    )
+                )
+        self.planned_operations.sort(
+            key=lambda operation: (
+                operation.start_time,
+                operation.machine_id,
+                operation.job_id,
+                operation.operation_id,
+            )
+        )
+        self.updateEventQueue()
+        self.refreshRealtimeObjectives()
+        return {
+            "scheduled_operation_count": len(self.planned_operations),
+            "makespan": max(
+                (
+                    operation.end_time
+                    for operation in self.planned_operations
+                ),
+                default=0,
+            ),
+        }
+
     def submitRandomJobsAndReoptimize(
         self,
         current_time=None,
         seed=0,
         order_source="manual",
+        reschedule=True,
+        job_count=None,
     ):
         """
         Add a batch of generated Jobs and reschedule all unfinished work.
@@ -3765,9 +3972,13 @@ class Simulator:
         """
         now = self.curr_time if current_time is None else float(current_time)
         initial_jobs = list(self.jobs[:self.initial_job_count])
-        job_count = max(3, self.initial_job_count // 2)
+        requested_job_count = (
+            max(1, int(job_count))
+            if job_count is not None
+            else max(3, self.initial_job_count // 2)
+        )
         new_jobs = []
-        for index in range(job_count):
+        for index in range(requested_job_count):
             if self.process_definitions:
                 job = self._generate_process_chain_job(
                     self.jobs,
@@ -3794,11 +4005,13 @@ class Simulator:
             now,
             source=order_source,
         )
-        assignments = self._greedyUnfinishedAssignments()
-        reoptimization = self.reoptimizeUnfinishedOperations(
-            assignments,
-            current_time=now,
-        )
+        reoptimization = {}
+        if reschedule:
+            assignments = self._greedyUnfinishedAssignments()
+            reoptimization = self.reoptimizeUnfinishedOperations(
+                assignments,
+                current_time=now,
+            )
 
         queued_orders = list(self.job_queue)
         processing_job_ids = {
@@ -3842,6 +4055,8 @@ class Simulator:
                 "processing_queue_size": len(self.processing_queue),
                 "rescheduling_scope": (
                     "queued_jobs_and_all_unfinished_machine_operations"
+                    if reschedule
+                    else "deferred_to_configured_rescheduler"
                 ),
             }
         )
@@ -4009,6 +4224,8 @@ class Simulator:
             current_time=event.timestamp,
             seed=event.seed,
             order_source=event.order_source,
+            reschedule=event.reschedule,
+            job_count=event.job_count,
         )
         event.order_id = result.get("order_id")
         event.job_ids = [
@@ -4028,11 +4245,13 @@ class Simulator:
             result = self.cancelJobs(
                 event.job_ids,
                 current_time=event.timestamp,
+                reschedule=event.reschedule,
             )
         else:
             result = self.cancelJob(
                 event.job_ids[0],
                 current_time=event.timestamp,
+                reschedule=event.reschedule,
             )
         if event.order_ids:
             self._markCanceledOrderBatches(
@@ -4406,6 +4625,12 @@ class Simulator:
         job = self.jobs[operation.job_id]
         task = job.tasks[operation.operation_id]
         if (
+            operation.job_id,
+            operation.operation_id,
+            machine_id,
+        ) in self.pending_material_recoveries:
+            return False
+        if (
             job.is_canceled
             or task.status not in {"pending", "scheduled"}
             or task.actual_start is not None
@@ -4536,6 +4761,16 @@ class Simulator:
     ):
         """Choose the machine with the earliest estimated completion."""
         task = self.jobs[job_id].tasks[operation_id]
+        preferred_machine = self.preferred_machine_assignments.get(
+            (job_id, operation_id)
+        )
+        if (
+            preferred_machine is not None
+            and preferred_machine in task.eligible_machines
+            and self.machines[preferred_machine].machine_status
+            not in {"failed", "repairing"}
+        ):
+            return int(preferred_machine)
         candidates = []
         for machine_id in task.eligible_machines:
             if machine_id is None:

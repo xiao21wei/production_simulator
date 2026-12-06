@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>生产调度实时监控</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/kg_panel.css">
+  <link rel="stylesheet" href="/styles.css?v=20261207-method-year-labels">
+  <link rel="stylesheet" href="/kg_panel.css?v=20261205-larger-font">
+  <link rel="stylesheet" href="/theme-light.css?v=20261207-method-year-labels">
+  <link rel="stylesheet" href="/monitor-layout.css?v=20261205-panel-focus-xl">
+  <link rel="stylesheet" href="/management-efficiency.css?v=20261206-percent-content-width">
 </head>
 <body>
   <header class="topbar">
@@ -30,6 +33,14 @@
             aria-selected="false"
           >
             模型测试
+          </button>
+          <button
+            id="management-efficiency-view-button"
+            class="page-switch-button"
+            type="button"
+            aria-selected="false"
+          >
+            管控效率对比
           </button>
         </nav>
       </div>
@@ -108,6 +119,67 @@
       停止
     </button>
     <button id="start-button" type="button">开始运行</button>
+    <button
+      id="toggle-global-controls"
+      class="secondary-button toolbar-disclosure-button"
+      type="button"
+      aria-expanded="false"
+      aria-controls="global-operation-controls"
+      aria-label="展开操作"
+      title="展开操作"
+    >
+      <svg
+        class="toolbar-disclosure-icon"
+        viewBox="0 0 20 20"
+        aria-hidden="true"
+      >
+        <path d="M5 7.5 10 12.5 15 7.5" />
+      </svg>
+    </button>
+    <div id="global-operation-controls" class="global-operation-controls collapsed">
+      <section class="global-control-group">
+        <span class="global-control-label">订单与作业</span>
+        <div class="job-controls">
+          <label class="auto-job-toggle" for="auto-job-submit">
+            <input id="auto-job-submit" type="checkbox">
+            <span>自动插单</span>
+          </label>
+          <button
+            id="manual-job-insert-button"
+            class="secondary-button toolbar-action-button"
+            type="button"
+            disabled
+          >
+            手动插单
+          </button>
+          <button
+            id="cancel-jobs-button"
+            class="secondary-button danger-button"
+            type="button"
+            disabled
+          >
+            取消订单
+          </button>
+        </div>
+      </section>
+      <section class="global-control-group">
+        <span class="global-control-label">设备异常</span>
+        <div class="anomaly-controls">
+          <label class="auto-job-toggle" for="auto-machine-anomaly">
+            <input id="auto-machine-anomaly" type="checkbox">
+            <span>自动插入异常</span>
+          </label>
+          <button
+            id="insert-anomaly-button"
+            class="danger-button"
+            type="button"
+            disabled
+          >
+            插入设备异常
+          </button>
+        </div>
+      </section>
+    </div>
   </section>
 
   <main class="dashboard">
@@ -118,46 +190,57 @@
         </div>
         <span id="order-count" class="count-badge">0 单</span>
       </div>
-      <div class="job-controls">
-        <label class="auto-job-toggle" for="auto-job-submit">
-          <input id="auto-job-submit" type="checkbox">
-          <span>自动插单</span>
-        </label>
+      <section id="order-list-panel" class="order-list-panel">
         <button
-          id="manual-job-insert-button"
-          class="secondary-button toolbar-action-button"
+          id="order-list-toggle"
+          class="order-list-heading"
           type="button"
-          disabled
+          aria-expanded="true"
+          aria-controls="order-list"
         >
-          手动插单
-        </button>
-        <button
-          id="cancel-jobs-button"
-          class="secondary-button danger-button"
-          type="button"
-          disabled
-        >
-          取消订单
-        </button>
-      </div>
-      <details id="order-list-panel" class="order-list-panel" open>
-        <summary class="order-list-heading">
           <span>订单列表</span>
           <small>按提交时刻命名</small>
-        </summary>
+        </button>
         <div id="order-list" class="order-list">
           <div class="empty-state">等待订单</div>
         </div>
-      </details>
-      <details id="job-list-panel" class="job-list-panel" open>
-        <summary class="job-list-heading">
+      </section>
+      <section id="job-list-panel" class="job-list-panel">
+        <button
+          id="job-list-toggle"
+          class="job-list-heading"
+          type="button"
+          aria-expanded="true"
+          aria-controls="job-list"
+        >
           <span>作业明细</span>
           <span id="job-count" class="subsection-count">0</span>
-        </summary>
+        </button>
         <div id="job-list" class="job-list">
           <div class="empty-state">等待运行开始</div>
         </div>
-      </details>
+      </section>
+      <section
+        id="job-detail-panel"
+        class="job-detail-panel"
+        aria-live="polite"
+      >
+        <button
+          id="job-detail-toggle"
+          class="job-detail-panel-heading"
+          type="button"
+          aria-expanded="true"
+          aria-controls="job-detail-body"
+        >
+          <strong>作业详情</strong>
+          <span id="job-detail-caption">点击作业查看</span>
+        </button>
+        <div id="job-detail-body" class="job-detail-body">
+          <div class="job-detail-empty">
+            在作业明细中选择一个作业，这里将显示订单、进度、工序与设备信息。
+          </div>
+        </div>
+      </section>
     </aside>
 
     <section class="panel schedule-panel">
@@ -367,20 +450,6 @@
         </div>
         <span id="anomaly-count" class="count-badge">0</span>
       </div>
-      <div class="anomaly-controls">
-        <label class="auto-job-toggle" for="auto-machine-anomaly">
-          <input id="auto-machine-anomaly" type="checkbox">
-          <span>自动插入异常</span>
-        </label>
-        <button
-          id="insert-anomaly-button"
-          class="danger-button"
-          type="button"
-          disabled
-        >
-          插入设备异常
-        </button>
-      </div>
       <div id="anomaly-list" class="event-list anomaly-list">
         <div class="empty-state">暂无异常事件</div>
       </div>
@@ -391,6 +460,7 @@
   <main id="model-test-page" class="model-test-page page-view hidden">
     <section class="model-test-shell">
       <div class="model-test-tabs" role="tablist" aria-label="测试模型">
+        <!-- 暂时隐藏的模型标签保留在此，恢复时取消注释即可。
         <button
           id="anomaly-model-tab"
           class="model-test-tab active"
@@ -400,6 +470,67 @@
           aria-controls="anomaly-model-panel"
         >
           异常检测模型
+        </button>
+        <button
+          id="motor-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="motor-model-panel"
+        >
+          电机异常诊断
+        </button>
+        <button
+          id="screw-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="screw-model-panel"
+        >
+          拧螺丝异常诊断
+        </button>
+        -->
+        <button
+          id="stamping-model-tab"
+          class="model-test-tab active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="stamping-model-panel"
+        >
+          冲压异常检测
+        </button>
+        <button
+          id="welding-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="welding-model-panel"
+        >
+          焊装异常检测
+        </button>
+        <button
+          id="coating-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="coating-model-panel"
+        >
+          涂装异常检测
+        </button>
+        <button
+          id="final-assembly-model-tab"
+          class="model-test-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="final-assembly-model-panel"
+        >
+          总装异常检测
         </button>
         <button
           id="construction-model-tab"
@@ -431,6 +562,7 @@
         >
           LNS 调度模型
         </button>
+        <!-- 暂时隐藏的知识图谱模型标签保留在此。
         <button
           id="kg-model-tab"
           class="model-test-tab"
@@ -441,12 +573,13 @@
         >
           知识图谱推理
         </button>
+        -->
         <span id="model-test-status" class="status-pill idle">等待测试</span>
       </div>
 
       <section
         id="anomaly-model-panel"
-        class="model-test-panel"
+        class="model-test-panel hidden"
         role="tabpanel"
         aria-labelledby="anomaly-model-tab"
       >
@@ -516,6 +649,364 @@
       </section>
 
       <section
+        id="motor-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="motor-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–768 · 焊装输送电机实测窗口</small>
+              <input
+                id="motor-test-case-id"
+                type="number"
+                min="1"
+                max="768"
+                value="1"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>推理模式</span>
+              <small>control 同时返回知识图谱管控建议</small>
+              <select id="motor-test-mode">
+                <option value="control" selected>模型 + 知识图谱管控</option>
+                <option value="model">仅模型诊断</option>
+                <option value="assisted">辅助诊断</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>现场影响</span>
+              <small>可选，用于评定本次异常等级</small>
+              <select id="motor-test-impact">
+                <option value="" selected>未录入现场影响</option>
+                <option value="preproduction_deviation">投产前偏差 · L1</option>
+                <option value="local_hold">局部隔离 · L2</option>
+                <option value="quality_scope">质量追溯 · L3</option>
+                <option value="safety_function">安全功能失效 · L4</option>
+              </select>
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span>本地模型</span>
+              <small>HTFPhysics-CatBoost / PhysicsGroupTSTSoftVote</small>
+              <strong>电机_本地推理</strong>
+              <em>CPU · 768 个测试样本</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-motor-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-motor-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="screw-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="screw-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–1000 · 总装螺钉拧紧曲线</small>
+              <input
+                id="screw-test-case-id"
+                type="number"
+                min="1"
+                max="1000"
+                value="97"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>推理模式</span>
+              <small>control 同时返回知识图谱管控建议</small>
+              <select id="screw-test-mode">
+                <option value="control" selected>模型 + 知识图谱管控</option>
+                <option value="model">仅模型诊断</option>
+                <option value="assisted">辅助诊断</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>现场影响</span>
+              <small>可选，用于评定本次异常等级</small>
+              <select id="screw-test-impact">
+                <option value="" selected>未录入现场影响</option>
+                <option value="preproduction_deviation">投产前偏差 · L1</option>
+                <option value="local_hold">局部隔离 · L2</option>
+                <option value="quality_scope">质量追溯 · L3</option>
+                <option value="safety_function">安全功能失效 · L4</option>
+              </select>
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span>本地模型</span>
+              <small>XCM / HDTCNet / StageNet</small>
+              <strong>拧螺丝_本地推理</strong>
+              <em>CPU · 1000 个测试样本</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-screw-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-screw-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="stamping-model-panel"
+        class="model-test-panel"
+        role="tabpanel"
+        aria-labelledby="stamping-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–422 · 冲压液压系统 10 dB 测试周期</small>
+              <input
+                id="stamping-test-case-id"
+                type="number"
+                min="1"
+                max="422"
+                value="1"
+              >
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span class="local-model-method-heading">
+                <span class="local-model-method-name">HPF</span>
+                <span class="our-method-badge">自研方法</span>
+              </span>
+              <small>对比模型：随机森林 / ConvTimeNet（2025）/ HDTCNet（2025）</small>
+              <strong>液压并联融合异常诊断模型</strong>
+              <em>CPU · 422 个测试周期 · 完整诊断 ≥75% · Top5 全覆盖 ≥95%</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-stamping-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-stamping-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="welding-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="welding-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–768 · 焊装输送电机实测窗口</small>
+              <input
+                id="welding-test-case-id"
+                type="number"
+                min="1"
+                max="768"
+                value="1"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>推理模式</span>
+              <small>control 同时返回知识图谱管控建议</small>
+              <select id="welding-test-mode">
+                <option value="control" selected>模型 + 知识图谱管控</option>
+                <option value="model">仅模型诊断</option>
+                <option value="assisted">辅助诊断</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>现场影响</span>
+              <small>可选，用于评定本次异常等级</small>
+              <select id="welding-test-impact">
+                <option value="" selected>未录入现场影响</option>
+                <option value="preproduction_deviation">投产前偏差 · L1</option>
+                <option value="local_hold">局部隔离 · L2</option>
+                <option value="quality_scope">质量追溯 · L3</option>
+                <option value="safety_function">安全功能失效 · L4</option>
+              </select>
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span class="local-model-method-heading">
+                <span class="local-model-method-name">MotorFusionNet</span>
+                <span class="our-method-badge">自研方法</span>
+              </span>
+              <small>对比模型：ConvTimeNet（2025）</small>
+              <strong>焊装输送电机异常诊断模型</strong>
+              <em>CPU · 768 个测试样本</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-welding-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-welding-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="coating-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="coating-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–672 · 涂装循环冷却冷水机组</small>
+              <input
+                id="coating-test-case-id"
+                type="number"
+                min="1"
+                max="672"
+                value="25"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>推理模式</span>
+              <small>control 同时返回知识图谱管控建议</small>
+              <select id="coating-test-mode">
+                <option value="control" selected>模型 + 知识图谱管控</option>
+                <option value="model">仅模型诊断</option>
+                <option value="assisted">辅助诊断</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>现场影响</span>
+              <small>可选，用于评定本次异常等级</small>
+              <select id="coating-test-impact">
+                <option value="" selected>未录入现场影响</option>
+                <option value="preproduction_deviation">投产前偏差 · L1</option>
+                <option value="local_hold">局部隔离 · L2</option>
+                <option value="quality_scope">质量追溯 · L3</option>
+                <option value="safety_function">安全功能失效 · L4</option>
+              </select>
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span class="local-model-method-heading">
+                <span class="local-model-method-name">ThermoFlow-Net</span>
+                <span class="our-method-badge">自研方法</span>
+              </span>
+              <small>对比模型：TabM（2025）</small>
+              <strong>涂装循环冷却冷水机组异常诊断模型</strong>
+              <em>CPU · 672 个测试样本</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-coating-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-coating-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="final-assembly-model-panel"
+        class="model-test-panel hidden"
+        role="tabpanel"
+        aria-labelledby="final-assembly-model-tab"
+      >
+        <div class="model-test-controls">
+          <div class="model-test-parameters local-inference-parameters">
+            <label class="model-test-field">
+              <span>测试样本编号</span>
+              <small>范围：1–1000 · 总装螺钉拧紧曲线</small>
+              <input
+                id="final-assembly-test-case-id"
+                type="number"
+                min="1"
+                max="1000"
+                value="98"
+              >
+            </label>
+            <label class="model-test-field">
+              <span>推理模式</span>
+              <small>control 同时返回知识图谱管控建议</small>
+              <select id="final-assembly-test-mode">
+                <option value="control" selected>模型 + 知识图谱管控</option>
+                <option value="model">仅模型诊断</option>
+                <option value="assisted">辅助诊断</option>
+              </select>
+            </label>
+            <label class="model-test-field">
+              <span>现场影响</span>
+              <small>可选，用于评定本次异常等级</small>
+              <select id="final-assembly-test-impact">
+                <option value="" selected>未录入现场影响</option>
+                <option value="preproduction_deviation">投产前偏差 · L1</option>
+                <option value="local_hold">局部隔离 · L2</option>
+                <option value="quality_scope">质量追溯 · L3</option>
+                <option value="safety_function">安全功能失效 · L4</option>
+              </select>
+            </label>
+            <div class="model-test-field model-test-readonly-field">
+              <span class="local-model-method-heading">
+                <span class="local-model-method-name">StageFusionNet</span>
+                <span class="our-method-badge">自研方法</span>
+              </span>
+              <small>对比模型：PRISM（2026）</small>
+              <strong>总装螺钉拧紧异常诊断模型</strong>
+              <em>CPU · 1000 个测试样本</em>
+            </div>
+          </div>
+          <div class="model-test-actions">
+            <button id="run-final-assembly-model-test-button" type="button">
+              运行测试
+            </button>
+            <button
+              id="run-final-assembly-suite-test-button"
+              class="secondary-button"
+              type="button"
+            >
+              运行完整集测试
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section
         id="construction-model-panel"
         class="model-test-panel hidden"
         role="tabpanel"
@@ -523,15 +1014,26 @@
       >
         <div class="model-test-controls">
           <div class="model-test-parameters hls-test-parameters">
-            <label class="model-test-field">
+            <div class="model-test-field">
+              <span>对比方法</span>
+              <button type="button" class="checkbox-select-all-button" data-target="construction-test-method-options">全选</button>
+              <div id="construction-test-method-options" class="model-test-checkbox-list"></div>
+            </div>
+            <div class="model-test-field">
               <span>测试数据集</span>
-              <small>默认使用所选实例的冲压工艺数据</small>
-              <select id="construction-test-dataset-select"></select>
-            </label>
+              <button type="button" class="checkbox-select-all-button" data-target="construction-test-dataset-options">全选</button>
+              <div id="construction-test-dataset-options" class="model-test-checkbox-list"></div>
+            </div>
             <label class="model-test-field">
-              <span>构造方法</span>
-              <small>默认选择 IAC，可切换其他对比方法</small>
-              <select id="construction-test-method-select"></select>
+              <span>求解时间（秒）</span>
+              <small>范围：1–300 · 默认：60</small>
+              <input
+                id="construction-test-time"
+                type="number"
+                min="1"
+                max="300"
+                value="60"
+              >
             </label>
           </div>
           <div class="model-test-actions">
@@ -550,89 +1052,94 @@
       >
         <div class="model-test-controls">
           <div class="model-test-parameters hls-test-parameters">
-            <label class="model-test-field">
+            <div class="model-test-field">
+              <span>对比方法</span>
+              <button type="button" class="checkbox-select-all-button" data-target="hls-test-method-options">全选</button>
+              <div id="hls-test-method-options" class="model-test-checkbox-list"></div>
+            </div>
+            <div class="model-test-field">
               <span>测试数据集</span>
-              <small>选择需要测试的完整调度数据集</small>
-              <select id="hls-test-dataset-select"></select>
-            </label>
-            <label class="model-test-field">
+              <button type="button" class="checkbox-select-all-button" data-target="hls-test-dataset-options">全选</button>
+              <div id="hls-test-dataset-options" class="model-test-checkbox-list"></div>
+            </div>
+            <label class="model-test-field" hidden>
               <span>随机种子</span>
               <small>范围：0–4294967295 · 默认：0</small>
-              <input id="hls-test-seed" type="number" min="0" value="0">
+          <input id="hls-test-seed" type="number" min="0" value="2">
             </label>
             <label class="model-test-field">
               <span>求解时间（秒）</span>
-              <small>范围：1–300 · 默认：20</small>
+              <small>范围：1–300 · 默认：60</small>
               <input
                 id="hls-test-time"
                 type="number"
                 min="1"
                 max="300"
-                value="20"
+                value="60"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>搜索模式</span>
-              <small>范围：0–1 · 默认：0.6</small>
+              <small>范围：0–1 · 默认：0.75</small>
               <input
                 id="hls-test-search-mode"
                 type="number"
                 min="0"
                 max="1"
                 step="0.01"
-                value="0.6"
+                value="0.75"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>随机策略</span>
-              <small>范围：0–1 · 默认：0.5</small>
+              <small>范围：0–1 · 默认：0.3</small>
               <input
                 id="hls-test-random-strategy"
                 type="number"
                 min="0"
                 max="1"
                 step="0.01"
-                value="0.5"
+                value="0.3"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>最大重复次数</span>
-              <small>范围：≥1 · 默认：1000</small>
+              <small>范围：≥1 · 默认：100000</small>
               <input
                 id="hls-test-max-repeat"
                 type="number"
                 min="1"
-                value="1000"
+                value="100000"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>最大迭代次数</span>
-              <small>范围：≥1 · 默认：45</small>
+              <small>范围：≥1 · 默认：200</small>
               <input
                 id="hls-test-max-iter"
                 type="number"
                 min="1"
-                value="45"
+                value="200"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>种群规模</span>
-              <small>范围：≥2 · 默认：32</small>
+              <small>范围：≥2 · 默认：96</small>
               <input
                 id="hls-test-population"
                 type="number"
                 min="2"
-                value="32"
+                value="96"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>禁忌长度</span>
-              <small>范围：≥1 · 默认：30</small>
+              <small>范围：≥1 · 默认：60</small>
               <input
                 id="hls-test-tabu-length"
                 type="number"
                 min="1"
-                value="30"
+                value="60"
               >
             </label>
           </div>
@@ -652,12 +1159,17 @@
       >
         <div class="model-test-controls">
           <div class="model-test-parameters hls-test-parameters">
-            <label class="model-test-field">
+            <div class="model-test-field">
+              <span>对比方法</span>
+              <button type="button" class="checkbox-select-all-button" data-target="lns-test-method-options">全选</button>
+              <div id="lns-test-method-options" class="model-test-checkbox-list"></div>
+            </div>
+            <div class="model-test-field">
               <span>测试数据集</span>
-              <small>使用所选实例的冲压工艺数据</small>
-              <select id="lns-test-dataset-select"></select>
-            </label>
-            <label class="model-test-field">
+              <button type="button" class="checkbox-select-all-button" data-target="lns-test-dataset-options">全选</button>
+              <div id="lns-test-dataset-options" class="model-test-checkbox-list"></div>
+            </div>
+            <label class="model-test-field" hidden>
               <span>候选采样数</span>
               <small>范围：≥1 · 默认：2</small>
               <input
@@ -667,7 +1179,7 @@
                 value="2"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>随机种子</span>
               <small>范围：≥0 · 默认：42</small>
               <input
@@ -678,17 +1190,17 @@
               >
             </label>
             <label class="model-test-field">
-              <span>总计算时间（秒）</span>
-              <small>包含 DRL 初始解和 LNS；默认：60</small>
+              <span>求解时间（秒）</span>
+              <small>范围：1–300 · 默认：60</small>
               <input
                 id="lns-test-time"
                 type="number"
                 min="1"
-                max="600"
+                max="300"
                 value="60"
               >
             </label>
-            <label class="model-test-field">
+            <label class="model-test-field" hidden>
               <span>最大迭代次数</span>
               <small>范围：≥1 · 默认：2000</small>
               <input
@@ -783,7 +1295,21 @@
             清空
           </button>
         </div>
+        <section
+          id="local-inference-visualization"
+          class="local-inference-visualization hidden"
+        >
+          <div class="model-test-gantt-heading">
+            <h3 id="local-inference-chart-title">完整测试集准确率</h3>
+            <span>分组柱状图：模型测试指标，虚线为对应目标阈值</span>
+          </div>
+          <div
+            id="local-inference-accuracy-chart"
+            class="local-inference-accuracy-chart"
+          ></div>
+        </section>
         <div id="model-test-summary" class="model-test-summary hidden"></div>
+        <div id="batch-test-comparison" class="batch-test-comparison hidden"></div>
         <section
           id="anomaly-test-visualization"
           class="anomaly-test-visualization hidden"
@@ -892,6 +1418,309 @@
     </section>
   </main>
 
+  <main
+    id="management-efficiency-page"
+    class="management-efficiency-page page-view hidden"
+  >
+    <section class="management-efficiency-shell">
+      <header class="management-efficiency-header">
+        <div>
+          <span class="eyebrow">CONTROL EFFICIENCY</span>
+          <h2>管控效率对比</h2>
+          <p>同一异常场景下，对比人工管控和闭环管控的完工时间、能耗、交付成本与重调度次数。</p>
+        </div>
+        <button id="run-management-efficiency-button" type="button">
+          运行对比
+        </button>
+        <span id="management-efficiency-status" class="status-pill idle">
+          等待配置
+        </span>
+      </header>
+
+      <div class="management-efficiency-layout">
+        <aside class="management-config-panel">
+          <section class="management-config-section">
+            <h3>运行环境</h3>
+            <div class="management-field management-dataset-field">
+              <span>数据实例</span>
+              <button
+                id="management-open-datasets"
+                class="management-dataset-trigger"
+                type="button"
+              >
+                <span id="management-dataset-selection-summary">
+                  选择一个或多个数据集
+                </span>
+                <span class="management-dataset-trigger-arrow">⌄</span>
+              </button>
+            </div>
+            <p class="management-card-note">
+              默认选择 Brandimarte Mk01–Mk10，可通过数据集选择器调整测试范围。
+            </p>
+            <label class="management-field">
+              <span>测试模式</span>
+              <select id="management-test-mode">
+                <option value="event_driven" selected>
+                  实时事件驱动
+                </option>
+                <option value="cached_anomaly_replay">
+                  异常缓存快速对比
+                </option>
+              </select>
+            </label>
+            <p class="management-card-note">
+              异常缓存快速对比会先按初始完工窗口扫描一次检测模型并缓存异常事件，再使用同一异常时间线分别回放人工与闭环处置和时间更新。
+            </p>
+            <div class="hidden" aria-hidden="true">
+              <label class="management-field">
+                <span>初始调度策略</span>
+                <select id="management-initial-schedule-strategy">
+                  <option value="split">四工艺分别求解后合并</option>
+                  <option value="merged" selected>四工艺联合求解</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section class="management-config-section">
+            <h3>随机异常场景</h3>
+            <label class="management-field">
+              <span>随机种子</span>
+              <input
+                id="management-anomaly-seed"
+                type="number"
+                min="0"
+                value="42"
+              >
+            </label>
+            <p class="management-card-note">
+              默认使用 Brandimarte Mk01–Mk10。先分别运行无异常人工与闭环基线，再在较小完工时间内随机插入异常。
+            </p>
+            <article class="management-anomaly-card">
+              <label class="management-switch-row">
+                <input id="management-order-anomaly-enabled" type="checkbox">
+                <strong>新增订单</strong>
+              </label>
+              <label class="management-field">
+                <span>最少新增订单数</span>
+                <input
+                  id="management-order-event-count-min"
+                  type="number"
+                  min="1"
+                  value="1"
+                >
+              </label>
+              <label class="management-field">
+                <span>最多新增订单数</span>
+                <input
+                  id="management-order-event-count-max"
+                  type="number"
+                  min="1"
+                  value="3"
+                >
+              </label>
+              <label class="management-field">
+                <span>每单最少作业数</span>
+                <input
+                  id="management-jobs-per-order-min"
+                  type="number"
+                  min="1"
+                  value="1"
+                >
+              </label>
+              <label class="management-field">
+                <span>每单最多作业数</span>
+                <input
+                  id="management-jobs-per-order-max"
+                  type="number"
+                  min="1"
+                  value="5"
+                >
+              </label>
+              <p class="management-card-note">
+                人工管控和闭环管控复用同一组订单时间、订单数量及每单作业数。
+              </p>
+            </article>
+
+            <article class="management-anomaly-card">
+              <strong>自动异常处置</strong>
+              <p class="management-card-note">
+                不人工插入设备或物料异常。每 5 个时间单位对四个工艺各执行一次设备异常检测，设备异常直接采用模型告警结果；新增订单消耗库存后出现的物料不足，由原系统自动补料并恢复。
+              </p>
+            </article>
+
+          </section>
+
+          <section class="management-config-section">
+            <h3>闭环管控调度方法</h3>
+            <div class="management-method-grid">
+              <label class="management-field">
+                <span>初始调度</span>
+                <select data-closed-loop-method="initial_scheduling_method"></select>
+              </label>
+              <label class="management-field">
+                <span>订单异常</span>
+                <select data-closed-loop-method="order_anomaly_method"></select>
+              </label>
+              <label class="management-field">
+                <span>设备异常</span>
+                <select data-closed-loop-method="equipment_anomaly_method"></select>
+              </label>
+            </div>
+            <p class="management-card-note">
+              初始调度固定采用四工艺联合问题。订单异常方法用于随机新增订单后的重调度；设备异常方法用于检测模型告警触发重调度的场景。HLS 和 LNS 固定使用模型测试默认参数及 30 秒预算。
+            </p>
+          </section>
+        </aside>
+
+        <section class="management-result-panel">
+          <details
+            id="management-progress-details"
+            class="management-progress-details"
+          >
+            <summary>
+              <span>查看实例运行进度</span>
+              <strong id="management-progress-summary">尚未运行</strong>
+            </summary>
+            <div
+              id="management-instance-progress-list"
+              class="management-instance-progress-list"
+            >
+              <div class="empty-state">运行对比后可查看每个数据集的进度。</div>
+            </div>
+          </details>
+
+          <div class="management-mode-cards">
+            <article class="management-mode-card manual">
+              <div class="management-mode-card-heading">
+                <span>BASELINE</span>
+                <h3>人工管控</h3>
+              </div>
+              <div class="management-mode-methods">
+                <span class="management-method-badge">Greedy</span>
+                <span class="management-mode-note">所有异常调度固定使用 Greedy</span>
+              </div>
+              <div class="management-kpi-grid" id="manual-management-kpis"></div>
+            </article>
+            <article class="management-mode-card closed">
+              <div class="management-mode-card-heading">
+                <span>CLOSED LOOP</span>
+                <h3>闭环管控</h3>
+              </div>
+              <div class="management-mode-methods" id="closed-loop-method-summary"></div>
+              <div class="management-kpi-grid" id="closed-management-kpis"></div>
+            </article>
+          </div>
+
+          <section class="management-comparison-section">
+            <h3>效率差异</h3>
+            <div class="management-delta-grid" id="management-comparison-deltas"></div>
+          </section>
+
+          <section class="management-comparison-section">
+            <h3>异常与调度事件</h3>
+            <div class="management-event-counts" id="management-event-counts"></div>
+          </section>
+
+          <section class="management-comparison-section">
+            <h3>各数据集对比结果</h3>
+            <div
+              id="management-dataset-results"
+              class="management-dataset-results"
+            ></div>
+          </section>
+
+          <section
+            id="management-gantt-comparison-section"
+            class="management-comparison-section hidden"
+          >
+            <div class="management-gantt-section-heading">
+              <h3>调度甘特图对比</h3>
+              <span id="management-gantt-dataset-title">未选择数据集</span>
+            </div>
+            <div class="management-gantt-grid">
+              <article class="management-gantt-card">
+                <div class="management-gantt-heading">
+                  <span>人工管控</span>
+                  <strong id="management-gantt-manual-makespan">--</strong>
+                </div>
+                <div
+                  id="management-gantt-manual"
+                  class="management-gantt-chart"
+                ></div>
+              </article>
+              <article class="management-gantt-card">
+                <div class="management-gantt-heading">
+                  <span>闭环管控</span>
+                  <strong id="management-gantt-closed-makespan">--</strong>
+                </div>
+                <div
+                  id="management-gantt-closed"
+                  class="management-gantt-chart"
+                ></div>
+              </article>
+            </div>
+          </section>
+
+          <details class="management-call-details">
+            <summary>查看调度方法调用明细</summary>
+            <pre id="management-call-output">尚未运行对比。</pre>
+          </details>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog
+    id="management-datasets-dialog"
+    class="cancel-dialog management-datasets-dialog"
+    aria-labelledby="management-datasets-dialog-title"
+  >
+    <div class="dialog-heading">
+      <div>
+        <span class="eyebrow">SELECT DATASETS</span>
+        <h2 id="management-datasets-dialog-title">选择测试数据集</h2>
+      </div>
+      <button
+        id="management-datasets-dialog-close"
+        class="dialog-close-button"
+        type="button"
+        aria-label="关闭"
+      >
+        ×
+      </button>
+    </div>
+    <div class="management-datasets-toolbar">
+      <input
+        id="management-dataset-search"
+        type="search"
+        placeholder="搜索数据集名称"
+        autocomplete="off"
+      >
+      <label class="management-datasets-select-all">
+        <input id="management-dataset-select-all" type="checkbox">
+        <span>全选</span>
+      </label>
+      <span id="management-dataset-dialog-count">已选 0 项</span>
+    </div>
+    <div
+      id="management-datasets-dialog-list"
+      class="management-datasets-dialog-list"
+    ></div>
+    <div class="dialog-actions">
+      <button
+        id="management-datasets-dialog-cancel"
+        class="secondary-button"
+        type="button"
+      >
+        取消
+      </button>
+      <button id="management-datasets-dialog-confirm" type="button">
+        确认选择
+      </button>
+    </div>
+  </dialog>
+
   <dialog
     id="anomaly-dialog"
     class="cancel-dialog anomaly-dialog"
@@ -991,8 +1820,8 @@
   </dialog>
 
   <div id="error-banner" class="error-banner hidden"></div>
-  <script src="/vendor/echarts.min.js"></script>
-  <script src="/app.js"></script>
-  <script src="/kg_panel.js"></script>
+  <script src="/vendor/echarts.min.js?v=20261205-larger-font"></script>
+  <script src="/app.js?v=20261207-method-year-labels"></script>
+  <script src="/kg_panel.js?v=20261205-model-test-chart-text"></script>
 </body>
 </html>

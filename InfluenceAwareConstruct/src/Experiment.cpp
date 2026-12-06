@@ -665,7 +665,8 @@ CandidateAssignment SelectMachineByInfluence(
     const std::vector<int> &machine_avail,
     const std::vector<int> &machine_load,
     const double load_avg,
-    const int tau_max) {
+    const int tau_max,
+    const InfluenceAwareProfile &profile) {
     const auto &process_items = job.get_job_process()[process_id].process_item;
 
     int min_process_time = INT_MAX;
@@ -700,10 +701,12 @@ CandidateAssignment SelectMachineByInfluence(
         const double transport_ratio = static_cast<double>(transport) / tau_max;
 
         // 加工效率、能耗权衡、资源拥堵/排队、运输路径 —— 对应 method.md 3.1 / 3.3
-        const double score = 0.30 * time_ratio +
-                             0.20 * energy_ratio +
-                             0.25 * (0.5 * load_ratio + 0.5 * queue_ratio) +
-                             0.25 * transport_ratio;
+        const double score =
+            profile.process_time_weight * time_ratio +
+            profile.energy_weight * energy_ratio +
+            profile.congestion_weight *
+                (0.5 * load_ratio + 0.5 * queue_ratio) +
+            profile.transport_weight * transport_ratio;
 
         const bool better_score = score < best.machine_score - 1e-9;
         const bool similar_score = std::fabs(score - best.machine_score) <= 0.05;
@@ -827,6 +830,18 @@ Schedule InfluenceAwareConstruct(
     std::vector<Job> &jobs,
     std::vector<Machine> &machines,
     std::vector<std::string> &jobList) {
+    return InfluenceAwareConstruct(
+        jobs,
+        machines,
+        jobList,
+        InfluenceAwareProfile{});
+}
+
+Schedule InfluenceAwareConstruct(
+    std::vector<Job> &jobs,
+    std::vector<Machine> &machines,
+    std::vector<std::string> &jobList,
+    const InfluenceAwareProfile &profile) {
     const int machine_num = static_cast<int>(machines.size());
     const int job_num = static_cast<int>(jobList.size());
     Schedule schedule = CreateEmptySchedule(machine_num);
@@ -868,6 +883,7 @@ Schedule InfluenceAwareConstruct(
             CandidateAssignment assignment;
             double urgency;
             double criticality;
+            double due_date_pressure;
         };
 
         std::vector<ScoredEntry> scored_entries;
@@ -887,25 +903,71 @@ Schedule InfluenceAwareConstruct(
                 machine_avail,
                 machine_load,
                 load_avg,
-                tau_max);
+                tau_max,
+                profile);
+            const double due_date_pressure =
+                static_cast<double>(
+                    job_ready + remain_work - job.get_due_time()) /
+                std::max(1, job.get_due_time());
 
             scored_entries.push_back({
                 entry,
                 assignment,
                 ComputeUrgencyFactor(job, job_ready, remain_work),
                 ComputeCriticalityFactor(remain_work, assignment.process.process_time),
+                due_date_pressure,
             });
         }
 
-        std::sort(scored_entries.begin(), scored_entries.end(), [](const ScoredEntry &lhs, const ScoredEntry &rhs) {
-            if (lhs.assignment.end_time != rhs.assignment.end_time) {
-                return lhs.assignment.end_time < rhs.assignment.end_time;
-            }
-            if (lhs.urgency != rhs.urgency) {
-                return lhs.urgency > rhs.urgency;
-            }
-            return lhs.criticality > rhs.criticality;
-        });
+        double max_end_time = 1.0;
+        double max_urgency = 0.0;
+        double max_criticality = 0.0;
+        double max_due_date_pressure = 0.0;
+        for (const auto &scored : scored_entries) {
+            max_end_time = std::max(
+                max_end_time,
+                static_cast<double>(scored.assignment.end_time));
+            max_urgency = std::max(max_urgency, scored.urgency);
+            max_criticality =
+                std::max(max_criticality, scored.criticality);
+            max_due_date_pressure = std::max(
+                max_due_date_pressure,
+                std::fabs(scored.due_date_pressure));
+        }
+        for (auto &scored : scored_entries) {
+            const double normalized_end_time =
+                static_cast<double>(scored.assignment.end_time) /
+                max_end_time;
+            const double normalized_due_date_pressure =
+                scored.due_date_pressure /
+                std::max(max_due_date_pressure, 1e-9);
+            const double normalized_urgency =
+                scored.urgency / std::max(max_urgency, 1.0);
+            const double normalized_criticality =
+                scored.criticality / std::max(max_criticality, 1.0);
+            scored.due_date_pressure =
+                normalized_end_time -
+                profile.due_date_weight *
+                    normalized_due_date_pressure -
+                profile.urgency_weight * normalized_urgency -
+                profile.criticality_weight * normalized_criticality;
+        }
+
+        std::sort(
+            scored_entries.begin(),
+            scored_entries.end(),
+            [](const ScoredEntry &lhs, const ScoredEntry &rhs) {
+                if (lhs.due_date_pressure != rhs.due_date_pressure) {
+                    return lhs.due_date_pressure < rhs.due_date_pressure;
+                }
+                if (lhs.assignment.end_time != rhs.assignment.end_time) {
+                    return lhs.assignment.end_time < rhs.assignment.end_time;
+                }
+                if (lhs.urgency != rhs.urgency) {
+                    return lhs.urgency > rhs.urgency;
+                }
+                return lhs.criticality > rhs.criticality;
+            });
 
         const ScoredEntry &chosen = scored_entries.front();
         const Job chosen_job = SelectJobByJobName(jobs, jobList[chosen.entry.job_index]);

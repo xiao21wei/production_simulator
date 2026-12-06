@@ -4,6 +4,19 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "simulator_config.json"
+RESCHEDULING_METHOD_FIELDS = (
+    "manual_job_insertion_method",
+    "auto_job_insertion_method",
+    "job_cancellation_method",
+    "order_cancellation_method",
+)
+ALLOWED_REOPTIMIZATION_METHODS = {
+    "GREEDY",
+    "DRL",
+    "LNS",
+    "HLS",
+    "IAC",
+}
 
 
 def load_simulator_config(config_path=None):
@@ -160,6 +173,23 @@ def _validate_config(config):
             "DRL, LNS, HLS, IAC, Greedy."
         )
 
+    rescheduling = config.get("rescheduling")
+    if rescheduling is not None:
+        if not isinstance(rescheduling, dict):
+            raise ValueError("rescheduling must be a JSON object.")
+        for key in RESCHEDULING_METHOD_FIELDS:
+            method = rescheduling.get(key, "Greedy")
+            if (
+                not isinstance(method, str)
+                or not method.strip()
+                or method.strip().upper()
+                not in ALLOWED_REOPTIMIZATION_METHODS
+            ):
+                raise ValueError(
+                    f"rescheduling.{key} must be one of: "
+                    "DRL, LNS, HLS, IAC, Greedy."
+                )
+
     drl_lns = config.get("drl_lns")
     if drl_lns is not None:
         if not isinstance(drl_lns, dict):
@@ -253,6 +283,17 @@ def _validate_config(config):
             or not detection_data["base_url"]
         ):
             raise ValueError("detection_data.base_url must be non-empty.")
+        if not isinstance(
+            detection_data.get(
+                "use_model_results_for_equipment_anomaly",
+                True,
+            ),
+            bool,
+        ):
+            raise ValueError(
+                "detection_data.use_model_results_for_equipment_anomaly "
+                "must be a boolean."
+            )
         process_base_urls = detection_data.get("process_base_urls", {})
         if not isinstance(process_base_urls, dict):
             raise ValueError(

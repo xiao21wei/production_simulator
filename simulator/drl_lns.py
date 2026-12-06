@@ -33,6 +33,7 @@ LNS_OPTION_FIELDS = {
     "cooling_rate",
     "elite_size",
     "no_improve_restart",
+    "restart_mode",
     "destroy_operators",
     "destroy_operator_weights",
     "polish",
@@ -256,18 +257,60 @@ def _parse_solution_file(path):
     return schedule, sequence or []
 
 
-def _read_result_row(output_dir):
+def _read_result_row(
+    output_dir,
+    schedule_document=None,
+    fallback_runtime=None,
+):
     csv_paths = sorted(
         Path(output_dir).glob("ml_lns_*.csv"),
         key=lambda path: path.stat().st_mtime,
     )
-    if not csv_paths:
+    if csv_paths:
+        with csv_paths[-1].open(newline="", encoding="utf-8") as stream:
+            row = next(csv.DictReader(stream), None)
+        if row is not None:
+            return row
+    if not isinstance(schedule_document, dict):
         raise DRLLNSError("DRL-LNS did not produce a metrics CSV file.")
-    with csv_paths[-1].open(newline="", encoding="utf-8") as stream:
-        row = next(csv.DictReader(stream), None)
-    if row is None:
-        raise DRLLNSError("DRL-LNS metrics CSV contains no result row.")
-    return row
+
+    schedule = schedule_document.get("schedule", [])
+    objectives = schedule_document.get("objectives", {})
+    if not isinstance(schedule, list) or not schedule:
+        raise DRLLNSError(
+            "DRL-LNS fallback result contains no assignments."
+        )
+    makespan = float(objectives.get("makespan", 0.0))
+    energy = float(objectives.get("energy", 0.0))
+    penalty = float(objectives.get("penalty", 0.0))
+    runtime = float(fallback_runtime or 0.0)
+    return {
+        "num_jobs": len({row.get("job_id") for row in schedule}),
+        "num_mas": (
+            max(int(row.get("machine_id", -1)) for row in schedule) + 1
+        ),
+        "lns_mk": makespan,
+        "lns_ene": energy,
+        "lns_pen": penalty,
+        "init_mk": makespan,
+        "init_ene": energy,
+        "init_pen": penalty,
+        "fifo_mk": makespan,
+        "fifo_ene": energy,
+        "fifo_pen": penalty,
+        "total_time_sec": runtime,
+        "lns_time_sec": runtime,
+        "lns_iters": schedule_document.get("lns_iterations", 0),
+        "lns_improvements": schedule_document.get(
+            "lns_improvements",
+            0,
+        ),
+        "hv_final": 0.0,
+        "time_limit_reached": schedule_document.get(
+            "time_limit_reached",
+            True,
+        ),
+    }
 
 
 def _number(row, key):
@@ -372,7 +415,9 @@ def solve_drl_lns(
     timeout = float(timeout)
     if timeout <= 0:
         raise ValueError("timeout must be positive.")
-    process_timeout = timeout + 15.0
+    # Keep the requested timeout as the search budget while allowing enough
+    # time to serialize and return the incumbent solution.
+    process_timeout = max(timeout + 30.0, 60.0)
 
     python_path = resolve_python_executable(python_executable)
     runner_config.update(
@@ -445,7 +490,20 @@ def solve_drl_lns(
         ]
         environment = os.environ.copy()
         environment.setdefault("MPLCONFIGDIR", str(root / "matplotlib"))
+        environment.setdefault("OMP_NUM_THREADS", "1")
+        environment.setdefault("MKL_NUM_THREADS", "1")
+        environment.setdefault("OPENBLAS_NUM_THREADS", "1")
         solver_started_at = time.monotonic()
+        solution_path = (
+            output_dir
+            / "solution"
+            / f"{raw_path.stem}_lns.txt"
+        )
+        schedule_path = solution_path.with_name(
+            solution_path.stem + "_schedule.json"
+        )
+        timed_out = False
+        completed = None
         try:
             completed = subprocess.run(
                 command,
@@ -457,14 +515,19 @@ def solve_drl_lns(
                 env=environment,
             )
         except subprocess.TimeoutExpired as exc:
-            raise DRLLNSError(
-                f"DRL-LNS exceeded the {timeout:g}s total budget."
-            ) from exc
+            if not (
+                solution_path.is_file()
+                and schedule_path.is_file()
+            ):
+                raise DRLLNSError(
+                    f"DRL-LNS exceeded the {timeout:g}s total budget."
+                ) from exc
+            timed_out = True
         except OSError as exc:
             raise DRLLNSError(
                 f"Could not start DRL-LNS: {exc}"
             ) from exc
-        if completed.returncode != 0:
+        if completed is not None and completed.returncode != 0:
             detail = (
                 completed.stderr.strip()
                 or completed.stdout.strip()
@@ -475,19 +538,11 @@ def solve_drl_lns(
                 f"{detail[-3000:]}"
             )
 
-        result_row = _read_result_row(output_dir)
-        solution_path = (
-            output_dir
-            / "solution"
-            / f"{raw_path.stem}_lns.txt"
-        )
         if not solution_path.is_file():
             raise DRLLNSError(
                 f"DRL-LNS solution file not found: {solution_path.name}"
             )
-        schedule_path = solution_path.with_name(
-            solution_path.stem + "_schedule.json"
-        )
+        schedule_document = None
         if schedule_path.is_file():
             schedule_document = _load_json_object(
                 schedule_path,
@@ -501,6 +556,15 @@ def solve_drl_lns(
             sequence = []
         else:
             schedule, sequence = _parse_solution_file(solution_path)
+        result_row = _read_result_row(
+            output_dir,
+            schedule_document=schedule_document,
+            fallback_runtime=(
+                time.monotonic() - solver_started_at
+                if timed_out
+                else None
+            ),
+        )
         solver_wall_seconds = time.monotonic() - solver_started_at
 
     final_objectives = {
@@ -542,6 +606,11 @@ def solve_drl_lns(
         "lns_iterations": int(_number(result_row, "lns_iters")),
         "lns_improvements": int(
             _number(result_row, "lns_improvements")
+        ),
+        "time_limit_reached": (
+            timed_out
+            or str(result_row.get("time_limit_reached", "")).lower()
+            in {"1", "true", "yes"}
         ),
         "hypervolume": _number(result_row, "hv_final"),
         "additional_data_used": True,

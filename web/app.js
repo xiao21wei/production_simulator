@@ -1,3 +1,7 @@
+const UI_FONT_SCALE = 1.25;
+const CHART_FONT_SCALE = 1.5;
+const MODEL_TEST_CHART_FONT_SCALE = 1.8;
+
 const STATUS_TEXT = {
   idle: "等待启动",
   preparing: "准备数据",
@@ -29,8 +33,75 @@ const DISPOSAL_METHOD_TEXT = {
   wait: "工序等待原机恢复",
   migrate: "工序迁移到替代机器",
   reoptimize: "触发重调度",
-  degraded_continue: "设备降额继续加工",
+  degraded_continue: "设备降频继续加工，加工时间延长",
 };
+
+const HLS_TEST_METHOD_OPTIONS = [
+  ["hls", "HLS"],
+  ["nsga2", "NSGA2"],
+  ["drl", "DRL"],
+  ["hcpga", "HCPGA"],
+  ["FIFO_EET", "FIFO_EET"],
+  ["FIFO_SPT", "FIFO_SPT"],
+  ["MOPNR_EET", "MOPNR_EET"],
+  ["MOPNR_SPT", "MOPNR_SPT"],
+  ["MWKR_EET", "MWKR_EET"],
+  ["MWKR_SPT", "MWKR_SPT"],
+];
+
+const LNS_TEST_METHOD_OPTIONS = [
+  ["lns", "LNS"],
+  ["fifo_spt", "FIFO+SPT"],
+  ["drl", "DRL"],
+  ["nco", "NCO"],
+  ["nsga2", "NSGA2"],
+  ["nsga3", "NSGA3"],
+];
+
+const IAC_TEST_METHOD_OPTIONS = [
+  ["InfluenceAwareConstruct", "IAC"],
+  ["FIFO_SPT", "FIFO_SPT"],
+  ["FIFO_EET", "FIFO_EET"],
+  ["MOPNR_SPT", "MOPNR_SPT"],
+  ["MOPNR_EET", "MOPNR_EET"],
+  ["MWKR_SPT", "MWKR_SPT"],
+  ["MWKR_EET", "MWKR_EET"],
+];
+
+const OUR_MODEL_TEST_METHOD_KEYS = new Set([
+  "iac",
+  "influenceawareconstruct",
+  "hls",
+  "lns",
+  "drl-lns",
+  "drl_lns",
+]);
+const OUR_MODEL_TEST_METHOD_BADGE = "自研方法";
+
+const MODEL_METHOD_YEARS = {
+  ConvTimeNet: 2025,
+  TabM: 2025,
+  PRISM: 2026,
+};
+
+const MODEL_TEST_METHOD_YEARS = {
+  drl: 2023,
+  hcpga: 2025,
+  nco: 2026,
+};
+
+function modelMethodDisplayName(name) {
+  const normalized = String(name || "").trim();
+  if (!normalized) {
+    return normalized;
+  }
+  const bareName = normalized.replace(
+    /\s*[（(]\s*(?:19|20)\d{2}\s*[）)]\s*$/,
+    "",
+  );
+  const year = MODEL_METHOD_YEARS[bareName];
+  return year ? `${bareName}（${year}）` : bareName;
+}
 
 const EVENT_TEXT = {
   OperationStartEvent: "工序开始",
@@ -73,6 +144,16 @@ const JOB_STATUS_TEXT = {
   completed: "已完成",
   canceled: "已取消",
 };
+
+const JOB_OPERATION_STATUS_TEXT = {
+  pending: "待排程",
+  scheduled: "已排程",
+  processing: "加工中",
+  completed: "已完成",
+  canceled: "已取消",
+};
+
+const JOB_DETAIL_REFRESH_MS = 1000;
 
 const PROCESS_ACTIVE_STATUS_TEXT = {
   1: "冲压中",
@@ -179,8 +260,18 @@ const elements = {
   errorBanner: document.querySelector("#error-banner"),
   confirmAnomaly: document.querySelector("#confirm-anomaly"),
   finishedJobs: document.querySelector("#finished-jobs"),
+  globalOperationControls: document.querySelector(
+    "#global-operation-controls"
+  ),
   jobCount: document.querySelector("#job-count"),
+  jobDetailBody: document.querySelector("#job-detail-body"),
+  jobDetailCaption: document.querySelector("#job-detail-caption"),
+  jobDetailPanel: document.querySelector("#job-detail-panel"),
+  jobDetailToggle: document.querySelector("#job-detail-toggle"),
+  jobPanel: document.querySelector(".job-panel"),
   jobList: document.querySelector("#job-list"),
+  jobListPanel: document.querySelector("#job-list-panel"),
+  jobListToggle: document.querySelector("#job-list-toggle"),
   insertAnomalyButton: document.querySelector("#insert-anomaly-button"),
   machineBoardSummary: document.querySelector("#machine-board-summary"),
   machineBoardTab: document.querySelector("#machine-board-tab"),
@@ -252,19 +343,22 @@ const elements = {
   constructionModelPanel: document.querySelector(
     "#construction-model-panel"
   ),
-  constructionTestDatasetSelect: document.querySelector(
-    "#construction-test-dataset-select"
+  constructionDatasetOptions: document.querySelector(
+    "#construction-test-dataset-options"
   ),
-  constructionTestMethodSelect: document.querySelector(
-    "#construction-test-method-select"
+  constructionMethodOptions: document.querySelector(
+    "#construction-test-method-options"
   ),
   hlsModelTab: document.querySelector("#hls-model-tab"),
   hlsModelPanel: document.querySelector("#hls-model-panel"),
   hlsGanttChart: document.querySelector("#hls-gantt-chart"),
   hlsGanttSection: document.querySelector("#hls-gantt-section"),
   hlsGanttTooltip: document.querySelector("#hls-gantt-tooltip"),
-  hlsTestDatasetSelect: document.querySelector(
-    "#hls-test-dataset-select"
+  hlsTestDatasetOptions: document.querySelector(
+    "#hls-test-dataset-options"
+  ),
+  hlsTestMethodOptions: document.querySelector(
+    "#hls-test-method-options"
   ),
   hlsTestMaxIter: document.querySelector("#hls-test-max-iter"),
   hlsTestMaxRepeat: document.querySelector("#hls-test-max-repeat"),
@@ -278,13 +372,25 @@ const elements = {
   hlsTestTime: document.querySelector("#hls-test-time"),
   lnsModelPanel: document.querySelector("#lns-model-panel"),
   lnsModelTab: document.querySelector("#lns-model-tab"),
-  lnsTestDatasetSelect: document.querySelector(
-    "#lns-test-dataset-select"
+  lnsTestDatasetOptions: document.querySelector(
+    "#lns-test-dataset-options"
+  ),
+  lnsTestMethodOptions: document.querySelector(
+    "#lns-test-method-options"
   ),
   lnsTestMaxIters: document.querySelector("#lns-test-max-iters"),
   lnsTestNumSamples: document.querySelector("#lns-test-num-samples"),
   lnsTestSeed: document.querySelector("#lns-test-seed"),
   lnsTestTime: document.querySelector("#lns-test-time"),
+  localInferenceAccuracyChart: document.querySelector(
+    "#local-inference-accuracy-chart"
+  ),
+  localInferenceChartTitle: document.querySelector(
+    "#local-inference-chart-title"
+  ),
+  localInferenceVisualization: document.querySelector(
+    "#local-inference-visualization"
+  ),
   modelTestOutput: document.querySelector("#model-test-output"),
   modelTestPage: document.querySelector("#model-test-page"),
   modelTestGanttSubtitle: document.querySelector(
@@ -293,8 +399,137 @@ const elements = {
   modelTestGanttTitle: document.querySelector("#model-test-gantt-title"),
   modelTestRawDetails: document.querySelector("#model-test-raw-details"),
   modelTestSummary: document.querySelector("#model-test-summary"),
+  batchTestComparison: document.querySelector("#batch-test-comparison"),
   modelTestStatus: document.querySelector("#model-test-status"),
   modelTestViewButton: document.querySelector("#model-test-view-button"),
+  managementEfficiencyPage: document.querySelector(
+    "#management-efficiency-page"
+  ),
+  managementEfficiencyViewButton: document.querySelector(
+    "#management-efficiency-view-button"
+  ),
+  managementOpenDatasets: document.querySelector(
+    "#management-open-datasets"
+  ),
+  managementDatasetSelectionSummary: document.querySelector(
+    "#management-dataset-selection-summary"
+  ),
+  managementDatasetsDialog: document.querySelector(
+    "#management-datasets-dialog"
+  ),
+  managementDatasetsDialogClose: document.querySelector(
+    "#management-datasets-dialog-close"
+  ),
+  managementDatasetsDialogCancel: document.querySelector(
+    "#management-datasets-dialog-cancel"
+  ),
+  managementDatasetsDialogConfirm: document.querySelector(
+    "#management-datasets-dialog-confirm"
+  ),
+  managementDatasetsDialogList: document.querySelector(
+    "#management-datasets-dialog-list"
+  ),
+  managementDatasetSearch: document.querySelector(
+    "#management-dataset-search"
+  ),
+  managementDatasetSelectAll: document.querySelector(
+    "#management-dataset-select-all"
+  ),
+  managementDatasetDialogCount: document.querySelector(
+    "#management-dataset-dialog-count"
+  ),
+  managementInitialScheduleStrategy: document.querySelector(
+    "#management-initial-schedule-strategy"
+  ),
+  managementEfficiencyStatus: document.querySelector(
+    "#management-efficiency-status"
+  ),
+  runManagementEfficiencyButton: document.querySelector(
+    "#run-management-efficiency-button"
+  ),
+  managementAnomalySeed: document.querySelector(
+    "#management-anomaly-seed"
+  ),
+  managementTestMode: document.querySelector(
+    "#management-test-mode"
+  ),
+  managementOrderAnomalyEnabled: document.querySelector(
+    "#management-order-anomaly-enabled"
+  ),
+  managementOrderEventCountMin: document.querySelector(
+    "#management-order-event-count-min"
+  ),
+  managementOrderEventCountMax: document.querySelector(
+    "#management-order-event-count-max"
+  ),
+  managementJobsPerOrderMin: document.querySelector(
+    "#management-jobs-per-order-min"
+  ),
+  managementJobsPerOrderMax: document.querySelector(
+    "#management-jobs-per-order-max"
+  ),
+  managementClosedLoopMethodSelects: [
+    ...document.querySelectorAll("[data-closed-loop-method]"),
+  ],
+  manualManagementKpis: document.querySelector(
+    "#manual-management-kpis"
+  ),
+  closedManagementKpis: document.querySelector(
+    "#closed-management-kpis"
+  ),
+  closedLoopMethodSummary: document.querySelector(
+    "#closed-loop-method-summary"
+  ),
+  managementComparisonDeltas: document.querySelector(
+    "#management-comparison-deltas"
+  ),
+  managementEventCounts: document.querySelector(
+    "#management-event-counts"
+  ),
+  managementDatasetResults: document.querySelector(
+    "#management-dataset-results"
+  ),
+  managementProgressDetails: document.querySelector(
+    "#management-progress-details"
+  ),
+  managementProgressSummary: document.querySelector(
+    "#management-progress-summary"
+  ),
+  managementInstanceProgressList: document.querySelector(
+    "#management-instance-progress-list"
+  ),
+  managementGanttManual: document.querySelector(
+    "#management-gantt-manual"
+  ),
+  managementGanttClosed: document.querySelector(
+    "#management-gantt-closed"
+  ),
+  managementGanttManualMakespan: document.querySelector(
+    "#management-gantt-manual-makespan"
+  ),
+  managementGanttClosedMakespan: document.querySelector(
+    "#management-gantt-closed-makespan"
+  ),
+  managementGanttComparisonSection: document.querySelector(
+    "#management-gantt-comparison-section"
+  ),
+  managementGanttDatasetTitle: document.querySelector(
+    "#management-gantt-dataset-title"
+  ),
+  managementCallOutput: document.querySelector(
+    "#management-call-output"
+  ),
+  motorModelPanel: document.querySelector("#motor-model-panel"),
+  motorModelTab: document.querySelector("#motor-model-tab"),
+  motorTestCaseId: document.querySelector("#motor-test-case-id"),
+  motorTestImpact: document.querySelector("#motor-test-impact"),
+  motorTestMode: document.querySelector("#motor-test-mode"),
+  runMotorModelTestButton: document.querySelector(
+    "#run-motor-model-test-button"
+  ),
+  runMotorSuiteTestButton: document.querySelector(
+    "#run-motor-suite-test-button"
+  ),
   monitorPage: document.querySelector("#monitor-page"),
   monitorViewButton: document.querySelector("#monitor-view-button"),
   manualJobInsertButton: document.querySelector(
@@ -304,6 +539,8 @@ const elements = {
   makespan: document.querySelector("#makespan"),
   orderCount: document.querySelector("#order-count"),
   orderList: document.querySelector("#order-list"),
+  orderListPanel: document.querySelector("#order-list-panel"),
+  orderListToggle: document.querySelector("#order-list-toggle"),
   pauseButton: document.querySelector("#pause-button"),
   playhead: document.querySelector("#playhead"),
   processTabs: document.querySelector("#process-tabs"),
@@ -321,6 +558,17 @@ const elements = {
   runLnsModelTestButton: document.querySelector(
     "#run-lns-model-test-button"
   ),
+  runScrewModelTestButton: document.querySelector(
+    "#run-screw-model-test-button"
+  ),
+  runScrewSuiteTestButton: document.querySelector(
+    "#run-screw-suite-test-button"
+  ),
+  screwModelPanel: document.querySelector("#screw-model-panel"),
+  screwModelTab: document.querySelector("#screw-model-tab"),
+  screwTestCaseId: document.querySelector("#screw-test-case-id"),
+  screwTestImpact: document.querySelector("#screw-test-impact"),
+  screwTestMode: document.querySelector("#screw-test-mode"),
   clearModelTestResultButton: document.querySelector(
     "#clear-model-test-result-button"
   ),
@@ -331,8 +579,68 @@ const elements = {
   stopButton: document.querySelector("#stop-button"),
   timeAxis: document.querySelector("#time-axis"),
   timelineBody: document.querySelector("#timeline-body"),
+  toggleGlobalControls: document.querySelector("#toggle-global-controls"),
   totalEnergy: document.querySelector("#total-energy"),
   topbar: document.querySelector(".topbar"),
+  runToolbar: document.querySelector(".run-toolbar"),
+};
+
+const LOCAL_INFERENCE_UI_SPECS = [
+  {
+    kind: "stamping",
+    label: "冲压异常检测",
+    tab: document.querySelector("#stamping-model-tab"),
+    panel: document.querySelector("#stamping-model-panel"),
+    caseInput: document.querySelector("#stamping-test-case-id"),
+    modeSelect: null,
+    impactSelect: null,
+    runButton: document.querySelector("#run-stamping-model-test-button"),
+    suiteButton: document.querySelector("#run-stamping-suite-test-button"),
+  },
+  {
+    kind: "welding",
+    label: "焊装异常检测",
+    tab: document.querySelector("#welding-model-tab"),
+    panel: document.querySelector("#welding-model-panel"),
+    caseInput: document.querySelector("#welding-test-case-id"),
+    modeSelect: document.querySelector("#welding-test-mode"),
+    impactSelect: document.querySelector("#welding-test-impact"),
+    runButton: document.querySelector("#run-welding-model-test-button"),
+    suiteButton: document.querySelector("#run-welding-suite-test-button"),
+  },
+  {
+    kind: "coating",
+    label: "涂装异常检测",
+    tab: document.querySelector("#coating-model-tab"),
+    panel: document.querySelector("#coating-model-panel"),
+    caseInput: document.querySelector("#coating-test-case-id"),
+    modeSelect: document.querySelector("#coating-test-mode"),
+    impactSelect: document.querySelector("#coating-test-impact"),
+    runButton: document.querySelector("#run-coating-model-test-button"),
+    suiteButton: document.querySelector("#run-coating-suite-test-button"),
+  },
+  {
+    kind: "final_assembly",
+    label: "总装异常检测",
+    tab: document.querySelector("#final-assembly-model-tab"),
+    panel: document.querySelector("#final-assembly-model-panel"),
+    caseInput: document.querySelector("#final-assembly-test-case-id"),
+    modeSelect: document.querySelector("#final-assembly-test-mode"),
+    impactSelect: document.querySelector("#final-assembly-test-impact"),
+    runButton: document.querySelector(
+      "#run-final-assembly-model-test-button"
+    ),
+    suiteButton: document.querySelector(
+      "#run-final-assembly-suite-test-button"
+    ),
+  },
+];
+
+const LOCAL_INFERENCE_OUR_METHOD_NAMES = {
+  stamping: "HPF",
+  welding: "MotorFusionNet",
+  coating: "ThermoFlow-Net",
+  final_assembly: "StageFusionNet",
 };
 
 const app = {
@@ -373,7 +681,14 @@ const app = {
   planRevision: null,
   jobGroupOpen: { ...DEFAULT_JOB_GROUP_OPEN },
   jobGroups: new Map(),
+  jobListRefreshPaused: false,
   jobStates: [],
+  selectedJobId: null,
+  jobDetail: null,
+  jobDetailLoading: false,
+  jobDetailError: null,
+  jobDetailLastFetchAt: 0,
+  jobDetailRequestSeq: 0,
   orderBatches: [],
   orderListSignature: null,
   cancelRequestPending: false,
@@ -413,13 +728,22 @@ const app = {
   detectionUnavailableProcessId: null,
   activeTab: "schedule",
   activePage: "monitor",
-  activeModelTestTab: "anomaly",
+  activeModelTestTab: "stamping",
+  managementConfig: null,
+  managementRunning: false,
+  managementProgressTimer: null,
+  managementSelectedDatasetIds: new Set(),
+  managementDraftDatasetIds: new Set(),
+  managementSelectedResult: null,
+  managementGanttCharts: [],
   anomalyContextByProcess: new Map(),
   anomalyEventChartInstance: null,
   anomalyFutureChartInstance: null,
   anomalyHeatmapChartInstance: null,
   anomalySignalChartInstance: null,
   hlsGanttChartInstance: null,
+  localInferenceAccuracyChartInstance: null,
+  batchComparisonCharts: [],
   hlsGanttMachineIds: [],
   hlsGanttRows: [],
   hlsGanttTransportRows: [],
@@ -465,6 +789,22 @@ function jobHue(jobId) {
   return (185 + Number(jobId) * 137.508) % 360;
 }
 
+function formatMachineDisplayId(machineNumber) {
+  const normalized = Math.max(1, Number(machineNumber) || 1);
+  return `M${String(normalized).padStart(2, "0")}`;
+}
+
+function processLocalMachineDisplayId(machineId, stageId = null) {
+  const process = app.processCatalog.find(
+    (item) => Number(item.id) === Number(stageId),
+  ) || currentProcessDefinition();
+  const localMachineNumber = Math.max(
+    1,
+    Number(machineId) - Number(process.machine_offset || 0) + 1,
+  );
+  return formatMachineDisplayId(localMachineNumber);
+}
+
 function resetView() {
   app.after = 0;
   app.lanes.clear();
@@ -480,7 +820,14 @@ function resetView() {
   app.planRevision = null;
   app.jobGroupOpen = { ...DEFAULT_JOB_GROUP_OPEN };
   app.jobGroups.clear();
+  app.jobListRefreshPaused = false;
   app.jobStates = [];
+  app.selectedJobId = null;
+  app.jobDetail = null;
+  app.jobDetailLoading = false;
+  app.jobDetailError = null;
+  app.jobDetailLastFetchAt = 0;
+  app.jobDetailRequestSeq += 1;
   app.orderBatches = [];
   app.orderListSignature = null;
   app.cancelRequestPending = false;
@@ -509,6 +856,7 @@ function resetView() {
   anomalyEmpty.textContent = "暂无异常事件";
   elements.anomalyList.append(anomalyEmpty);
   elements.jobList.replaceChildren();
+  resetJobDetailPanel();
   elements.orderList.replaceChildren();
   elements.processTabs.replaceChildren();
   elements.materialBoardGrid.replaceChildren();
@@ -580,6 +928,24 @@ function setDashboardTab(tab) {
   }
 }
 
+function setGlobalControlsExpanded(expanded) {
+  const isExpanded = Boolean(expanded);
+  elements.globalOperationControls?.classList.toggle(
+    "collapsed",
+    !isExpanded,
+  );
+  elements.runToolbar?.classList.toggle("actions-expanded", isExpanded);
+  elements.toggleGlobalControls?.setAttribute(
+    "aria-expanded",
+    String(isExpanded),
+  );
+  if (elements.toggleGlobalControls) {
+    const label = isExpanded ? "收起操作" : "展开操作";
+    elements.toggleGlobalControls.setAttribute("aria-label", label);
+    elements.toggleGlobalControls.setAttribute("title", label);
+  }
+}
+
 function setModelTestStatus(text, status = "idle") {
   elements.modelTestStatus.textContent = text;
   elements.modelTestStatus.className = `status-pill ${status}`;
@@ -599,13 +965,25 @@ function clearHlsGantt() {
   elements.hlsGanttChart.replaceChildren();
   hideHlsGanttTooltip();
   elements.hlsGanttSection.classList.add("hidden");
+  elements.hlsGanttSection.classList.remove("our-method-chart");
+  elements.modelTestGanttTitle.classList.remove("our-method-highlight");
   app.hlsGanttMachineIds = [];
   app.hlsGanttRows = [];
   app.hlsGanttTransportRows = [];
 }
 
+function clearLocalInferenceChart() {
+  if (app.localInferenceAccuracyChartInstance) {
+    app.localInferenceAccuracyChartInstance.dispose();
+    app.localInferenceAccuracyChartInstance = null;
+  }
+  elements.localInferenceAccuracyChart?.replaceChildren();
+  elements.localInferenceVisualization?.classList.add("hidden");
+}
+
 function resetModelTestResult() {
   clearHlsGantt();
+  clearLocalInferenceChart();
   clearAnomalyTestVisualization();
   window.KGPanel?.resetModelTestResult?.();
   elements.modelTestSummary.replaceChildren();
@@ -614,17 +992,93 @@ function resetModelTestResult() {
   showModelTestResult("尚未运行模型测试。");
 }
 
+function createModelTestSummaryCard(item) {
+  const card = document.createElement("article");
+  card.className = "model-test-summary-card";
+  if (Array.isArray(item.metrics)) {
+    card.classList.add("model-test-summary-card-structured");
+  }
+  if (item.status?.tone) {
+    card.dataset.tone = item.status.tone;
+  }
+  if (item.highlight) {
+    card.classList.add("our-method-highlight");
+  }
+  const label = document.createElement("span");
+  label.className = "model-test-summary-card-title";
+  label.textContent = item.label;
+  card.append(label);
+  if (item.badge) {
+    card.append(createOurMethodBadge(item.badge));
+  }
+  if (Array.isArray(item.metrics)) {
+    const metricList = document.createElement("div");
+    metricList.className = "model-test-summary-metrics";
+    for (const metric of item.metrics) {
+      const row = document.createElement("div");
+      row.className = "model-test-summary-metric";
+      const metricLabel = document.createElement("span");
+      metricLabel.textContent = metric.label;
+      const metricValue = document.createElement("strong");
+      metricValue.textContent = metric.value;
+      row.append(metricLabel, metricValue);
+      metricList.append(row);
+    }
+    card.append(metricList);
+    if (item.status) {
+      const status = document.createElement("span");
+      status.className =
+        `model-test-summary-status ${item.status.tone || "neutral"}`;
+      status.textContent = item.status.text;
+      card.append(status);
+    }
+  } else {
+    const value = document.createElement("strong");
+    value.className = "model-test-summary-card-value";
+    value.textContent = item.value;
+    card.append(value);
+  }
+  return card;
+}
+
+function appendModelTestSummarySection(title, items, className) {
+  const section = document.createElement("section");
+  section.className = `model-test-summary-section ${className}`;
+  const heading = document.createElement("h4");
+  heading.className = "model-test-summary-section-title";
+  heading.textContent = title;
+  const grid = document.createElement("div");
+  grid.className = "model-test-summary-section-grid";
+  for (const item of items) {
+    grid.append(createModelTestSummaryCard(item));
+  }
+  section.append(heading, grid);
+  return section;
+}
+
 function renderModelTestSummary(items) {
   elements.modelTestSummary.replaceChildren();
-  for (const item of items) {
-    const card = document.createElement("article");
-    card.className = "model-test-summary-card";
-    const label = document.createElement("span");
-    label.textContent = item.label;
-    const value = document.createElement("strong");
-    value.textContent = item.value;
-    card.append(label, value);
-    elements.modelTestSummary.append(card);
+  const modelItems = items.filter((item) => item.status);
+  const overviewItems = items.filter((item) => !item.status);
+  const splitLayout = modelItems.length > 0 && overviewItems.length > 0;
+  elements.modelTestSummary.classList.toggle("split-layout", splitLayout);
+  if (splitLayout) {
+    elements.modelTestSummary.append(
+      appendModelTestSummarySection(
+        "测试概览",
+        overviewItems,
+        "overview",
+      ),
+      appendModelTestSummarySection(
+        "模型指标",
+        modelItems,
+        "model-results",
+      ),
+    );
+  } else {
+    for (const item of items) {
+      elements.modelTestSummary.append(createModelTestSummaryCard(item));
+    }
   }
   elements.modelTestSummary.classList.toggle("hidden", items.length === 0);
 }
@@ -785,10 +1239,22 @@ function renderHlsGantt(schedule, options = {}) {
   app.hlsGanttMachineIds = machineIds;
   app.hlsGanttRows = chartRows;
   app.hlsGanttTransportRows = transportRows;
-  elements.modelTestGanttTitle.textContent =
-    options.title || "调度甘特图";
+  elements.modelTestGanttTitle.replaceChildren(
+    document.createTextNode(options.title || "调度甘特图"),
+  );
+  elements.modelTestGanttTitle.classList.toggle(
+    "our-method-highlight",
+    Boolean(options.ourMethod),
+  );
+  if (options.ourMethod) {
+    elements.modelTestGanttTitle.append(createOurMethodBadge());
+  }
   elements.modelTestGanttSubtitle.textContent =
     options.subtitle || "按机器展示工序开始与结束时间";
+  elements.hlsGanttSection.classList.toggle(
+    "our-method-chart",
+    Boolean(options.ourMethod),
+  );
   elements.hlsGanttSection.classList.remove("hidden");
   app.hlsGanttChartInstance = echarts.init(
     elements.hlsGanttChart,
@@ -814,20 +1280,36 @@ function renderHlsGantt(schedule, options = {}) {
         bottom: 12,
         borderColor: "rgba(120,178,194,0.2)",
         fillerColor: "rgba(48,216,210,0.16)",
-        textStyle: { color: "#7e9ba6", fontSize: 9 },
+        textStyle: {
+          color: "#355563",
+          fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+          fontWeight: 600,
+        },
       },
     ],
     xAxis: {
       type: "value",
       name: "时间",
-      nameTextStyle: { color: "#7e9ba6", fontSize: 10 },
-      axisLabel: { color: "#7e9ba6", fontSize: 9 },
+      nameTextStyle: {
+        color: "#355563",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
+      axisLabel: {
+        color: "#45636f",
+        fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       splitLine: { lineStyle: { color: "rgba(120,178,194,0.09)" } },
     },
     yAxis: {
       type: "category",
       data: machineIds.map((machineId) => `M${machineId}`),
-      axisLabel: { color: "#b9d4da", fontSize: 10 },
+      axisLabel: {
+        color: "#355563",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
       axisTick: { show: false },
       axisLine: { lineStyle: { color: "rgba(120,178,194,0.2)" } },
       splitLine: { show: true, lineStyle: { color: "rgba(120,178,194,0.08)" } },
@@ -862,7 +1344,7 @@ function renderHlsGantt(schedule, options = {}) {
             lineWidth: 1,
           },
         }];
-        if (width > 32) {
+        if (width > 54) {
           children.push({
             type: "text",
             silent: true,
@@ -871,7 +1353,7 @@ function renderHlsGantt(schedule, options = {}) {
               x: start[0] + 4,
               y: start[1],
               fill: "#ffffff",
-              font: "9px sans-serif",
+              font: `700 ${10 * MODEL_TEST_CHART_FONT_SCALE}px "Segoe UI", sans-serif`,
               verticalAlign: "middle",
             },
           });
@@ -923,7 +1405,7 @@ function renderHlsGantt(schedule, options = {}) {
             lineWidth: 1,
           },
         }];
-        if (width > 46) {
+        if (width > 64) {
           children.push({
             type: "text",
             silent: true,
@@ -932,7 +1414,7 @@ function renderHlsGantt(schedule, options = {}) {
               x: start[0] + 3,
               y: start[1] + laneHeight * 0.18 + height / 2,
               fill: "#fff4df",
-              font: "8px sans-serif",
+              font: `700 ${9 * MODEL_TEST_CHART_FONT_SCALE}px "Segoe UI", sans-serif`,
               verticalAlign: "middle",
             },
           });
@@ -1190,7 +1672,11 @@ function renderAnomalyWindowHeatmap(result) {
       position: "top",
       borderWidth: 0,
       backgroundColor: "rgba(4, 18, 27, 0.96)",
-      textStyle: { color: "#d8f0f3", fontSize: 10 },
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       formatter: (params) => {
         const item = params.data;
         return [
@@ -1205,8 +1691,9 @@ function renderAnomalyWindowHeatmap(result) {
       type: "category",
       data: rows.map((_, index) => String(index)),
       axisLabel: {
-        color: "#718b94",
-        fontSize: 8,
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
         interval: Math.max(0, Math.ceil(rows.length / 8) - 1),
       },
       axisTick: { show: false },
@@ -1217,8 +1704,9 @@ function renderAnomalyWindowHeatmap(result) {
       data: features,
       inverse: true,
       axisLabel: {
-        color: "#9fb9c0",
-        fontSize: 8,
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
         fontFamily: "Cascadia Mono, monospace",
       },
       axisTick: { show: false },
@@ -1234,7 +1722,11 @@ function renderAnomalyWindowHeatmap(result) {
       itemWidth: 110,
       itemHeight: 7,
       text: ["高", "低"],
-      textStyle: { color: "#718b94", fontSize: 8 },
+      textStyle: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       inRange: {
         color: ["#2458a6", "#172a3d", "#a53e4f"],
       },
@@ -1297,7 +1789,11 @@ function renderAnomalySignalChart(result) {
       right: 4,
       itemWidth: 10,
       itemHeight: 3,
-      textStyle: { color: "#819ca5", fontSize: 8 },
+      textStyle: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
     },
     grid: {
       left: 42,
@@ -1309,7 +1805,11 @@ function renderAnomalySignalChart(result) {
       trigger: "axis",
       borderWidth: 0,
       backgroundColor: "rgba(4, 18, 27, 0.96)",
-      textStyle: { color: "#d8f0f3", fontSize: 10 },
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       formatter: (items) => {
         const index = items[0]?.dataIndex ?? 0;
         return [
@@ -1326,8 +1826,9 @@ function renderAnomalySignalChart(result) {
       boundaryGap: false,
       data: rows.map((_, index) => String(index)),
       axisLabel: {
-        color: "#718b94",
-        fontSize: 8,
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
         interval: Math.max(0, Math.ceil(rows.length / 8) - 1),
       },
       axisTick: { show: false },
@@ -1336,8 +1837,16 @@ function renderAnomalySignalChart(result) {
     yAxis: {
       type: "value",
       name: "通道标准分",
-      nameTextStyle: { color: "#718b94", fontSize: 8 },
-      axisLabel: { color: "#718b94", fontSize: 8 },
+      nameTextStyle: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
+      axisLabel: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       splitLine: {
         lineStyle: { color: "rgba(120,178,194,0.08)" },
       },
@@ -1403,7 +1912,11 @@ function renderAnomalyFutureLabels(result) {
       trigger: "item",
       borderWidth: 0,
       backgroundColor: "rgba(4, 18, 27, 0.96)",
-      textStyle: { color: "#d8f0f3", fontSize: 10 },
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       formatter: (params) => [
         `<b>时间点 T${params.data.frame.t}</b>`,
         `真值：${params.data.frame.label}`,
@@ -1414,8 +1927,9 @@ function renderAnomalyFutureLabels(result) {
       type: "category",
       data: frames.map((frame) => `T${frame.t}`),
       axisLabel: {
-        color: "#718b94",
-        fontSize: 8,
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
         interval: frames.length > 10 ? 1 : 0,
       },
       axisTick: { show: false },
@@ -1517,7 +2031,11 @@ function renderAnomalyEvents(result) {
       trigger: "item",
       borderWidth: 0,
       backgroundColor: "rgba(4, 18, 27, 0.96)",
-      textStyle: { color: "#d8f0f3", fontSize: 10 },
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       formatter: (params) => {
         const event = params.data?.event
           || events[params.dataIndex];
@@ -1542,10 +2060,15 @@ function renderAnomalyEvents(result) {
         effectiveT,
       ),
       name: "时间点",
-      nameTextStyle: { color: "#718b94", fontSize: 8 },
+      nameTextStyle: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
       axisLabel: {
-        color: "#718b94",
-        fontSize: 8,
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
         formatter: (value) => `T${Math.round(value)}`,
       },
       splitLine: {
@@ -1555,7 +2078,11 @@ function renderAnomalyEvents(result) {
     yAxis: {
       type: "category",
       data: ["真实故障"],
-      axisLabel: { color: "#9fb9c0", fontSize: 9 },
+      axisLabel: {
+        color: "#355563",
+        fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
       axisTick: { show: false },
       axisLine: { show: false },
     },
@@ -1609,7 +2136,7 @@ function renderAnomalyEvents(result) {
         },
         label: {
           color: "#ffbd59",
-          fontSize: 8,
+          fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
           formatter: `测试点 T${effectiveT}`,
         },
         data: [{ xAxis: effectiveT }],
@@ -1674,11 +2201,651 @@ function showAnomalyModelResult(payload) {
   window.requestAnimationFrame(resizeAnomalyTestCharts);
 }
 
+function showBatchModelTestResult(results, label, execution = null) {
+  renderModelTestSummary([]);
+  renderBatchComparison(results, label);
+  clearHlsGantt();
+  if (execution) {
+    const { results: ignoredResults, ...executionSummary } = execution;
+    showModelTestResult({
+      parallel_execution: displayModelTestMethodName(executionSummary),
+      results: displayModelTestMethodName(results),
+    });
+  } else {
+    showModelTestResult(displayModelTestMethodName(results));
+  }
+  elements.modelTestRawDetails.open = false;
+}
+
+const MODEL_METRIC_LABELS = {
+  makespan: "M",
+  energy: "能耗",
+  penalty: "交付",
+  delivery_cost: "交付",
+  total_energy: "能耗",
+  energy_consumption: "能耗",
+  earliness_tardiness_cost: "交付",
+  combined_objective: "联合",
+  hypervolume: "HV",
+};
+
+function modelTestMetricValue(payload, key) {
+  if (key === "hypervolume") {
+    return payload?.result?.hypervolume;
+  }
+  return payload?.result?.objectives?.[key];
+}
+
+function modelTestMetricKeys(results) {
+  const keys = [...new Set(results.flatMap((payload) => (
+    Object.keys(payload.result?.objectives || {})
+  )))];
+  if (results.some((payload) => (
+    Number.isFinite(Number(payload?.result?.hypervolume))
+  ))) {
+    keys.push("hypervolume");
+  }
+  return keys;
+}
+
+function hasModelTestMetric(payload, key) {
+  const value = modelTestMetricValue(payload, key);
+  return value !== undefined && value !== null;
+}
+
+function renderBatchComparison(results, label) {
+  elements.batchTestComparison.classList.remove("hidden");
+  elements.batchTestComparison.replaceChildren();
+  const heading = document.createElement("h4");
+  heading.textContent = `${label} 多方法多数据集对比`;
+  elements.batchTestComparison.append(heading);
+
+  const methodSet = [...new Set(results.map((payload) => (
+    payload.result?.method || payload.method || "方法"
+  )))];
+  const datasetSet = [...new Set(results.map((payload) => (
+    payload.dataset_id || payload.result?.instance_name || ""
+  )))];
+  const objectiveKeys = modelTestMetricKeys(results);
+  const objectiveLabels = MODEL_METRIC_LABELS;
+
+  const cellText = (payload, reducer) => {
+    return objectiveKeys.map((key) => {
+      const values = datasetSet
+        .map((dataset) => {
+          const item = results.find((entry) => (
+            entry.dataset_id === dataset
+            && (entry.result?.method || entry.method)
+              === (payload?.result?.method || payload?.method)
+          ));
+          const value = modelTestMetricValue(item, key);
+          return Number.isFinite(Number(value)) ? Number(value) : null;
+        })
+        .filter((value) => value !== null);
+      if (values.length === 0 && !hasModelTestMetric(payload, key)) {
+        return null;
+      }
+      const value = reducer(
+        values,
+        Number(modelTestMetricValue(payload, key)),
+      );
+      return `${objectiveLabels[key] || key}: ${
+        Number.isFinite(Number(value))
+          ? Number(value).toFixed(key === "hypervolume" ? 4 : 1)
+          : "--"
+      }`;
+    }).filter(Boolean);
+  };
+
+  const tableWrap = document.createElement("div");
+  tableWrap.className = "batch-table-scroll";
+  const table = document.createElement("table");
+  table.className = "batch-comparison-table";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  const firstHead = document.createElement("th");
+  firstHead.textContent = "Instance";
+  headRow.append(firstHead);
+  for (const method of methodSet) {
+    const th = document.createElement("th");
+    appendModelTestMethodLabel(th, method);
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  for (const dataset of datasetSet) {
+    const row = document.createElement("tr");
+    const datasetCell = document.createElement("td");
+    datasetCell.textContent = dataset;
+    row.append(datasetCell);
+    for (const method of methodSet) {
+      const payload = results.find((item) => (
+        item.dataset_id === dataset
+        && (item.result?.method || item.method) === method
+      ));
+      const cell = document.createElement("td");
+      markOurMethodElement(cell, method);
+      const lines = objectiveKeys.map((key) => {
+        const value = modelTestMetricValue(payload, key);
+        const displayValue = (
+          key === "hypervolume"
+          && Number.isFinite(Number(value))
+        ) ? Number(value).toFixed(4) : value;
+        return `${objectiveLabels[key] || key}: ${
+          displayValue === undefined ? "--" : displayValue
+        }`;
+      });
+      cell.innerHTML = lines.map(escapeHtml).join("<br>");
+      row.append(cell);
+    }
+    tbody.append(row);
+  }
+
+  for (const [labelText, reducer] of [
+    ["平均值", (values) => values.reduce((a, b) => a + b, 0) / values.length],
+    [
+      "标准差",
+      (values) => {
+        if (values.length < 2) return NaN;
+        const avg = values.reduce((a, b) => a + b, 0) / values.length;
+        return Math.sqrt(
+          values.reduce((sum, value) => sum + (value - avg) ** 2, 0)
+          / (values.length - 1)
+        );
+      },
+    ],
+  ]) {
+    const row = document.createElement("tr");
+    const labelCell = document.createElement("td");
+    labelCell.textContent = labelText;
+    row.append(labelCell);
+    for (const method of methodSet) {
+      const payload = results.find((item) => (
+        (item.result?.method || item.method) === method
+      ));
+      const cell = document.createElement("td");
+      markOurMethodElement(cell, method);
+      cell.innerHTML = cellText(payload, reducer).map(escapeHtml).join("<br>");
+      row.append(cell);
+    }
+    tbody.append(row);
+  }
+  table.append(tbody);
+  tableWrap.append(table);
+  elements.batchTestComparison.append(tableWrap);
+
+  if (app.batchComparisonCharts.length > 0) {
+    for (const chart of app.batchComparisonCharts) {
+      chart.dispose();
+    }
+    app.batchComparisonCharts = [];
+  }
+  for (const objective of objectiveKeys) {
+    const chartSection = document.createElement("section");
+    chartSection.className = "batch-objective-chart-section";
+    const chartTitle = document.createElement("h5");
+    chartTitle.textContent = `${objectiveLabels[objective] || objective} 对比图`;
+    const chartContainer = document.createElement("div");
+    chartContainer.className = "batch-test-chart";
+    chartSection.append(chartTitle, chartContainer);
+    elements.batchTestComparison.append(chartSection);
+    renderBatchComparisonChart(
+      results,
+      methodSet,
+      datasetSet,
+      chartContainer,
+      objective,
+    );
+  }
+
+  const groupList = document.createElement("div");
+  groupList.className = "batch-test-group-list";
+  for (const payload of results) {
+    const result = payload.result || {};
+    const method = result.method || payload.method || "方法";
+    const dataset = payload.dataset_id || result.instance_name || "";
+    const makespan = result.objectives?.makespan ?? "--";
+    const hypervolume = Number(result.hypervolume);
+    const groupButton = document.createElement("button");
+    groupButton.type = "button";
+    groupButton.className = "batch-test-group-button";
+    markOurMethodElement(groupButton, method);
+    const groupMethod = document.createElement("span");
+    groupMethod.className = "batch-test-group-method";
+    appendModelTestMethodLabel(groupMethod, method);
+    const groupStats = document.createElement("span");
+    groupStats.className = "batch-test-group-stats";
+    groupStats.textContent =
+      `${dataset} · Makespan ${makespan}`
+      + (Number.isFinite(hypervolume)
+        ? ` · HV ${hypervolume.toFixed(4)}`
+        : "");
+    groupButton.append(groupMethod, groupStats);
+    groupButton.addEventListener("click", () => {
+      renderBatchGroupDetail(payload);
+    });
+    groupList.append(groupButton);
+  }
+  elements.batchTestComparison.append(groupList);
+
+  const groupDetail = document.createElement("div");
+  groupDetail.id = "batch-test-group-detail";
+  groupDetail.className = "batch-test-group-detail hidden";
+  elements.batchTestComparison.append(groupDetail);
+}
+
+function renderBatchGroupDetail(payload) {
+  const result = payload.result || {};
+  const method = result.method || payload.method || "方法";
+  const dataset = payload.dataset_id || result.instance_name || "";
+  const detail = document.querySelector("#batch-test-group-detail");
+  if (!detail) {
+    return;
+  }
+  detail.classList.remove("hidden");
+  markOurMethodElement(detail, method);
+  detail.replaceChildren();
+  const heading = document.createElement("h4");
+  appendModelTestMethodLabel(heading, method);
+  const headingDataset = document.createElement("span");
+  headingDataset.className = "batch-test-detail-context";
+  headingDataset.textContent = ` / ${dataset}`;
+  heading.append(headingDataset);
+  const objectiveList = document.createElement("div");
+  objectiveList.className = "batch-test-objective-list";
+  const objectiveLabels = {
+    makespan: "最大完工时间",
+    energy: "总能耗",
+    penalty: "交付成本",
+    delivery_cost: "交付成本",
+    total_energy: "能源开销",
+    combined_objective: "联合优化目标",
+    energy_consumption: "能源开销",
+    earliness_tardiness_cost: "交付成本",
+    hypervolume: "HV",
+  };
+  const metricEntries = Object.entries(result.objectives || {});
+  if (Number.isFinite(Number(result.hypervolume))) {
+    metricEntries.push([
+      "hypervolume",
+      Number(result.hypervolume).toFixed(4),
+    ]);
+  }
+  for (const [key, value] of metricEntries) {
+    const item = document.createElement("div");
+    item.className = "batch-test-objective-item";
+    const label = document.createElement("span");
+    label.textContent = objectiveLabels[key] || key;
+    const number = document.createElement("strong");
+    number.textContent = String(value);
+    item.append(label, number);
+    objectiveList.append(item);
+  }
+  detail.append(heading, objectiveList);
+  const scheduleData = Array.isArray(result.schedule)
+    ? result.schedule
+    : result.schedule?.operations
+      || result.schedule?.schedule
+      || [];
+  if (scheduleData.length > 0) {
+    renderHlsGantt(scheduleData, {
+      title: `${modelTestMethodDisplayName(method)} 调度甘特图`,
+      subtitle: `${dataset} · 按机器展示工序开始与结束时间`,
+      ourMethod: isOurModelTestMethod(method),
+    });
+    window.requestAnimationFrame(() => {
+      elements.hlsGanttSection.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+  } else {
+    const empty = document.createElement("div");
+    empty.className = "batch-test-group-body";
+    empty.textContent = "该组结果未返回甘特图工序数据。";
+    detail.append(empty);
+  }
+}
+
+function renderBatchObjectiveBlock(results, methodSet, datasetSet, objective) {
+  const objectiveLabels = {
+    makespan: "最大完工时间",
+    energy: "总能耗",
+    penalty: "交付成本",
+  };
+  const section = document.createElement("section");
+  section.className = "batch-objective-section";
+  const title = document.createElement("h5");
+  title.textContent = objectiveLabels[objective] || objective;
+  section.append(title);
+
+  const tableWrap = document.createElement("div");
+  tableWrap.className = "batch-table-scroll";
+  const table = document.createElement("table");
+  table.className = "batch-comparison-table";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  const firstHead = document.createElement("th");
+  firstHead.textContent = "Instance";
+  headRow.append(firstHead);
+  for (const method of methodSet) {
+    const th = document.createElement("th");
+    appendModelTestMethodLabel(th, method);
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  for (const dataset of datasetSet) {
+    const row = document.createElement("tr");
+    const datasetCell = document.createElement("td");
+    datasetCell.textContent = dataset;
+    row.append(datasetCell);
+    for (const method of methodSet) {
+      const payload = results.find((item) => (
+        item.dataset_id === dataset
+        && (item.result?.method || item.method) === method
+      ));
+      const value = modelTestMetricValue(payload, objective) ?? "--";
+      const cell = document.createElement("td");
+      markOurMethodElement(cell, method);
+      cell.textContent = String(value);
+      row.append(cell);
+    }
+    tbody.append(row);
+  }
+
+  const avgRow = document.createElement("tr");
+  const avgLabel = document.createElement("td");
+  avgLabel.textContent = "平均值";
+  avgRow.append(avgLabel);
+  for (const method of methodSet) {
+    const values = datasetSet
+      .map((dataset) => {
+        const payload = results.find((item) => (
+          item.dataset_id === dataset
+          && (item.result?.method || item.method) === method
+        ));
+        const value = modelTestMetricValue(payload, objective);
+        return Number.isFinite(Number(value)) ? Number(value) : null;
+      })
+      .filter((value) => value !== null);
+    const cell = document.createElement("td");
+    markOurMethodElement(cell, method);
+    cell.textContent = values.length
+      ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(1)
+      : "--";
+    avgRow.append(cell);
+  }
+  tbody.append(avgRow);
+
+  const stdRow = document.createElement("tr");
+  const stdLabel = document.createElement("td");
+  stdLabel.textContent = "标准差";
+  stdRow.append(stdLabel);
+  for (const method of methodSet) {
+    const values = datasetSet
+      .map((dataset) => {
+        const payload = results.find((item) => (
+          item.dataset_id === dataset
+          && (item.result?.method || item.method) === method
+        ));
+        const value = modelTestMetricValue(payload, objective);
+        return Number.isFinite(Number(value)) ? Number(value) : null;
+      })
+      .filter((value) => value !== null);
+    const cell = document.createElement("td");
+    markOurMethodElement(cell, method);
+    if (values.length > 1) {
+      const avg = values.reduce((a, b) => a + b, 0) / values.length;
+      const variance = values.reduce(
+        (sum, value) => sum + (value - avg) ** 2,
+        0,
+      ) / (values.length - 1);
+      cell.textContent = Math.sqrt(variance).toFixed(1);
+    } else {
+      cell.textContent = "--";
+    }
+    stdRow.append(cell);
+  }
+  tbody.append(stdRow);
+  table.append(tbody);
+  tableWrap.append(table);
+  section.append(tableWrap);
+
+  const chartContainer = document.createElement("div");
+  chartContainer.className = "batch-test-chart";
+  section.append(chartContainer);
+  elements.batchTestComparison.append(section);
+  renderBatchComparisonChart(
+    results,
+    methodSet,
+    datasetSet,
+    chartContainer,
+    objective,
+  );
+}
+
+function modelTestMethodAxis(methodSet, fontSize) {
+  const methodsByLabel = new Map(
+    methodSet.map((method) => [
+      modelTestMethodDisplayName(method),
+      method,
+    ]),
+  );
+  return {
+    type: "category",
+    data: [...methodsByLabel.keys()],
+    axisLabel: {
+      interval: 0,
+      rotate: 0,
+      color: "#355563",
+      fontSize: (fontSize * MODEL_TEST_CHART_FONT_SCALE),
+      fontWeight: 600,
+      formatter: (label) => (
+        isOurModelTestMethod(methodsByLabel.get(label))
+          ? `{ourMethod|${label}}\n{ourMethodBadge|${OUR_MODEL_TEST_METHOD_BADGE}}`
+          : label
+      ),
+      rich: {
+        ourMethod: {
+          color: "#a96500",
+          fontSize: (fontSize * MODEL_TEST_CHART_FONT_SCALE),
+          fontWeight: 800,
+          lineHeight: (fontSize * MODEL_TEST_CHART_FONT_SCALE * 1.35),
+          align: "center",
+        },
+        ourMethodBadge: {
+          color: "#ffffff",
+          backgroundColor: "#a96500",
+          borderRadius: 5,
+          padding: [3, 6],
+          fontSize: (fontSize * MODEL_TEST_CHART_FONT_SCALE * 0.76),
+          fontWeight: 800,
+          lineHeight: (fontSize * MODEL_TEST_CHART_FONT_SCALE),
+          align: "center",
+        },
+      },
+    },
+  };
+}
+
+function modelTestMethodChartValue(method, value) {
+  if (!isOurModelTestMethod(method) || !Number.isFinite(Number(value))) {
+    return value;
+  }
+  return {
+    value: Number(value),
+    symbolSize: 12,
+    itemStyle: {
+      borderColor: "#a96500",
+      borderWidth: 3,
+      shadowBlur: 10,
+      shadowColor: "rgba(169, 101, 0, 0.32)",
+    },
+  };
+}
+
+function renderCombinedObjectiveChart(
+  results,
+  methodSet,
+  datasetSet,
+  objectiveKeys,
+  objectiveLabels,
+  container,
+) {
+  if (!window.echarts) {
+    return;
+  }
+  const chart = window.echarts.init(container);
+  app.batchComparisonCharts.push(chart);
+  const yAxes = objectiveKeys.map((key, index) => ({
+    type: "value",
+    name: objectiveLabels[key] || key,
+    position: index === 0 ? "left" : "right",
+    offset: index > 1 ? 60 * (index - 1) : 0,
+    axisLabel: { color: "#5f7781" },
+    splitLine: index === 0
+      ? { lineStyle: { color: "rgba(120,178,194,0.10)" } }
+      : { show: false },
+  }));
+  const series = objectiveKeys.map((key, index) => ({
+    name: objectiveLabels[key] || key,
+    type: index === 0 ? "bar" : "line",
+    yAxisIndex: index,
+    smooth: index > 0,
+    symbolSize: 7,
+    data: methodSet.map((method) => {
+      const values = datasetSet
+        .map((dataset) => {
+          const payload = results.find((item) => (
+            item.dataset_id === dataset
+            && (item.result?.method || item.method) === method
+          ));
+          const value = modelTestMetricValue(payload, key);
+          return Number.isFinite(Number(value)) ? Number(value) : null;
+        })
+        .filter((value) => value !== null);
+      const value = values.length
+        ? values.reduce((a, b) => a + b, 0) / values.length
+        : null;
+      return modelTestMethodChartValue(method, value);
+    }),
+  }));
+  chart.setOption({
+    backgroundColor: "transparent",
+    tooltip: { trigger: "axis" },
+    legend: {
+      textStyle: { color: "#355563" },
+      top: 0,
+    },
+    grid: { left: 58, right: 70, top: 48, bottom: 76 },
+    xAxis: modelTestMethodAxis(methodSet, 9),
+    yAxis: yAxes,
+    series,
+  });
+  window.requestAnimationFrame(() => chart.resize());
+}
+
+function renderBatchComparisonChart(results, methodSet, datasetSet, container, objective) {
+  if (!window.echarts) {
+    return;
+  }
+  const chart = window.echarts.init(container);
+  app.batchComparisonCharts.push(chart);
+  const series = datasetSet.map((dataset) => ({
+    name: dataset,
+    type: "bar",
+    data: methodSet.map((method) => {
+      const payload = results.find((item) => (
+        item.dataset_id === dataset
+        && (item.result?.method || item.method) === method
+      ));
+      const value = modelTestMetricValue(payload, objective);
+      return modelTestMethodChartValue(method, value);
+    }),
+  }));
+  const averageData = methodSet.map((method) => {
+    const values = datasetSet
+      .map((dataset) => {
+        const payload = results.find((item) => (
+          item.dataset_id === dataset
+          && (item.result?.method || item.method) === method
+        ));
+        const value = modelTestMetricValue(payload, objective);
+        return Number.isFinite(Number(value)) ? Number(value) : null;
+      })
+      .filter((value) => value !== null);
+    return values.length
+      ? values.reduce((a, b) => a + b, 0) / values.length
+      : null;
+  });
+  series.push({
+    name: "平均值",
+    type: "line",
+    smooth: true,
+    symbolSize: 9,
+    lineStyle: { width: 3, color: "#ffcf6e" },
+    itemStyle: { color: "#ffcf6e" },
+    data: averageData,
+  });
+  chart.setOption({
+    backgroundColor: "transparent",
+    tooltip: {
+      trigger: "axis",
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+    },
+    legend: {
+      textStyle: {
+        color: "#355563",
+        fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+      top: 0,
+      type: "scroll",
+    },
+    grid: { left: 62, right: 22, top: 56, bottom: 82 },
+    xAxis: modelTestMethodAxis(methodSet, 9),
+    yAxis: {
+      type: "value",
+      name: MODEL_METRIC_LABELS[objective] || objective,
+      nameTextStyle: {
+        color: "#355563",
+        fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
+      axisLabel: {
+        color: "#355563",
+        fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+      splitLine: { lineStyle: { color: "rgba(120,178,194,0.10)" } },
+    },
+    series,
+  });
+  chart.resize();
+  window.requestAnimationFrame(() => {
+    elements.localInferenceVisualization.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+    chart.resize();
+  });
+}
+
 function showHlsModelResult(payload) {
   const result = payload.result || {};
   const objectives = result.objectives || {};
   const runtimeSeconds = Number(result.runtime_seconds);
   renderModelTestSummary([
+    modelTestMethodSummaryItem("测试方法", "hls"),
     { label: "优化目标 · Makespan", value: String(objectives.makespan ?? "--") },
     {
       label: "求解耗时",
@@ -1694,6 +2861,7 @@ function showHlsModelResult(payload) {
   renderHlsGantt(result.schedule || [], {
     title: "HLS 调度甘特图",
     subtitle: "按机器展示工序开始与结束时间",
+    ourMethod: true,
   });
   showModelTestResult(payload);
   elements.modelTestRawDetails.open = false;
@@ -1706,6 +2874,7 @@ function showLnsModelResult(payload) {
   const runtimeSeconds = Number(result.runtime_seconds);
   const hypervolume = Number(result.hypervolume);
   renderModelTestSummary([
+    modelTestMethodSummaryItem("测试方法", "lns"),
     {
       label: "优化后 Makespan",
       value: String(objectives.makespan ?? "--"),
@@ -1736,6 +2905,7 @@ function showLnsModelResult(payload) {
   renderHlsGantt(schedule, {
     title: "LNS 调度甘特图",
     subtitle: "彩色条为加工，橙黄色条为跨机运输；时间包含运输开销",
+    ourMethod: true,
   });
   showModelTestResult(payload);
   elements.modelTestRawDetails.open = false;
@@ -1757,10 +2927,7 @@ function showConstructionModelResult(payload) {
       )?.name
   ) || `工艺${result.process_id || result.request?.process_id || 1}`;
   renderModelTestSummary([
-    {
-      label: "构造方法",
-      value: constructionMethodDisplayName(result.method) || "--",
-    },
+    modelTestMethodSummaryItem("对比方法", result.method),
     {
       label: "Makespan",
       value: String(objectives.makespan ?? "--"),
@@ -1782,11 +2949,12 @@ function showConstructionModelResult(payload) {
   ]);
   renderHlsGantt(schedule.operations || [], {
     title: `${
-      constructionMethodDisplayName(result.method) || "构造方法"
+      constructionMethodDisplayName(result.method) || "对比方法"
     } 调度甘特图`,
     subtitle: `${processName} · 彩色条为加工，橙黄色条为跨机运输`,
+    ourMethod: isOurModelTestMethod(result.method),
   });
-  showModelTestResult(payload);
+  showModelTestResult(displayModelTestMethodName(payload));
   elements.modelTestRawDetails.open = false;
 }
 
@@ -2095,12 +3263,12 @@ function renderKnowledgeGraphWithECharts(data) {
   chart.setOption({
     animationDuration: 600,
     tooltip: {
-      backgroundColor: "rgba(5, 18, 26, 0.94)",
-      borderColor: "rgba(48, 216, 210, 0.36)",
+      backgroundColor: "rgba(255, 255, 255, 0.98)",
+      borderColor: "rgba(8, 127, 140, 0.28)",
       borderWidth: 1,
       confine: true,
       maxWidth: 420,
-      textStyle: { color: "#d8edf1" },
+      textStyle: { color: "#17313d" },
       extraCssText: (
         "border-radius:10px;"
         + "box-shadow:0 10px 28px rgba(0,0,0,.28);"
@@ -2148,10 +3316,10 @@ function renderKnowledgeGraphWithECharts(data) {
           show: true,
           position: "right",
           distance: 6,
-          color: "#d8edf1",
-          fontSize: 10,
+          color: "#17313d",
+          fontSize: (10 * CHART_FONT_SCALE),
           fontWeight: 700,
-          backgroundColor: "rgba(5,20,29,0.72)",
+          backgroundColor: "rgba(255,255,255,0.88)",
           borderRadius: 4,
           padding: [2, 5],
           formatter: ({ data }) => data.displayName,
@@ -2163,7 +3331,7 @@ function renderKnowledgeGraphWithECharts(data) {
         emphasis: {
           focus: "adjacency",
           scale: 1.12,
-          lineStyle: { width: 2.6, color: "#4ce3d2", opacity: 0.92 },
+          lineStyle: { width: 2.6, color: "#087f8c", opacity: 0.92 },
           itemStyle: {
             shadowBlur: 20,
             shadowColor: "rgba(76, 227, 210, 0.55)",
@@ -2175,7 +3343,7 @@ function renderKnowledgeGraphWithECharts(data) {
           label: { opacity: 0.24 },
         },
         lineStyle: {
-          color: "#5d8998",
+          color: "#6a8792",
           opacity: 0.4,
           curveness: 0.12,
         },
@@ -2606,13 +3774,13 @@ function buildKnowledgeGraphSvg(data) {
     if (node.type === "case") {
       shape.setAttribute("cx", pos.x);
       shape.setAttribute("cy", pos.y);
-      shape.setAttribute("r", "8");
+      shape.setAttribute("r", `${8 * UI_FONT_SCALE}`);
     } else {
-      shape.setAttribute("x", pos.x - 56);
-      shape.setAttribute("y", pos.y - 14);
-      shape.setAttribute("width", "112");
-      shape.setAttribute("height", "28");
-      shape.setAttribute("rx", "14");
+      shape.setAttribute("x", pos.x - 56 * UI_FONT_SCALE);
+      shape.setAttribute("y", pos.y - 14 * UI_FONT_SCALE);
+      shape.setAttribute("width", 112 * UI_FONT_SCALE);
+      shape.setAttribute("height", 28 * UI_FONT_SCALE);
+      shape.setAttribute("rx", 14 * UI_FONT_SCALE);
     }
     shape.setAttribute("fill", color);
     shape.setAttribute("stroke", "#ffffff");
@@ -2633,7 +3801,10 @@ function buildKnowledgeGraphSvg(data) {
     );
     text.setAttribute("text-anchor", node.type === "case" ? "start" : "middle");
     text.setAttribute("fill", node.type === "case" ? "#263b46" : "#ffffff");
-    text.setAttribute("font-size", node.type === "case" ? "11" : "10");
+    text.setAttribute(
+      "font-size",
+      node.type === "case" ? 11 * UI_FONT_SCALE : 10 * UI_FONT_SCALE,
+    );
     text.setAttribute("font-weight", "700");
     text.textContent = node.label;
     group.append(text);
@@ -2656,7 +3827,7 @@ function buildKnowledgeGraphSvg(data) {
         node.type === "case" ? "start" : "middle",
       );
       sub.setAttribute("fill", "#647682");
-      sub.setAttribute("font-size", "8");
+      sub.setAttribute("font-size", 8 * UI_FONT_SCALE);
       sub.textContent = node.subLabel;
       group.append(sub);
     }
@@ -2841,22 +4012,62 @@ function knowledgeGraphPropertyLabel(key) {
 }
 
 function setActivePage(page) {
-  const normalized = page === "model-test" ? "model-test" : "monitor";
+  const normalized = [
+    "monitor",
+    "model-test",
+    "management-efficiency",
+  ].includes(page)
+    ? page
+    : "monitor";
   app.activePage = normalized;
   const showingModelTest = normalized === "model-test";
-  elements.monitorPage.classList.toggle("hidden", showingModelTest);
+  const showingManagement =
+    normalized === "management-efficiency";
+  elements.monitorPage.classList.toggle("hidden", normalized !== "monitor");
   elements.modelTestPage.classList.toggle("hidden", !showingModelTest);
+  elements.managementEfficiencyPage.classList.toggle(
+    "hidden",
+    !showingManagement,
+  );
   elements.topbar.classList.toggle("model-test-mode", showingModelTest);
-  elements.monitorViewButton.classList.toggle("active", !showingModelTest);
+  elements.topbar.classList.toggle(
+    "management-efficiency-mode",
+    showingManagement,
+  );
+  elements.monitorViewButton.classList.toggle(
+    "active",
+    normalized === "monitor",
+  );
   elements.modelTestViewButton.classList.toggle("active", showingModelTest);
+  elements.managementEfficiencyViewButton.classList.toggle(
+    "active",
+    showingManagement,
+  );
   elements.monitorViewButton.setAttribute(
     "aria-selected",
-    String(!showingModelTest),
+    String(normalized === "monitor"),
   );
   elements.modelTestViewButton.setAttribute(
     "aria-selected",
     String(showingModelTest),
   );
+  elements.managementEfficiencyViewButton.setAttribute(
+    "aria-selected",
+    String(showingManagement),
+  );
+  if (showingManagement) {
+    if (elements.anomalyDialog.open) {
+      elements.anomalyDialog.close();
+    }
+    if (elements.cancelJobsDialog.open) {
+      elements.cancelJobsDialog.close();
+    }
+    syncManagementEfficiencyConfig();
+    window.requestAnimationFrame(() => {
+      resizeManagementGanttCharts();
+    });
+    return;
+  }
   if (showingModelTest) {
     if (elements.anomalyDialog.open) {
       elements.anomalyDialog.close();
@@ -2881,17 +4092,1153 @@ function setActivePage(page) {
   });
 }
 
+const MANAGEMENT_METHOD_OPTIONS = [
+  ["Greedy", "Greedy"],
+  ["DRL", "DRL"],
+  ["LNS", "LNS"],
+  ["HLS", "HLS"],
+  ["IAC", "IAC"],
+];
+
+function populateManagementDatasetOptions() {
+  const availableIds = new Set(
+    app.datasetCatalog.map((dataset) => dataset.id)
+  );
+  app.managementSelectedDatasetIds = new Set(
+    [...app.managementSelectedDatasetIds].filter(
+      (datasetId) => availableIds.has(datasetId)
+    )
+  );
+  if (app.managementSelectedDatasetIds.size === 0 && app.datasetCatalog.length) {
+    const preferredId =
+      app.managementConfig?.dataset_id
+      || app.datasetCatalog.find((item) => item.is_default)?.id
+      || app.datasetCatalog[0].id;
+    if (preferredId) {
+      app.managementSelectedDatasetIds.add(preferredId);
+    }
+  }
+  updateManagementDatasetSelectionSummary();
+}
+
+function updateManagementDatasetSelectionSummary() {
+  const selectedDatasets = app.datasetCatalog.filter((dataset) =>
+    app.managementSelectedDatasetIds.has(dataset.id)
+  );
+  elements.managementDatasetSelectionSummary.textContent =
+    selectedDatasets.length === 0
+      ? "选择一个或多个数据集"
+      : selectedDatasets.length <= 2
+        ? selectedDatasets
+          .map((dataset) => datasetDisplayLabel(dataset))
+          .join("、")
+        : `已选择 ${selectedDatasets.length} 个数据集`;
+  elements.managementDatasetDialogCount.textContent =
+    `已选 ${app.managementDraftDatasetIds.size} 项`;
+}
+
+function renderManagementDatasetDialogList() {
+  const query = elements.managementDatasetSearch.value.trim().toLowerCase();
+  elements.managementDatasetsDialogList.replaceChildren();
+  const visibleDatasets = app.datasetCatalog.filter((dataset) => {
+    const haystack = `${dataset.id} ${dataset.name || ""}`.toLowerCase();
+    return !query || haystack.includes(query);
+  });
+  if (visibleDatasets.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "management-dataset-empty";
+    empty.textContent = "没有匹配的数据集";
+    elements.managementDatasetsDialogList.append(empty);
+  }
+  for (const dataset of visibleDatasets) {
+    const label = document.createElement("label");
+    label.className = "management-dataset-option";
+    label.title = dataset.id;
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = dataset.id;
+    checkbox.checked = app.managementDraftDatasetIds.has(dataset.id);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        app.managementDraftDatasetIds.add(dataset.id);
+      } else {
+        app.managementDraftDatasetIds.delete(dataset.id);
+      }
+      updateManagementDatasetSelectionSummary();
+      updateManagementDatasetSelectAllState(visibleDatasets);
+    });
+    const copy = document.createElement("span");
+    copy.textContent = datasetDisplayLabel(dataset);
+    label.append(checkbox, copy);
+    elements.managementDatasetsDialogList.append(label);
+  }
+  updateManagementDatasetSelectAllState(visibleDatasets);
+}
+
+function updateManagementDatasetSelectAllState(visibleDatasets) {
+  const checkboxes = [
+    ...elements.managementDatasetsDialogList.querySelectorAll(
+      "input[type='checkbox']"
+    ),
+  ];
+  const selectedVisible = checkboxes.filter(
+    (checkbox) => checkbox.checked
+  ).length;
+  elements.managementDatasetSelectAll.checked =
+    checkboxes.length > 0 && selectedVisible === checkboxes.length;
+  elements.managementDatasetSelectAll.indeterminate =
+    selectedVisible > 0 && selectedVisible < checkboxes.length;
+}
+
+function openManagementDatasetsDialog() {
+  app.managementDraftDatasetIds = new Set(
+    app.managementSelectedDatasetIds
+  );
+  elements.managementDatasetSearch.value = "";
+  renderManagementDatasetDialogList();
+  elements.managementDatasetsDialog.showModal();
+}
+
+function populateManagementMethodSelects(config = {}) {
+  for (const select of elements.managementClosedLoopMethodSelects) {
+    const key = select.dataset.closedLoopMethod;
+    const options = key === "equipment_anomaly_method"
+      ? MANAGEMENT_METHOD_OPTIONS.filter(
+        ([value]) => value === "HLS" || value === "LNS",
+      )
+      : MANAGEMENT_METHOD_OPTIONS;
+    select.replaceChildren();
+    for (const [value, label] of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.append(option);
+    }
+    select.value = options.some(([value]) => value === config[key])
+      ? config[key]
+      : options[0][0];
+  }
+}
+
+function readManagementComparisonConfig() {
+  const orderInsertEnabled =
+    elements.managementOrderAnomalyEnabled.checked;
+  const equipmentDetectionEnabled =
+    app.managementConfig?.scenario?.equipment_anomaly?.enabled !== false;
+  const datasetIds = [...app.managementSelectedDatasetIds];
+  return {
+    dataset_id: datasetIds[0] || null,
+    dataset_ids: datasetIds,
+    seed: 42,
+    anomaly_seed: Number(elements.managementAnomalySeed.value || 42),
+    test_mode:
+      elements.managementTestMode.value || "event_driven",
+    initial_schedule_strategy: "merged",
+    max_simulation_time: 5000,
+    scenario: {
+      order_anomaly: {
+        insert_enabled: orderInsertEnabled,
+        cancel_enabled: false,
+      },
+      equipment_anomaly: {
+        enabled: equipmentDetectionEnabled,
+        use_detection_model_results_for_equipment_anomaly: true,
+        prediction_interval:
+          app.managementConfig?.scenario?.equipment_anomaly
+            ?.prediction_interval || 5,
+      },
+      material_anomaly: {
+        automatic_handling: true,
+      },
+    },
+    random_anomaly: {
+      order_event_count_min: Number(
+        elements.managementOrderEventCountMin.value || 1
+      ),
+      order_event_count_max: Number(
+        elements.managementOrderEventCountMax.value || 3
+      ),
+      jobs_per_order_min: Number(
+        elements.managementJobsPerOrderMin.value || 1
+      ),
+      jobs_per_order_max: Number(
+        elements.managementJobsPerOrderMax.value || 5
+      ),
+    },
+    closed_loop: Object.fromEntries(
+      elements.managementClosedLoopMethodSelects.map((select) => [
+        select.dataset.closedLoopMethod,
+        select.value,
+      ])
+    ),
+    method_options: {
+      HLS: {
+        seed: 2,
+        total_time_seconds: 60,
+        search_mode: 0.75,
+        random_strategy: 0.3,
+        max_repeat_count: 100000,
+        max_iter_count: 200,
+        population_size: 96,
+        tabu_length: 60,
+      },
+      LNS: {
+        seed: 42,
+        timeout: 60,
+        num_samples: 1,
+        max_iters: 5000,
+      },
+    },
+  };
+}
+
+function applyManagementConfig(config) {
+  if (!config) {
+    return;
+  }
+  app.managementConfig = config;
+  const configuredDatasetIds = (
+    config.dataset_ids?.length
+      ? config.dataset_ids
+      : [config.dataset_id]
+  ).filter(Boolean);
+  if (configuredDatasetIds.length > 0) {
+    app.managementSelectedDatasetIds = new Set(configuredDatasetIds);
+  }
+  const scenario = config.scenario || {};
+  const order = scenario.order_anomaly || {};
+  const randomAnomaly = config.random_anomaly || {};
+  elements.managementInitialScheduleStrategy.value =
+    config.initial_schedule_strategy || "merged";
+  elements.managementAnomalySeed.value =
+    config.anomaly_seed ?? 42;
+  elements.managementTestMode.value =
+    config.test_mode || "event_driven";
+  elements.managementOrderAnomalyEnabled.checked =
+    order.insert_enabled !== false;
+  elements.managementOrderEventCountMin.value =
+    randomAnomaly.order_event_count_min ?? 1;
+  elements.managementOrderEventCountMax.value =
+    randomAnomaly.order_event_count_max ?? 3;
+  elements.managementJobsPerOrderMin.value =
+    randomAnomaly.jobs_per_order_min ?? 1;
+  elements.managementJobsPerOrderMax.value =
+    randomAnomaly.jobs_per_order_max ?? 5;
+  populateManagementDatasetOptions();
+  populateManagementMethodSelects(config.closed_loop || {});
+  renderClosedLoopMethodSummary(config.closed_loop || {});
+}
+
+async function syncManagementEfficiencyConfig() {
+  populateManagementDatasetOptions();
+  if (app.managementConfig) {
+    applyManagementConfig(app.managementConfig);
+    return;
+  }
+  try {
+    const response = await fetch("/api/management-efficiency/config");
+    const config = await response.json();
+    if (!response.ok) {
+      throw new Error(config.error || `HTTP ${response.status}`);
+    }
+    app.managementConfig = config;
+    applyManagementConfig(config);
+  } catch (error) {
+    setManagementEfficiencyStatus("配置读取失败", "failed");
+  }
+}
+
+function setManagementEfficiencyStatus(text, tone = "idle") {
+  elements.managementEfficiencyStatus.textContent = text;
+  elements.managementEfficiencyStatus.className =
+    `status-pill ${tone}`;
+}
+
+function formatManagementMetric(value, digits = 2) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return "--";
+  }
+  return numeric.toFixed(digits);
+}
+
+function renderManagementKpis(container, result) {
+  container.replaceChildren();
+  const multipleDatasets = Number(result.dataset_count || 0) > 1;
+  const averagePrefix = multipleDatasets ? "平均" : "";
+  const items = [
+    ["初始调度方法", result.initial_scheduling_method || "--"],
+    ...(
+      Object.keys(result.initial_merged_objectives || {}).length > 0
+        ? [[
+            "联合方案目标",
+            [
+              result.initial_merged_objectives.makespan != null
+                ? `M=${formatManagementMetric(
+                    result.initial_merged_objectives.makespan,
+                    1
+                  )}`
+                : null,
+              result.initial_merged_objectives.energy != null
+                ? `E=${formatManagementMetric(
+                    result.initial_merged_objectives.energy,
+                    1
+                  )}`
+                : null,
+              result.initial_merged_objectives.penalty != null
+                ? `P=${formatManagementMetric(
+                    result.initial_merged_objectives.penalty,
+                    1
+                  )}`
+                : null,
+            ].filter(Boolean).join(" / ") || "--",
+          ]]
+        : []
+    ),
+    [
+      `${averagePrefix}完工时间`,
+      formatManagementMetric(result.makespan, 1),
+    ],
+    [
+      `${averagePrefix}总能耗`,
+      formatManagementMetric(result.energy, 1),
+    ],
+    [
+      `${averagePrefix}交付成本`,
+      formatManagementMetric(result.penalty, 1),
+    ],
+    ["完成作业", `${result.finished_jobs} / ${result.total_jobs}`],
+    ["取消作业", result.canceled_jobs],
+    ["重调度次数", result.reoptimization_count],
+  ];
+  for (const [label, value] of items) {
+    const card = document.createElement("div");
+    card.className = "management-kpi";
+    const title = document.createElement("span");
+    title.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    card.append(title, strong);
+    container.append(card);
+  }
+}
+
+function renderManagementComparison(result) {
+  elements.managementComparisonDeltas.replaceChildren();
+  const comparison = result.comparison || {};
+  const averagePrefix = Number(result.dataset_count || 0) > 1
+    ? "平均"
+    : "";
+  const items = [
+    [
+      `${averagePrefix}完工时间优化率`,
+      comparison.makespan_optimization_rate,
+      false,
+      true,
+    ],
+    [
+      `${averagePrefix}能耗优化率`,
+      comparison.energy_optimization_rate,
+      false,
+      true,
+    ],
+    [
+      `${averagePrefix}交付成本优化率`,
+      comparison.penalty_optimization_rate,
+      false,
+      true,
+    ],
+    ["完成作业差", comparison.finished_jobs_delta, false, false],
+    [
+      "重调度次数差",
+      comparison.reoptimization_count_delta,
+      false,
+      false,
+    ],
+  ];
+  for (const [label, value, lowerIsBetter, percent] of items) {
+    const card = document.createElement("div");
+    card.className = "management-delta-card";
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric < 0) {
+      card.classList.add(lowerIsBetter ? "good" : "bad");
+    } else if (Number.isFinite(numeric) && numeric > 0) {
+      card.classList.add(lowerIsBetter ? "bad" : "good");
+    }
+    const title = document.createElement("span");
+    title.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = typeof value === "number"
+      ? `${value > 0 ? "+" : ""}${value}${percent ? "%" : ""}`
+      : value;
+    card.append(title, strong);
+    elements.managementComparisonDeltas.append(card);
+  }
+}
+
+function renderManagementEventCounts(result) {
+  elements.managementEventCounts.replaceChildren();
+  const baseline = result.baseline || {};
+  const scenarioSummary = document.createElement("div");
+  scenarioSummary.className = "management-scenario-summary";
+  const summaryItems = [
+    [
+      "测试模式",
+      result.test_mode === "cached_anomaly_replay"
+        ? "异常缓存快速对比"
+        : "实时事件驱动",
+    ],
+    [
+      "人工无异常完工",
+      formatManagementMetric(baseline.manual_makespan, 1),
+    ],
+    [
+      "闭环无异常完工",
+      formatManagementMetric(baseline.closed_loop_makespan, 1),
+    ],
+    [
+      "平均异常注入窗口",
+      formatManagementMetric(result.anomaly_horizon, 1),
+    ],
+    ["随机种子", result.anomaly_seed ?? "--"],
+    ...(
+      result.test_mode === "cached_anomaly_replay"
+        ? [[
+            "缓存异常事件",
+            String(
+              result.anomaly_cache_summary?.alarm_count ?? 0
+            ),
+          ]]
+        : []
+    ),
+  ];
+  for (const [label, value] of summaryItems) {
+    const item = document.createElement("div");
+    const name = document.createElement("span");
+    name.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    item.append(name, strong);
+    scenarioSummary.append(item);
+  }
+  elements.managementEventCounts.append(scenarioSummary);
+  const keys = [
+    ["订单插单", "order_insert_count"],
+    ["设备模型检测", "equipment_model_check_count"],
+    ["模型告警", "equipment_model_alarm_count"],
+    ["设备异常", "machine_anomaly_count"],
+    ["设备恢复", "machine_recovery_count"],
+    ["物料补料", "material_replenishment_count"],
+    ["物料恢复", "material_recovery_count"],
+  ];
+  for (const modeKey of ["manual", "closed_loop"]) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "management-event-mode-group";
+    const heading = document.createElement("h4");
+    heading.textContent = modeKey === "manual" ? "人工管控" : "闭环管控";
+    wrapper.append(heading);
+    const data = result[modeKey] || {};
+    for (const [label, key] of keys) {
+      const row = document.createElement("div");
+      row.className = "management-event-row";
+      const name = document.createElement("span");
+      name.textContent = label;
+      const value = document.createElement("strong");
+      value.textContent = data[key] ?? 0;
+      row.append(name, value);
+      wrapper.append(row);
+    }
+    elements.managementEventCounts.append(wrapper);
+  }
+}
+
+function renderClosedLoopMethodSummary(config) {
+  elements.closedLoopMethodSummary.replaceChildren();
+  const labels = {
+    initial_scheduling_method: "初始调度",
+    order_anomaly_method: "订单异常",
+    equipment_anomaly_method: "设备异常",
+  };
+  for (const [key, label] of Object.entries(labels)) {
+    const badge = document.createElement("span");
+    badge.className = "management-method-badge";
+    badge.textContent = `${label} · ${config[key] || "Greedy"}`;
+    elements.closedLoopMethodSummary.append(badge);
+  }
+}
+
+function renderManagementDatasetResults(result) {
+  elements.managementDatasetResults.replaceChildren();
+  const results = result.results || [];
+  if (results.length === 0) {
+    elements.managementDatasetResults.textContent = "暂无数据集结果";
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "management-dataset-table";
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const title of [
+    "数据集",
+    "异常窗口",
+    "人工完工",
+    "闭环完工",
+    "完工优化率",
+    "能耗优化率",
+    "交付成本优化率",
+    "状态",
+  ]) {
+    const cell = document.createElement("th");
+    cell.textContent = title;
+    headRow.append(cell);
+  }
+  head.append(headRow);
+  const body = document.createElement("tbody");
+  for (const [resultIndex, item] of results.entries()) {
+    const row = document.createElement("tr");
+    row.classList.add("management-dataset-result-row");
+    row.addEventListener("click", () => {
+      app.managementSelectedResult = item;
+      renderManagementGanttComparison(item);
+      for (const candidate of table.querySelectorAll("tr.selected")) {
+        candidate.classList.remove("selected");
+      }
+      row.classList.add("selected");
+    });
+    if (!item.success) {
+      const datasetCell = document.createElement("td");
+      datasetCell.textContent = item.dataset_id
+        ? datasetDisplayLabel({ id: item.dataset_id })
+        : "--";
+      const errorCell = document.createElement("td");
+      errorCell.colSpan = 7;
+      errorCell.className = "management-dataset-error";
+      errorCell.textContent = item.error || "运行失败";
+      row.append(datasetCell, errorCell);
+      body.append(row);
+      continue;
+    }
+    const comparison = item.comparison || {};
+    const values = [
+      datasetDisplayLabel({ id: item.dataset_id }),
+      formatManagementMetric(item.anomaly_horizon, 1),
+      formatManagementMetric(item.manual?.makespan, 1),
+      formatManagementMetric(item.closed_loop?.makespan, 1),
+      `${formatManagementMetric(
+        comparison.makespan_optimization_rate,
+        2
+      )}%`,
+      `${formatManagementMetric(
+        comparison.energy_optimization_rate,
+        2
+      )}%`,
+      `${formatManagementMetric(
+        comparison.penalty_optimization_rate,
+        2
+      )}%`,
+      "完成",
+    ];
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(head, body);
+  elements.managementDatasetResults.append(table);
+}
+
+function managementGanttRows(schedule) {
+  return (schedule || []).filter((row) => (
+    Number.isFinite(Number(row.machine_id))
+    && Number.isFinite(Number(row.start_time))
+    && Number.isFinite(Number(row.end_time))
+  )).map((row) => ({
+    ...row,
+    machine_id: Number(row.machine_id),
+    start_time: Number(row.start_time),
+    end_time: Number(row.end_time),
+    job_id: Number(row.job_id),
+    operation_id: Number(row.operation_id),
+  }));
+}
+
+function managementGanttMaxTime(manualRows, closedRows) {
+  return Math.max(
+    0,
+    ...[...manualRows, ...closedRows].map((row) => row.end_time),
+  );
+}
+
+function managementGanttProcessLayout(rows, processDefinitions) {
+  const globalMachineIds = new Set(
+    rows.map((row) => row.machine_id)
+  );
+  const definitions = (
+    Array.isArray(processDefinitions) && processDefinitions.length > 0
+      ? processDefinitions
+      : [{
+          id: 1,
+          name: "工艺 1",
+          machine_offset: 0,
+          machine_count: Math.max(-1, ...globalMachineIds) + 1,
+        }]
+  );
+  const categories = [];
+  const categoryIndexByGlobalMachine = new Map();
+  const machineMetaByGlobalMachine = new Map();
+  for (const process of definitions) {
+    const offset = Number(process.machine_offset || 0);
+    const count = Number(process.machine_count || 0);
+    for (let localMachineId = 0; localMachineId < count; localMachineId += 1) {
+      const globalMachineId = offset + localMachineId;
+      if (!globalMachineIds.has(globalMachineId)) {
+        continue;
+      }
+      const categoryIndex = categories.length;
+      const localLabel = `${process.name || `工艺${process.id}`}M${String(
+        localMachineId + 1
+      ).padStart(2, "0")}`;
+      categories.push(localLabel);
+      categoryIndexByGlobalMachine.set(
+        globalMachineId,
+        categoryIndex,
+      );
+      machineMetaByGlobalMachine.set(
+        globalMachineId,
+        {
+          processName: process.name || `工艺 ${process.id}`,
+          localLabel,
+        },
+      );
+    }
+  }
+  return {
+    categories,
+    categoryIndexByGlobalMachine,
+    machineMetaByGlobalMachine,
+  };
+}
+
+function renderManagementGanttChart(
+  element,
+  rows,
+  maxTime,
+  label,
+  processDefinitions,
+) {
+  if (typeof window.echarts === "undefined" || !element) {
+    element?.replaceChildren();
+    return null;
+  }
+  const layout = managementGanttProcessLayout(
+    rows,
+    processDefinitions,
+  );
+  const data = rows.map((row) => ({
+    meta: layout.machineMetaByGlobalMachine.get(row.machine_id),
+    name: label,
+    value: [
+      row.start_time,
+      row.end_time,
+      layout.categoryIndexByGlobalMachine.get(row.machine_id),
+      row.job_id,
+      row.operation_id,
+      row.stage_id ?? 1,
+      (
+        layout.machineMetaByGlobalMachine.get(row.machine_id)
+        || {}
+      ).processName || `工艺 ${row.stage_id ?? 1}`,
+      (
+        layout.machineMetaByGlobalMachine.get(row.machine_id)
+        || {}
+      ).localLabel || `M${row.machine_id}`,
+    ],
+    itemStyle: {
+      color: `hsl(${jobHue(row.job_id)} 70% 46%)`,
+    },
+  }));
+  element.style.height = `${Math.max(
+    420,
+    layout.categories.length * 22 + 100,
+  )}px`;
+  const chart = window.echarts.init(element);
+  chart.setOption({
+    animation: false,
+    grid: {
+      left: 70,
+      right: 18,
+      top: 18,
+      bottom: 42,
+    },
+    tooltip: {
+      trigger: "item",
+      formatter(params) {
+        const value = params.value || [];
+        return [
+          `${label}`,
+          `机器 ${value[7]}`,
+          `作业 J${value[3]} · 工序 O${value[4]}`,
+          `开始：${formatTime(value[0])}`,
+          `结束：${formatTime(value[1])}`,
+        ].join("<br>");
+      },
+    },
+    xAxis: {
+      type: "value",
+      min: 0,
+      max: maxTime,
+      axisLabel: { color: "#607985" },
+      splitLine: { lineStyle: { color: "rgba(32,72,92,0.1)" } },
+    },
+    yAxis: {
+      type: "category",
+      data: layout.categories,
+      axisLabel: { color: "#607985" },
+      splitLine: { lineStyle: { color: "rgba(32,72,92,0.1)" } },
+    },
+    series: [{
+      type: "custom",
+      renderItem(params, api) {
+        const categoryIndex = api.value(2);
+        const start = api.coord([api.value(0), categoryIndex]);
+        const end = api.coord([api.value(1), categoryIndex]);
+        const height = api.size([0, 1])[1] * 0.62;
+        const rect = {
+          type: "rect",
+          shape: {
+            x: start[0],
+            y: end[1] - height / 2,
+            width: Math.max(1, end[0] - start[0]),
+            height,
+          },
+          style: api.style(),
+        };
+        return rect;
+      },
+      encode: {
+        x: [0, 1],
+        y: 2,
+      },
+      data,
+    }],
+    dataZoom: [{
+      type: "inside",
+      id: "management-gantt-x",
+      xAxisIndex: 0,
+      start: 0,
+      end: 100,
+    }],
+  });
+  return chart;
+}
+
+function disposeManagementGanttCharts() {
+  for (const chart of app.managementGanttCharts) {
+    chart?.dispose();
+  }
+  app.managementGanttCharts = [];
+}
+
+function renderManagementGanttComparison(item) {
+  disposeManagementGanttCharts();
+  if (!item?.success) {
+    elements.managementGanttComparisonSection.classList.add("hidden");
+    elements.managementGanttManual.replaceChildren();
+    elements.managementGanttClosed.replaceChildren();
+    elements.managementGanttManualMakespan.textContent = "--";
+    elements.managementGanttClosedMakespan.textContent = "--";
+    return;
+  }
+  elements.managementGanttComparisonSection.classList.remove("hidden");
+  elements.managementGanttDatasetTitle.textContent =
+    item.dataset_id
+      ? datasetDisplayLabel({ id: item.dataset_id })
+      : "所选数据集";
+  const manualRows = managementGanttRows(item.manual?.schedule);
+  const closedRows = managementGanttRows(item.closed_loop?.schedule);
+  const processDefinitions =
+    item.manual?.process_definitions
+    || item.closed_loop?.process_definitions
+    || [];
+  const maxTime = managementGanttMaxTime(manualRows, closedRows);
+  elements.managementGanttManualMakespan.textContent =
+    `Makespan ${formatManagementMetric(item.manual?.makespan, 1)}`;
+  elements.managementGanttClosedMakespan.textContent =
+    `Makespan ${formatManagementMetric(item.closed_loop?.makespan, 1)}`;
+  const manualChart = renderManagementGanttChart(
+    elements.managementGanttManual,
+    manualRows,
+    maxTime,
+    "人工管控",
+    processDefinitions,
+  );
+  const closedChart = renderManagementGanttChart(
+    elements.managementGanttClosed,
+    closedRows,
+    maxTime,
+    "闭环管控",
+    processDefinitions,
+  );
+  if (manualChart && closedChart) {
+    app.managementGanttCharts = [manualChart, closedChart];
+    window.echarts.connect("management-gantt-compare");
+    syncManagementGanttZoom(manualChart, closedChart);
+  }
+}
+
+function syncManagementGanttZoom(leftChart, rightChart) {
+  let syncing = false;
+  const applyZoom = (source, target) => {
+    source.on("datazoom", () => {
+      if (syncing) {
+        return;
+      }
+      syncing = true;
+      const zoom = source.getOption()?.dataZoom?.[0] || {};
+      target.dispatchAction({
+        type: "dataZoom",
+        dataZoomIndex: 0,
+        start: zoom.start,
+        end: zoom.end,
+      });
+      syncing = false;
+    });
+  };
+  applyZoom(leftChart, rightChart);
+  applyZoom(rightChart, leftChart);
+}
+
+function resizeManagementGanttCharts() {
+  for (const chart of app.managementGanttCharts) {
+    chart?.resize();
+  }
+}
+
+function managementTimelineEventLabel(item, event) {
+  const details = event.details || {};
+  if (event.trigger === "order_insert") {
+    return `订单插入 · 新增 ${details.job_count ?? "--"} 个作业`;
+  }
+  if (
+    event.trigger === "equipment_anomaly"
+    || event.trigger === "equipment_recovery"
+  ) {
+    const processId = Number(details.process_id || 1);
+    const process = (item.manual?.process_definitions || [])
+      .find((definition) => Number(definition.id) === processId);
+    const processName = process?.name || `工艺 ${processId}`;
+    const localMachine = Math.max(
+      1,
+      Number(details.machine_id || 0)
+        - Number(process?.machine_offset || 0)
+        + 1,
+    );
+    if (event.trigger === "equipment_recovery") {
+      return `设备恢复 · ${processName}M${String(localMachine).padStart(2, "0")}`;
+    }
+    return `设备异常 · ${processName}M${String(localMachine).padStart(2, "0")}`
+      + ` · ${machineAnomalyDisplayName(details.anomaly_type)}`;
+  }
+  return event.trigger || "异常事件";
+}
+
+function renderManagementCallDetails(result) {
+  const lines = [];
+  for (const item of result.results || []) {
+    const datasetLabel = item.dataset_id
+      ? datasetDisplayLabel({ id: item.dataset_id })
+      : "未知数据集";
+    lines.push(`【${datasetLabel}】`);
+    if (!item.success) {
+      lines.push(`运行失败：${item.error || "未知错误"}`, "");
+      continue;
+    }
+    for (const [modeKey, modeLabel] of [
+      ["manual", "人工管控"],
+      ["closed_loop", "闭环管控"],
+    ]) {
+      const mode = item[modeKey] || {};
+      lines.push(`${modeLabel}`);
+      lines.push(
+        `  初始调度：${mode.initial_scheduling_method || "--"}`,
+      );
+      const timeline = mode.event_timeline || [];
+      const triggered = timeline.filter(
+        (event) => event.triggered_reoptimization,
+      );
+      if (triggered.length === 0) {
+        lines.push("  没有异常事件触发重调度。");
+      } else {
+        for (const event of triggered) {
+          const methods = [
+            ...new Set(
+              (event.reoptimization_calls || [])
+                .map((call) => call.method)
+                .filter(Boolean),
+            ),
+          ];
+          lines.push(
+            `  T+${Number(event.timestamp).toFixed(3)} `
+            + `${managementTimelineEventLabel(item, event)} `
+            + `→ 重调度 ${methods.join(" / ") || "--"}`,
+          );
+        }
+      }
+      const notTriggered = timeline.filter(
+        (event) => !event.triggered_reoptimization,
+      );
+      if (notTriggered.length > 0) {
+        lines.push("  未触发重调度的异常：");
+        for (const event of notTriggered) {
+          lines.push(
+            `  T+${Number(event.timestamp).toFixed(3)} `
+            + managementTimelineEventLabel(item, event),
+          );
+        }
+      }
+      lines.push("");
+    }
+  }
+  elements.managementCallOutput.textContent = lines.length > 0
+    ? lines.join("\n").trim()
+    : "没有可显示的调度方法调用明细。";
+}
+
+function managementProgressStatusLabel(status) {
+  return {
+    queued: "等待中",
+    running: "运行中",
+    completed: "已完成",
+    failed: "失败",
+  }[status] || status || "未知";
+}
+
+function renderManagementProgress(progress) {
+  const datasets = progress.datasets || [];
+  const requested = Number(progress.requested || datasets.length);
+  const finished = Number(progress.finished || 0);
+  const overall = Number(progress.overall_progress || 0);
+  elements.managementProgressSummary.textContent = requested
+    ? `完成 ${finished} / ${requested} · 总进度 ${overall.toFixed(1)}%`
+    : "尚未运行";
+  elements.managementInstanceProgressList.replaceChildren();
+  if (datasets.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "运行对比后可查看每个数据集的进度。";
+    elements.managementInstanceProgressList.append(empty);
+    return;
+  }
+  for (const instance of datasets) {
+    const row = document.createElement("article");
+    row.className =
+      `management-instance-progress ${instance.status || "queued"}`;
+    const heading = document.createElement("div");
+    heading.className = "management-instance-progress-heading";
+    const name = document.createElement("strong");
+    name.textContent = datasetDisplayLabel({
+      id: instance.dataset_id,
+    });
+    const status = document.createElement("span");
+    status.textContent = managementProgressStatusLabel(
+      instance.status,
+    );
+    heading.append(name, status);
+    row.append(heading);
+    for (const [modeKey, modeLabel] of [
+      ["manual", "异常人工管控"],
+      ["closed_loop", "异常闭环管控"],
+    ]) {
+      const mode = instance.mode_progress?.[modeKey] || {};
+      const counts = mode.job_state_counts;
+      const section = document.createElement("section");
+      section.className = "management-progress-mode";
+      const title = document.createElement("h4");
+      title.textContent = modeLabel;
+      section.append(title);
+      if (!counts) {
+        const empty = document.createElement("p");
+        empty.textContent = instance.error
+          || "等待进入异常场景";
+        section.append(empty);
+      } else {
+        const processCounts = new Map(
+          (counts.process_jobs || []).map((process) => [
+            Number(process.process_id),
+            Number(process.job_count || 0),
+          ]),
+        );
+        const table = document.createElement("table");
+        const head = document.createElement("thead");
+        const headRow = document.createElement("tr");
+        for (const label of [
+          "等待",
+          "冲压",
+          "焊装",
+          "涂装",
+          "总装",
+          "已完成",
+        ]) {
+          const cell = document.createElement("th");
+          cell.textContent = label;
+          headRow.append(cell);
+        }
+        head.append(headRow);
+        const body = document.createElement("tbody");
+        const countRow = document.createElement("tr");
+        for (const value of [
+          counts.waiting_jobs ?? 0,
+          processCounts.get(1) ?? 0,
+          processCounts.get(2) ?? 0,
+          processCounts.get(3) ?? 0,
+          processCounts.get(4) ?? 0,
+          counts.completed_jobs ?? 0,
+        ]) {
+          const cell = document.createElement("td");
+          cell.textContent = String(value);
+          countRow.append(cell);
+        }
+        body.append(countRow);
+        table.append(head, body);
+        section.append(table);
+        const time = document.createElement("small");
+        time.textContent = `当前运行时刻 T+${
+          Number(mode.current_time || 0).toFixed(2)
+        }`;
+        section.append(time);
+      }
+      row.append(section);
+    }
+    elements.managementInstanceProgressList.append(row);
+  }
+}
+
+async function pollManagementEfficiencyProgress() {
+  if (app.managementProgressTimer !== null) {
+    window.clearTimeout(app.managementProgressTimer);
+    app.managementProgressTimer = null;
+  }
+  try {
+    const response = await fetch("/api/management-efficiency/progress", {
+      cache: "no-store",
+    });
+    const progress = await response.json();
+    if (!response.ok) {
+      throw new Error(progress.error || `HTTP ${response.status}`);
+    }
+    renderManagementProgress(progress);
+    if (progress.active || app.managementRunning) {
+      app.managementProgressTimer = window.setTimeout(
+        pollManagementEfficiencyProgress,
+        1000,
+      );
+    }
+  } catch (error) {
+    elements.managementProgressSummary.textContent =
+      `进度读取失败：${error.message}`;
+    if (app.managementRunning) {
+      app.managementProgressTimer = window.setTimeout(
+        pollManagementEfficiencyProgress,
+        2000,
+      );
+    }
+  }
+}
+
+async function runManagementEfficiencyComparison() {
+  if (app.managementRunning) {
+    return;
+  }
+  app.managementRunning = true;
+  elements.runManagementEfficiencyButton.disabled = true;
+  setManagementEfficiencyStatus("对比运行中", "running");
+  elements.managementCallOutput.textContent = "正在运行人工管控和闭环管控场景...";
+  elements.managementProgressSummary.textContent = "正在初始化各实例...";
+  elements.managementInstanceProgressList.replaceChildren();
+  void pollManagementEfficiencyProgress();
+  try {
+    const config = readManagementComparisonConfig();
+    if (config.dataset_ids.length === 0) {
+      throw new Error("请至少选择一个测试数据集。");
+    }
+    const response = await fetch("/api/management-efficiency/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(config),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) {
+      const failedResults = (result.results || []).filter(
+        (item) => !item.success,
+      );
+      const failureDetail = failedResults
+        .slice(0, 3)
+        .map((item) => {
+          const label = item.dataset_id
+            ? datasetDisplayLabel({ id: item.dataset_id })
+            : "未知数据集";
+          return `${label}：${item.error || "运行失败"}`;
+        })
+        .join("；");
+      throw new Error(
+        result.error
+        || failureDetail
+        || `对比请求失败（HTTP ${response.status}）`
+      );
+    }
+    renderManagementKpis(elements.manualManagementKpis, result.manual);
+    renderManagementKpis(elements.closedManagementKpis, result.closed_loop);
+    renderManagementComparison(result);
+    renderManagementEventCounts(result);
+    renderManagementDatasetResults(result);
+    const firstSuccessfulResult = (result.results || []).find(
+      (item) => item.success
+    );
+    app.managementSelectedResult = firstSuccessfulResult || null;
+    renderManagementGanttComparison(firstSuccessfulResult);
+    renderClosedLoopMethodSummary(result.closed_loop_config || {});
+    renderManagementCallDetails(result);
+    setManagementEfficiencyStatus(
+      `对比完成 · ${result.completed_datasets}/${result.requested_datasets}`
+        + ` · 并行 ${result.parallel_workers}`,
+      result.partial_failure ? "failed" : "finished",
+    );
+  } catch (error) {
+    setManagementEfficiencyStatus("对比失败", "failed");
+    elements.managementCallOutput.textContent = error.message;
+  } finally {
+    app.managementRunning = false;
+    elements.runManagementEfficiencyButton.disabled = false;
+    window.setTimeout(pollManagementEfficiencyProgress, 250);
+  }
+}
+
 function setModelTestTab(tab) {
-  const normalized = ["hls", "lns", "construction", "kg"].includes(tab)
+  const localInferenceKinds = LOCAL_INFERENCE_UI_SPECS.map(
+    (spec) => spec.kind,
+  );
+  const normalized = [
+    "hls",
+    "lns",
+    "construction",
+    "kg",
+    "motor",
+    "screw",
+    ...localInferenceKinds,
+  ].includes(tab)
     ? tab
-    : "anomaly";
+    : "stamping";
   app.activeModelTestTab = normalized;
   const showingHls = normalized === "hls";
   const showingLns = normalized === "lns";
   const showingConstruction = normalized === "construction";
   const showingKg = normalized === "kg";
+  const showingMotor = normalized === "motor";
+  const showingScrew = normalized === "screw";
   const showingAnomaly = normalized === "anomaly";
-  elements.anomalyModelPanel.classList.toggle(
+  elements.anomalyModelPanel?.classList.toggle(
     "hidden",
     !showingAnomaly,
   );
@@ -2902,7 +5249,9 @@ function setModelTestTab(tab) {
     !showingConstruction,
   );
   elements.kgModelPanel?.classList.toggle("hidden", !showingKg);
-  elements.anomalyModelTab.classList.toggle("active", showingAnomaly);
+  elements.motorModelPanel?.classList.toggle("hidden", !showingMotor);
+  elements.screwModelPanel?.classList.toggle("hidden", !showingScrew);
+  elements.anomalyModelTab?.classList.toggle("active", showingAnomaly);
   elements.hlsModelTab.classList.toggle("active", showingHls);
   elements.lnsModelTab.classList.toggle("active", showingLns);
   elements.constructionModelTab.classList.toggle(
@@ -2910,7 +5259,9 @@ function setModelTestTab(tab) {
     showingConstruction,
   );
   elements.kgModelTab?.classList.toggle("active", showingKg);
-  elements.anomalyModelTab.setAttribute(
+  elements.motorModelTab?.classList.toggle("active", showingMotor);
+  elements.screwModelTab?.classList.toggle("active", showingScrew);
+  elements.anomalyModelTab?.setAttribute(
     "aria-selected",
     String(showingAnomaly),
   );
@@ -2927,6 +5278,20 @@ function setModelTestTab(tab) {
     String(showingConstruction),
   );
   elements.kgModelTab?.setAttribute("aria-selected", String(showingKg));
+  elements.motorModelTab?.setAttribute(
+    "aria-selected",
+    String(showingMotor),
+  );
+  elements.screwModelTab?.setAttribute(
+    "aria-selected",
+    String(showingScrew),
+  );
+  for (const spec of LOCAL_INFERENCE_UI_SPECS) {
+    const showing = normalized === spec.kind;
+    spec.panel?.classList.toggle("hidden", !showing);
+    spec.tab?.classList.toggle("active", showing);
+    spec.tab?.setAttribute("aria-selected", String(showing));
+  }
   syncModelTestDatasets();
   setModelTestStatus("等待测试", "idle");
   resetModelTestResult();
@@ -2969,7 +5334,170 @@ function datasetFamily(dataset) {
 }
 
 function constructionMethodDisplayName(method) {
-  return method === "InfluenceAwareConstruct" ? "IAC" : method;
+  return modelTestMethodDisplayName(method);
+}
+
+function modelTestMethodKey(method) {
+  return String(method ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s*[（(]\s*(?:19|20)\d{2}\s*[）)]\s*$/, "");
+}
+
+function modelTestMethodBaseDisplayName(method) {
+  const key = modelTestMethodKey(method);
+  if (key === "influenceawareconstruct" || key === "iac") {
+    return "IAC";
+  }
+  if (key === "drl-lns" || key === "drl_lns") {
+    return "LNS";
+  }
+  if (key === "drl") {
+    return "DRL";
+  }
+  if (key === "hcpga") {
+    return "HCPGA";
+  }
+  if (key === "nco") {
+    return "NCO";
+  }
+  return method;
+}
+
+function modelTestMethodYear(method) {
+  return MODEL_TEST_METHOD_YEARS[modelTestMethodKey(method)] || null;
+}
+
+function modelTestMethodDisplayName(method) {
+  const baseName = modelTestMethodBaseDisplayName(method);
+  const year = modelTestMethodYear(method);
+  return year ? `${baseName}（${year}）` : baseName;
+}
+
+function isOurModelTestMethod(method) {
+  return OUR_MODEL_TEST_METHOD_KEYS.has(modelTestMethodKey(method));
+}
+
+function createOurMethodBadge(text = OUR_MODEL_TEST_METHOD_BADGE) {
+  const badge = document.createElement("span");
+  badge.className = "our-method-badge";
+  badge.textContent = text;
+  return badge;
+}
+
+function createModelTestMethodYearBadge(year) {
+  const badge = document.createElement("span");
+  badge.className = "model-method-year-badge";
+  badge.textContent = String(year);
+  return badge;
+}
+
+function markOurMethodElement(element, method) {
+  const isOurMethod = isOurModelTestMethod(method);
+  element.classList.toggle("our-method-highlight", isOurMethod);
+  return isOurMethod;
+}
+
+function appendModelTestMethodLabel(container, method) {
+  const methodLabel = document.createElement("span");
+  methodLabel.className = "model-method-label";
+  methodLabel.textContent = modelTestMethodBaseDisplayName(method);
+  container.append(methodLabel);
+  const year = modelTestMethodYear(method);
+  if (year) {
+    container.append(createModelTestMethodYearBadge(year));
+  }
+  markOurMethodElement(container, method);
+  if (isOurModelTestMethod(method)) {
+    container.append(createOurMethodBadge());
+  }
+}
+
+function modelTestMethodSummaryItem(label, method) {
+  const item = {
+    label,
+    value: modelTestMethodDisplayName(method) || "--",
+  };
+  if (isOurModelTestMethod(method)) {
+    item.badge = OUR_MODEL_TEST_METHOD_BADGE;
+    item.highlight = true;
+  }
+  return item;
+}
+
+function localInferenceTestKind(payload) {
+  const testType = String(payload?.test_type || "").trim().toLowerCase();
+  const kind = testType.replace(/_suite$/, "");
+  return kind === "final-assembly" ? "final_assembly" : kind;
+}
+
+function isOurLocalInferenceMethod(kind, method) {
+  const expected = LOCAL_INFERENCE_OUR_METHOD_NAMES[kind];
+  if (!expected) {
+    return false;
+  }
+  const normalize = (value) => String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  return normalize(method).includes(normalize(expected));
+}
+
+function displayModelTestMethodName(value) {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  return JSON.parse(
+    JSON.stringify(value).replaceAll("InfluenceAwareConstruct", "IAC"),
+  );
+}
+
+function renderCheckboxOptions(container, options, selectedValues = []) {
+  const validValues = new Set(options.map(([value]) => String(value)));
+  const initialized = Boolean(
+    container.querySelector("input.option-checkbox"),
+  );
+  const selected = initialized
+    ? selectedCheckboxValues(container).filter(
+      (value) => validValues.has(String(value)),
+    )
+    : selectedValues.filter(
+      (value) => validValues.has(String(value)),
+    );
+  const signature = JSON.stringify([options, selected]);
+  if (container.dataset.checkboxSignature === signature) {
+    return;
+  }
+  container.replaceChildren();
+  const selectedSet = new Set(selected.map(String));
+  for (const [value, label] of options) {
+    const option = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = value;
+    checkbox.className = "option-checkbox";
+    checkbox.checked = selectedSet.has(String(value));
+    const text = document.createElement("span");
+    text.className = "model-method-option-label";
+    text.textContent = label;
+    const isOurMethod = isOurModelTestMethod(value);
+    const year = modelTestMethodYear(value);
+    option.classList.toggle("our-method-option", isOurMethod);
+    option.append(checkbox, text);
+    if (year) {
+      option.append(createModelTestMethodYearBadge(year));
+    }
+    if (isOurMethod) {
+      option.append(createOurMethodBadge());
+    }
+    container.append(option);
+  }
+  container.dataset.checkboxSignature = signature;
+}
+
+function selectedCheckboxValues(container) {
+  return [...container.querySelectorAll("input.option-checkbox:checked")]
+    .map((checkbox) => checkbox.value);
 }
 
 function syncModelTestDatasets() {
@@ -2996,68 +5524,46 @@ function syncModelTestDatasets() {
       elements.anomalyTestModelArtifact.textContent = error.message;
     });
   }
-  if (elements.hlsTestDatasetSelect.options.length === 0) {
-    const hlsDatasets = app.datasetCatalog.filter(
-      (dataset) => datasetFamily(dataset) === "brandimarte",
-    );
-    const hlsSelectedValue = hlsDatasets.some(
-      (dataset) => dataset.id === elements.datasetSelect.value,
-    )
-      ? elements.datasetSelect.value
-      : hlsDatasets[0]?.id;
-    fillSelectOptions(
-      elements.hlsTestDatasetSelect,
-      hlsDatasets.map((dataset) => ({
-        value: dataset.id,
-        label: datasetDisplayLabel(dataset),
-      })),
-      hlsSelectedValue,
-    );
-  }
-  if (elements.lnsTestDatasetSelect.options.length === 0) {
-    const lnsDatasets = app.datasetCatalog.filter(
-      (dataset) => datasetFamily(dataset) === "barnes",
-    );
-    const lnsSelectedValue = lnsDatasets.some(
-      (dataset) => dataset.id === elements.datasetSelect.value,
-    )
-      ? elements.datasetSelect.value
-      : lnsDatasets[0]?.id;
-    fillSelectOptions(
-      elements.lnsTestDatasetSelect,
-      lnsDatasets.map((dataset) => ({
-        value: dataset.id,
-        label: datasetDisplayLabel(dataset),
-      })),
-      lnsSelectedValue,
-    );
-  }
-  if (elements.constructionTestDatasetSelect.options.length === 0) {
-    const iacDatasets = app.datasetCatalog.filter(
-      (dataset) => datasetFamily(dataset) === "dauzere",
-    );
-    const iacSelectedValue = iacDatasets.some(
-      (dataset) => dataset.id === elements.datasetSelect.value,
-    )
-      ? elements.datasetSelect.value
-      : iacDatasets[0]?.id;
-    fillSelectOptions(
-      elements.constructionTestDatasetSelect,
-      iacDatasets.map((dataset) => ({
-        value: dataset.id,
-        label: datasetDisplayLabel(dataset),
-      })),
-      iacSelectedValue,
-    );
-  }
-  fillSelectOptions(
-    elements.constructionTestMethodSelect,
-    app.constructionMethods.map((method) => ({
-      value: method,
-      label: constructionMethodDisplayName(method),
-    })),
-    elements.constructionTestMethodSelect.value
-      || "InfluenceAwareConstruct",
+  const hlsDatasets = app.datasetCatalog.filter(
+    (dataset) => datasetFamily(dataset) === "brandimarte",
+  );
+  renderCheckboxOptions(
+    elements.hlsTestDatasetOptions,
+    hlsDatasets.map((dataset) => [dataset.id, datasetDisplayLabel(dataset)]),
+    hlsDatasets.length ? [hlsDatasets[0].id] : [],
+  );
+  renderCheckboxOptions(
+    elements.hlsTestMethodOptions,
+    HLS_TEST_METHOD_OPTIONS,
+    ["hls"],
+  );
+
+  const lnsDatasets = app.datasetCatalog.filter(
+    (dataset) => datasetFamily(dataset) === "barnes",
+  );
+  renderCheckboxOptions(
+    elements.lnsTestDatasetOptions,
+    lnsDatasets.map((dataset) => [dataset.id, datasetDisplayLabel(dataset)]),
+    lnsDatasets.length ? [lnsDatasets[0].id] : [],
+  );
+  renderCheckboxOptions(
+    elements.lnsTestMethodOptions,
+    LNS_TEST_METHOD_OPTIONS,
+    ["lns"],
+  );
+
+  const iacDatasets = app.datasetCatalog.filter(
+    (dataset) => datasetFamily(dataset) === "dauzere",
+  );
+  renderCheckboxOptions(
+    elements.constructionDatasetOptions,
+    iacDatasets.map((dataset) => [dataset.id, datasetDisplayLabel(dataset)]),
+    iacDatasets.length ? [iacDatasets[0].id] : [],
+  );
+  renderCheckboxOptions(
+    elements.constructionMethodOptions,
+    IAC_TEST_METHOD_OPTIONS,
+    ["InfluenceAwareConstruct"],
   );
 }
 
@@ -3269,146 +5775,675 @@ async function runAnomalyModelTest() {
   }
 }
 
-async function runHlsModelTest() {
-  const datasetId = elements.hlsTestDatasetSelect.value;
-  const datasetLabel = elements.hlsTestDatasetSelect.selectedOptions[0]
-    ?.textContent || datasetId;
+function renderLocalInferenceResult(payload) {
+  const result = payload.result || {};
+  const predictions = Array.isArray(result.predictions)
+    ? result.predictions
+    : [];
+  const first = predictions[0] || {};
+  const control = first.control || {};
+  const items = [
+    { label: "测试样本", value: `#${reportCaseId(payload)}` },
+    {
+      label: "真实诊断",
+      value: result.true_diagnosis || result.true_label || "--",
+    },
+    {
+      label: "参考案例",
+      value: control.caseID || "--",
+    },
+    {
+      label: "严重等级",
+      value: control.severityGrade || control.referenceGrade || "--",
+    },
+  ];
+  for (const prediction of predictions) {
+    const probability = Number(prediction.score);
+    items.push({
+      label: modelMethodDisplayName(
+        prediction.model_display_name
+        || prediction.model_name
+        || "本地模型",
+      ),
+      value: `${prediction.diagnosis || prediction.label || "--"} · `
+        + `${Number.isFinite(probability)
+          ? `${(probability * 100).toFixed(2)}%`
+          : "--"}`,
+    });
+  }
+  renderModelTestSummary(items);
+  showModelTestResult(payload);
+  elements.modelTestRawDetails.open = false;
+}
+
+function reportCaseId(payload) {
+  return payload.case_id
+    ?? payload.result?.id
+    ?? payload.result?.run_id
+    ?? "--";
+}
+
+async function runLocalInferenceModelTest(kind, config = null) {
+  const motor = !config && kind === "motor";
+  const caseInput = config?.caseInput || (
+    motor ? elements.motorTestCaseId : elements.screwTestCaseId
+  );
+  const modeInput = config
+    ? config.modeSelect
+    : (motor ? elements.motorTestMode : elements.screwTestMode);
+  const impactInput = config
+    ? config.impactSelect
+    : (motor ? elements.motorTestImpact : elements.screwTestImpact);
+  const button = config?.runButton || (
+    motor
+      ? elements.runMotorModelTestButton
+      : elements.runScrewModelTestButton
+  );
+  const label = config?.label || (
+    motor ? "电机异常诊断" : "拧螺丝异常诊断"
+  );
+  const maximum = Number(caseInput.max || (motor ? 768 : 1000));
+  const caseId = Number(caseInput.value);
+  if (
+    !Number.isInteger(caseId)
+    || caseId < 1
+    || caseId > maximum
+  ) {
+    setModelTestStatus("参数无效", "failed");
+    showModelTestResult(
+      `测试样本编号必须是 1–${maximum} 之间的整数。`,
+    );
+    return;
+  }
   resetModelTestResult();
-  elements.runHlsModelTestButton.disabled = true;
-  setModelTestStatus("HLS 测试中", "running");
+  button.disabled = true;
+  setModelTestStatus(`${label}推理中`, "running");
   showModelTestResult(
-    `正在执行 HLS 调度模型 · ${datasetLabel} ...`,
+    `正在加载 ${label} 本地模型并推理样本 #${caseId} ...`,
   );
   try {
-    const response = await fetch("/api/model-test/hls", {
+    const body = {
+      case_id: caseId,
+    };
+    if (modeInput) {
+      body.mode = modeInput.value || "control";
+    }
+    if (impactInput) {
+      body.impact = impactInput.value || null;
+    }
+    const response = await fetch(`/api/model-test/${kind}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        dataset_id: datasetId,
-        seed: Number(elements.hlsTestSeed.value || 0),
-        total_time_seconds: Number(elements.hlsTestTime.value || 20),
-        search_mode: Number(elements.hlsTestSearchMode.value || 0.6),
-        random_strategy: Number(
-          elements.hlsTestRandomStrategy.value || 0.5
-        ),
-        max_repeat_count: Number(
-          elements.hlsTestMaxRepeat.value || 1000
-        ),
-        max_iter_count: Number(elements.hlsTestMaxIter.value || 45),
-        population_size: Number(elements.hlsTestPopulation.value || 32),
-        tabu_length: Number(elements.hlsTestTabuLength.value || 30),
-      }),
+      body: JSON.stringify(body),
     });
     const result = await response.json();
     if (!response.ok || !result.success) {
       throw new Error(result.error || `HTTP ${response.status}`);
     }
     setModelTestStatus("测试完成", "finished");
-    showHlsModelResult(result);
+    renderLocalInferenceResult(result);
+  } catch (error) {
+    setModelTestStatus("测试失败", "failed");
+    renderModelTestSummary([]);
+    showModelTestResult(`${label}测试失败：${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderLocalInferenceAccuracyChart(payload) {
+  const methods = payload.result?.methods || [];
+  const kind = localInferenceTestKind(payload);
+  const ourMethodName = LOCAL_INFERENCE_OUR_METHOD_NAMES[kind];
+  const completeDiagnosisMode =
+    payload.result?.metric_mode
+    === "complete_diagnosis_top5_full_coverage";
+  if (!window.echarts || methods.length === 0) {
+    return;
+  }
+  clearLocalInferenceChart();
+  elements.localInferenceVisualization.classList.remove("hidden");
+  elements.localInferenceChartTitle.replaceChildren(
+    document.createTextNode(
+      `${payload.model_name || ourMethodName || "本地模型"} · `
+      + (completeDiagnosisMode
+        ? "完整诊断与 Top5 全覆盖"
+        : "完整测试集准确率"),
+    ),
+  );
+  if (ourMethodName) {
+    elements.localInferenceChartTitle.append(createOurMethodBadge());
+  }
+  const methodNames = methods.map((item) => (
+    item.display_name || item.name || "模型"
+  ));
+  const labels = methodNames.map(modelMethodDisplayName);
+  const ourMethodFlags = methodNames.map((name) => (
+    isOurLocalInferenceMethod(kind, name)
+  ));
+  const top1 = methods.map((item, index) => ({
+    value: Number(
+      completeDiagnosisMode
+        ? item.diagnosis_accuracy
+        : item.top1_accuracy || 0
+    ),
+    itemStyle: {
+      color: item.passed ? "#32cfc4" : "#4a9fff",
+      borderColor: ourMethodFlags[index] ? "#a96500" : "transparent",
+      borderWidth: ourMethodFlags[index] ? 4 : 0,
+    },
+  }));
+  const top5 = methods.map((item, index) => ({
+    value: Number(
+      completeDiagnosisMode
+        ? item.top5_full_coverage
+        : item.top5_accuracy || 0
+    ),
+    itemStyle: {
+      color: item.passed ? "#75e0a6" : "#8d9eb5",
+      borderColor: ourMethodFlags[index] ? "#a96500" : "transparent",
+      borderWidth: ourMethodFlags[index] ? 4 : 0,
+    },
+  }));
+  const chart = window.echarts.init(
+    elements.localInferenceAccuracyChart,
+  );
+  app.localInferenceAccuracyChartInstance = chart;
+  chart.setOption({
+    animationDuration: 500,
+    color: ["#32cfc4", "#75e0a6"],
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      backgroundColor: "rgba(255, 255, 255, 0.98)",
+      borderColor: "rgba(8, 127, 140, 0.28)",
+      textStyle: {
+        color: "#17313d",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+      valueFormatter: (value) => `${Number(value).toFixed(2)}%`,
+    },
+    legend: {
+      top: 8,
+      right: 18,
+      textStyle: {
+        color: "#355563",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+      data: completeDiagnosisMode
+        ? ["完整诊断", "Top5 全覆盖"]
+        : ["Top-1", "Top-5"],
+    },
+    grid: {
+      top: 68,
+      right: 30,
+      bottom: 92,
+      left: 68,
+    },
+    xAxis: {
+      type: "category",
+      data: labels,
+      axisLabel: {
+        color: "#355563",
+        interval: 0,
+        fontSize: (11 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+        formatter: (label, index) => (
+          ourMethodFlags[index]
+            ? `{ourMethod|${label}}\n{ourMethodBadge|${OUR_MODEL_TEST_METHOD_BADGE}}`
+            : label
+        ),
+        rich: {
+          ourMethod: {
+            color: "#a96500",
+            fontSize: (11 * MODEL_TEST_CHART_FONT_SCALE),
+            fontWeight: 800,
+            lineHeight: (11 * MODEL_TEST_CHART_FONT_SCALE * 1.35),
+            align: "center",
+          },
+          ourMethodBadge: {
+            color: "#ffffff",
+            backgroundColor: "#a96500",
+            borderRadius: 5,
+            padding: [3, 6],
+            fontSize: (8 * MODEL_TEST_CHART_FONT_SCALE),
+            fontWeight: 800,
+            lineHeight: (10 * MODEL_TEST_CHART_FONT_SCALE),
+            align: "center",
+          },
+        },
+      },
+      axisLine: { lineStyle: { color: "rgba(32,72,92,0.22)" } },
+    },
+    yAxis: {
+      type: "value",
+      min: 0,
+      max: 100,
+      name: "准确率（%）",
+      nameTextStyle: {
+        color: "#355563",
+        fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 700,
+      },
+      axisLabel: {
+        color: "#355563",
+        formatter: "{value}%",
+        fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+        fontWeight: 600,
+      },
+      splitLine: {
+        lineStyle: { color: "rgba(32,72,92,0.10)" },
+      },
+    },
+    series: [
+      {
+        name: completeDiagnosisMode ? "完整诊断" : "Top-1",
+        type: "bar",
+        data: top1,
+        barMaxWidth: 38,
+        itemStyle: { borderRadius: [5, 5, 0, 0] },
+        label: {
+          show: true,
+          position: "top",
+          color: "#17313d",
+          fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+          fontWeight: 700,
+          formatter: ({ value }) => `${Number(value).toFixed(2)}%`,
+        },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed", color: "#f5c451" },
+          label: {
+            color: "#f5c451",
+            position: "insideStartTop",
+            fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+            fontWeight: 700,
+            formatter: completeDiagnosisMode
+              ? "完整诊断目标 75%"
+              : "Top-1 目标 75%",
+          },
+          data: [{ yAxis: 75 }],
+        },
+      },
+      {
+        name: completeDiagnosisMode ? "Top5 全覆盖" : "Top-5",
+        type: "bar",
+        data: top5,
+        barMaxWidth: 38,
+        itemStyle: { borderRadius: [5, 5, 0, 0] },
+        label: {
+          show: true,
+          position: "top",
+          color: "#17313d",
+          fontSize: (10 * MODEL_TEST_CHART_FONT_SCALE),
+          fontWeight: 700,
+          formatter: ({ value }) => `${Number(value).toFixed(2)}%`,
+        },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed", color: "#ff8d76" },
+          label: {
+            color: "#ff8d76",
+            position: "insideStartTop",
+            fontSize: (9 * MODEL_TEST_CHART_FONT_SCALE),
+            fontWeight: 700,
+            formatter: completeDiagnosisMode
+              ? "Top5 全覆盖目标 95%"
+              : "Top-5 目标 95%",
+          },
+          data: [{ yAxis: 95 }],
+        },
+      },
+    ],
+  });
+  chart.resize();
+}
+
+function renderLocalInferenceSuiteResult(payload) {
+  const result = payload.result || {};
+  const methods = Array.isArray(result.methods) ? result.methods : [];
+  const kind = localInferenceTestKind(payload);
+  const completeDiagnosisMode =
+    result.metric_mode === "complete_diagnosis_top5_full_coverage";
+  const items = [
+    {
+      label: "完整测试样本",
+      value: String(result.sample_count ?? "--"),
+    },
+    {
+      label: result.seed_label || "训练种子",
+      value: String(result.seed ?? "--"),
+    },
+    ...(result.condition ? [{
+      label: "测试条件",
+      value: String(result.condition).toUpperCase(),
+    }] : []),
+    {
+      label: "达标目标",
+      metrics: [
+        {
+          label: completeDiagnosisMode ? "完整诊断" : "Top-1",
+          value: `≥${
+            completeDiagnosisMode
+              ? result.targets?.diagnosis_percent ?? 75
+              : result.targets?.top1_percent ?? 75
+          }%`,
+        },
+        {
+          label: completeDiagnosisMode
+            ? "Top5 全覆盖"
+            : "Top-5",
+          value: `≥${
+            completeDiagnosisMode
+              ? result.targets?.top5_full_coverage_percent ?? 95
+              : result.targets?.top5_percent ?? 95
+          }%`,
+        },
+      ],
+    },
+  ];
+  for (const method of methods) {
+    const methodName = method.display_name || method.name || "模型";
+    const methodIsOurs = isOurLocalInferenceMethod(kind, methodName);
+    items.push({
+      label: modelMethodDisplayName(methodName),
+      ...(methodIsOurs ? {
+        badge: OUR_MODEL_TEST_METHOD_BADGE,
+        highlight: true,
+      } : {}),
+      metrics: [
+        {
+          label: completeDiagnosisMode ? "完整诊断" : "Top-1",
+          value: `${Number(
+            completeDiagnosisMode
+              ? method.diagnosis_accuracy
+              : method.top1_accuracy || 0
+          ).toFixed(2)}%`,
+        },
+        {
+          label: completeDiagnosisMode
+            ? "Top5 全覆盖"
+            : "Top-5",
+          value: `${Number(
+            completeDiagnosisMode
+              ? method.top5_full_coverage
+              : method.top5_accuracy || 0
+          ).toFixed(2)}%`,
+        },
+      ],
+      status: {
+        text: method.passed ? "达标" : "未达标",
+        tone: method.passed ? "passed" : "failed",
+      },
+    });
+  }
+  renderModelTestSummary(items);
+  renderLocalInferenceAccuracyChart(payload);
+  showModelTestResult(payload);
+  elements.modelTestRawDetails.open = false;
+}
+
+async function runLocalInferenceSuiteTest(kind, config = null) {
+  const suiteButton = config?.suiteButton || (
+    kind === "motor"
+      ? elements.runMotorSuiteTestButton
+      : elements.runScrewSuiteTestButton
+  );
+  if (!suiteButton) {
+    return;
+  }
+  const singleButton = config?.runButton || (
+    kind === "motor"
+      ? elements.runMotorModelTestButton
+      : elements.runScrewModelTestButton
+  );
+  const label = config?.label || (
+    kind === "motor" ? "电机异常诊断" : "拧螺丝异常诊断"
+  );
+  resetModelTestResult();
+  suiteButton.disabled = true;
+  if (singleButton) {
+    singleButton.disabled = true;
+  }
+  setModelTestStatus("完整集测试中", "running");
+  showModelTestResult(`正在运行 ${label} 完整测试集，请稍候...`);
+  try {
+    const response = await fetch(`/api/model-test/${kind}/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || `HTTP ${response.status}`);
+    }
+    setModelTestStatus("测试完成", "finished");
+    renderLocalInferenceSuiteResult(payload);
+  } catch (error) {
+    setModelTestStatus("测试失败", "failed");
+    renderModelTestSummary([]);
+    showModelTestResult(`${label}完整集测试失败：${error.message}`);
+  } finally {
+    suiteButton.disabled = false;
+    if (singleButton) {
+      singleButton.disabled = false;
+    }
+  }
+}
+
+async function requestModelTestBatch(suite, tasks, label) {
+  const response = await fetch("/api/model-test/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suite, tasks }),
+  });
+  const payload = await response.json();
+  if (!response.ok || !payload.success) {
+    const failureDetails = (payload.results || [])
+      .filter((result) => !result.success)
+      .map((result) => (
+        `${result.method || "未知方法"} / `
+        + `${result.dataset_id || "未知数据集"}：${result.error || "失败"}`
+      ));
+    throw new Error(
+      failureDetails.join("；")
+      || payload.error
+      || `HTTP ${response.status}`,
+    );
+  }
+  const results = (payload.results || []).filter(
+    (result) => result.success,
+  );
+  if (results.length === 0) {
+    throw new Error(`${label}没有返回有效测试结果。`);
+  }
+  if (payload.failed_jobs > 0) {
+    elements.errorBanner.classList.remove("hidden");
+    elements.errorBanner.textContent =
+      `${label}完成 ${payload.completed_jobs} 组，`
+      + `${payload.failed_jobs} 组失败，失败结果已写入完整运行结果。`;
+  }
+  return { payload, results };
+}
+
+async function runHlsModelTest() {
+  const datasetIds = selectedCheckboxValues(elements.hlsTestDatasetOptions);
+  const methods = selectedCheckboxValues(elements.hlsTestMethodOptions);
+  if (datasetIds.length === 0 || methods.length === 0) {
+    setModelTestStatus("参数无效", "failed");
+    showModelTestResult("请至少选择一个方法和一个数据集。");
+    return;
+  }
+  resetModelTestResult();
+  elements.runHlsModelTestButton.disabled = true;
+  setModelTestStatus("批量测试中", "running");
+  showModelTestResult(
+    `正在执行 ${methods.length} 个方法 × ${datasetIds.length} 个数据集 ...`,
+  );
+  try {
+    const tasks = datasetIds.flatMap((datasetId) => (
+      methods.map((method) => ({
+        dataset_id: datasetId,
+        method,
+        options: {
+          seed: Number(elements.hlsTestSeed.value || 0),
+          total_time_seconds: Number(elements.hlsTestTime.value || 60),
+          search_mode: Number(elements.hlsTestSearchMode.value || 0.75),
+          random_strategy: Number(
+            elements.hlsTestRandomStrategy.value || 0.3
+          ),
+          max_repeat_count: Number(
+            elements.hlsTestMaxRepeat.value || 100000
+          ),
+          max_iter_count: method === "nsga2"
+            ? 120
+            : Number(elements.hlsTestMaxIter.value || 200),
+          population_size: method === "nsga2"
+            ? 48
+            : Number(elements.hlsTestPopulation.value || 96),
+          tabu_length: Number(elements.hlsTestTabuLength.value || 60),
+        },
+      }))
+    ));
+    const { payload, results } = await requestModelTestBatch(
+      "hls",
+      tasks,
+      "HLS",
+    );
+    setModelTestStatus(
+      payload.partial_failure
+        ? "部分完成"
+        : `测试完成 · 并行 ${payload.parallel_workers || 1}`,
+      payload.partial_failure ? "failed" : "finished",
+    );
+    showBatchModelTestResult(results, "HLS", payload);
   } catch (error) {
     setModelTestStatus("测试失败", "failed");
     renderModelTestSummary([]);
     clearHlsGantt();
-    showModelTestResult(`HLS 调度模型测试失败：${error.message}`);
+    showModelTestResult(`HLS 批量测试失败：${error.message}`);
   } finally {
     elements.runHlsModelTestButton.disabled = false;
   }
 }
 
 async function runLnsModelTest() {
-  const datasetId = elements.lnsTestDatasetSelect.value;
-  const datasetLabel = elements.lnsTestDatasetSelect.selectedOptions[0]
-    ?.textContent || datasetId;
+  const datasetIds = selectedCheckboxValues(elements.lnsTestDatasetOptions);
+  const methods = selectedCheckboxValues(elements.lnsTestMethodOptions);
   const totalTime = Number(elements.lnsTestTime.value || 60);
-  if (!datasetId) {
+  if (datasetIds.length === 0 || methods.length === 0) {
     setModelTestStatus("参数无效", "failed");
-    showModelTestResult("请选择 LNS 测试数据集。");
+    showModelTestResult("请至少选择一个方法和一个数据集。");
     return;
   }
   resetModelTestResult();
   elements.runLnsModelTestButton.disabled = true;
-  setModelTestStatus("LNS 测试中", "running");
+  setModelTestStatus("批量测试中", "running");
   showModelTestResult(
-    `正在执行 DRL-LNS 调度模型 · ${datasetLabel} · `
-      + `总预算 ${totalTime} 秒 ...`,
+    `正在执行 ${methods.length} 个方法 × ${datasetIds.length} 个数据集 ...`,
   );
   try {
-    const response = await fetch("/api/model-test/lns", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        dataset_id: datasetId,
-        process_id: 1,
-        num_samples: Number(
-          elements.lnsTestNumSamples.value || 2
-        ),
-        seed: Number(elements.lnsTestSeed.value || 42),
-        timeout: totalTime,
-        max_iters: Number(
-          elements.lnsTestMaxIters.value || 2000
-        ),
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok || !result.success) {
-      throw new Error(result.error || `HTTP ${response.status}`);
-    }
-    setModelTestStatus("测试完成", "finished");
-    showLnsModelResult(result);
+    const tasks = datasetIds.flatMap((datasetId) => (
+      methods.map((method) => {
+        const options = {
+          max_iters: Number(elements.lnsTestMaxIters.value || 2000),
+        };
+        if (method === "nco") {
+          options.timeout = Math.max(totalTime, 300);
+          options.num_candidates = 2;
+          options.seed = Number(elements.lnsTestSeed.value || 50);
+        } else {
+          options.timeout = totalTime;
+        }
+        if (method === "lns") {
+          options.num_samples = Number(
+            elements.lnsTestNumSamples.value || 2
+          );
+          options.seed = Number(elements.lnsTestSeed.value || 42);
+        } else if (method === "drl") {
+          options.num_samples = Number(
+            elements.lnsTestNumSamples.value || 1
+          );
+          options.seed = Number(elements.lnsTestSeed.value || 42);
+        } else if (!["fifo_spt", "nco"].includes(method)) {
+          options.seed = Number(elements.lnsTestSeed.value || 42);
+        }
+        return {
+          dataset_id: datasetId,
+          process_id: 1,
+          method,
+          options,
+        };
+      })
+    ));
+    const { payload, results } = await requestModelTestBatch(
+      "lns",
+      tasks,
+      "LNS",
+    );
+    setModelTestStatus(
+      payload.partial_failure
+        ? "部分完成"
+        : `测试完成 · 并行 ${payload.parallel_workers || 1}`,
+      payload.partial_failure ? "failed" : "finished",
+    );
+    showBatchModelTestResult(results, "LNS", payload);
   } catch (error) {
     setModelTestStatus("测试失败", "failed");
     renderModelTestSummary([]);
     clearHlsGantt();
-    showModelTestResult(`LNS 调度模型测试失败：${error.message}`);
+    showModelTestResult(`LNS 批量测试失败：${error.message}`);
   } finally {
     elements.runLnsModelTestButton.disabled = false;
   }
 }
 
 async function runConstructionModelTest() {
-  const datasetId = elements.constructionTestDatasetSelect.value;
+  const datasetIds = selectedCheckboxValues(elements.constructionDatasetOptions);
+  const methods = selectedCheckboxValues(elements.constructionMethodOptions);
   const processId = 1;
-  const method = elements.constructionTestMethodSelect.value
-    || "InfluenceAwareConstruct";
-  const datasetLabel = (
-    elements.constructionTestDatasetSelect.selectedOptions[0]
-      ?.textContent
-    || datasetId
-  );
   const processLabel = "冲压";
-  if (!datasetId) {
+  if (datasetIds.length === 0 || methods.length === 0) {
     setModelTestStatus("参数无效", "failed");
-    showModelTestResult("请选择测试数据集和构造方法。");
+    showModelTestResult("请至少选择一个方法和一个数据集。");
     return;
   }
   resetModelTestResult();
   elements.runConstructionModelTestButton.disabled = true;
-  setModelTestStatus("构造方法测试中", "running");
+  setModelTestStatus("批量测试中", "running");
   showModelTestResult(
-    `正在执行 ${constructionMethodDisplayName(method)} · `
-      + `${datasetLabel} · ${processLabel} ...`,
+    `正在执行 ${methods.length} 个方法 × ${datasetIds.length} 个数据集 ...`,
   );
   try {
-    const response = await fetch("/api/model-test/construction", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const tasks = datasetIds.flatMap((datasetId) => (
+      methods.map((method) => ({
         dataset_id: datasetId,
         process_id: processId,
         method,
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok || !result.success) {
-      throw new Error(result.error || `HTTP ${response.status}`);
-    }
-    setModelTestStatus("测试完成", "finished");
-    showConstructionModelResult(result);
+        options: {},
+      }))
+    ));
+    const { payload, results } = await requestModelTestBatch(
+      "construction",
+      tasks,
+      "IAC",
+    );
+    setModelTestStatus(
+      payload.partial_failure
+        ? "部分完成"
+        : `测试完成 · 并行 ${payload.parallel_workers || 1}`,
+      payload.partial_failure ? "failed" : "finished",
+    );
+    showBatchModelTestResult(results, "IAC", payload);
   } catch (error) {
     setModelTestStatus("测试失败", "failed");
     renderModelTestSummary([]);
     clearHlsGantt();
-    showModelTestResult(`构造方法测试失败：${error.message}`);
+    showModelTestResult(`IAC 批量测试失败：${error.message}`);
   } finally {
     elements.runConstructionModelTestButton.disabled = false;
   }
@@ -3640,7 +6675,7 @@ function ensureLane(machineId) {
   const label = document.createElement("div");
   label.className = "machine-label";
   label.innerHTML = `
-    <strong>M${String(localMachineId).padStart(2, "0")}</strong>
+    <strong>${formatMachineDisplayId(localMachineId)}</strong>
     <span class="machine-status-text"></span>
     <span class="material-alert-badge" hidden>缺料</span>
     <span class="machine-alert-badge" hidden>设备异常</span>
@@ -4046,11 +7081,17 @@ function applyDisplayPercent(percent) {
   root.style.setProperty("--bar-top", `${9 * scale}px`);
   root.style.setProperty("--bar-height", `${54 * scale}px`);
   root.style.setProperty("--bar-line-height", `${52 * scale}px`);
-  root.style.setProperty("--bar-font-size", `${Math.max(8, 11 * scale)}px`);
-  root.style.setProperty("--machine-font-size", `${Math.max(8, 11 * scale)}px`);
+  root.style.setProperty(
+    "--bar-font-size",
+    `${Math.max(8, 11 * scale)  * CHART_FONT_SCALE}px`,
+  );
+  root.style.setProperty(
+    "--machine-font-size",
+    `${Math.max(8, 11 * scale)  * CHART_FONT_SCALE}px`,
+  );
   root.style.setProperty(
     "--pending-font-size",
-    `${Math.max(8, 10 * scale)}px`,
+    `${Math.max(8, 10 * scale)  * CHART_FONT_SCALE}px`,
   );
   root.style.setProperty(
     "--pending-chip-width",
@@ -4112,7 +7153,7 @@ function renderAxis() {
 }
 
 function renderPlayhead() {
-  elements.playhead.style.left = "50%";
+  elements.playhead.style.left = "var(--playhead-position, 50%)";
 }
 
 function refreshBarStates(currentTime) {
@@ -4323,7 +7364,9 @@ function createMachineCard(detection) {
   const title = document.createElement("h3");
   title.textContent =
     `${currentProcessDefinition().name || "当前工艺"} · `
-    + `检测设备 M${detection.machine_id}`;
+    + `检测设备 ${formatMachineDisplayId(
+      Number(detection.machine_id) + 1,
+    )}`;
   const severityBadge = document.createElement("span");
   severityBadge.className = "machine-severity-badge hidden";
   heading.append(title, severityBadge);
@@ -4421,7 +7464,9 @@ function buildDetectionWindows() {
       source: "overview",
     });
   }
-  return detections;
+  return detections.sort(
+    (left, right) => Number(left.machine_id) - Number(right.machine_id),
+  );
 }
 
 function renderDetectionBuffers(error = null) {
@@ -4902,12 +7947,12 @@ function renderMachineDetectionCharts() {
         pageIconColor: "#8ecbd8",
         pageIconInactiveColor: "#415d68",
         pageTextStyle: {
-          color: "#8eaab5",
-          fontSize: Math.max(7, 9 * scale),
+          color: "#526d79",
+          fontSize: Math.max(7, 9 * scale) * CHART_FONT_SCALE,
         },
         textStyle: {
-          color: "#8eaab5",
-          fontSize: Math.max(7, 9 * scale),
+          color: "#526d79",
+          fontSize: Math.max(7, 9 * scale) * CHART_FONT_SCALE,
           width: 72 * scale,
           overflow: "truncate",
         },
@@ -4924,7 +7969,7 @@ function renderMachineDetectionCharts() {
         borderColor: "rgba(120, 178, 194, 0.28)",
         textStyle: {
           color: "#e9f4f7",
-          fontSize: Math.max(7, 10 * scale),
+          fontSize: Math.max(7, 10 * scale) * CHART_FONT_SCALE,
         },
         formatter: (params) => {
           if (!params.length) {
@@ -4967,7 +8012,7 @@ function renderMachineDetectionCharts() {
         axisTick: { show: false },
         axisLabel: {
           color: "#718f9b",
-          fontSize: Math.max(7, 8 * scale),
+          fontSize: Math.max(7, 8 * scale) * CHART_FONT_SCALE,
           interval: 19,
           formatter: (value) => `T${Number(value) - slotCount + 1}`,
         },
@@ -5083,6 +8128,21 @@ function jobGroupKey(job) {
 function createJobRow(job) {
   const row = document.createElement("div");
   row.className = `job-row job-${job.status}`;
+  row.dataset.jobId = String(job.job_id);
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute(
+    "aria-pressed",
+    String(Number(app.selectedJobId) === Number(job.job_id)),
+  );
+  row.setAttribute(
+    "aria-label",
+    `查看作业 J${String(job.job_id).padStart(3, "0")} 详情`,
+  );
+  row.classList.toggle(
+    "selected",
+    Number(app.selectedJobId) === Number(job.job_id),
+  );
 
   const identity = document.createElement("span");
   identity.className = "job-id";
@@ -5148,6 +8208,14 @@ function ensureJobGroup(group) {
   details.addEventListener("toggle", () => {
     if (details.isConnected) {
       app.jobGroupOpen[group.key] = details.open;
+      if (details.open) {
+        app.jobListRefreshPaused = true;
+      } else if (!hasOpenJobGroup()) {
+        app.jobListRefreshPaused = false;
+        window.requestAnimationFrame(() => {
+          renderJobStates(app.jobStates);
+        });
+      }
     }
   });
   elements.jobList.append(details);
@@ -5162,12 +8230,23 @@ function ensureJobGroup(group) {
   return entry;
 }
 
+function hasOpenJobGroup() {
+  return [...app.jobGroups.values()].some(
+    (entry) => entry.details.open,
+  );
+}
+
 function renderJobStates(states) {
   const orderedStates = [...(states || [])].sort(
     (left, right) => left.job_id - right.job_id,
   );
   app.jobStates = orderedStates;
+  if (app.jobListRefreshPaused) {
+    refreshSelectedJobDetail();
+    return;
+  }
   elements.jobCount.textContent = String(orderedStates.length);
+  elements.jobList.querySelector(".empty-state")?.remove();
 
   for (const group of JOB_GROUPS) {
     const groupJobs = orderedStates.filter(
@@ -5204,6 +8283,385 @@ function renderJobStates(states) {
     }
     entry.signature = signature;
   }
+  const selectedJob = orderedStates.find(
+    (job) => Number(job.job_id) === Number(app.selectedJobId),
+  );
+  if (app.selectedJobId !== null && selectedJob === undefined) {
+    app.selectedJobId = null;
+    app.jobDetail = null;
+    resetJobDetailPanel();
+  }
+  refreshSelectedJobDetail();
+}
+
+function resetJobDetailPanel() {
+  setJobDetailExpanded(true);
+  if (elements.jobDetailCaption) {
+    elements.jobDetailCaption.textContent = "点击作业查看";
+  }
+  if (!elements.jobDetailBody) {
+    return;
+  }
+  elements.jobDetailBody.replaceChildren();
+  const empty = document.createElement("div");
+  empty.className = "job-detail-empty";
+  empty.textContent =
+    "在作业明细中选择一个作业，这里将显示订单、进度、工序与设备信息。";
+  elements.jobDetailBody.append(empty);
+}
+
+function setJobListExpanded(expanded) {
+  elements.jobListPanel?.classList.toggle("collapsed", !expanded);
+  elements.jobListToggle?.setAttribute("aria-expanded", String(expanded));
+  syncJobPanelLayout();
+}
+
+function setJobDetailExpanded(expanded) {
+  elements.jobDetailPanel?.classList.toggle("collapsed", !expanded);
+  elements.jobDetailToggle?.setAttribute("aria-expanded", String(expanded));
+  syncJobPanelLayout();
+}
+
+function setOrderListExpanded(expanded) {
+  elements.orderListPanel?.classList.toggle("collapsed", !expanded);
+  elements.orderListToggle?.setAttribute("aria-expanded", String(expanded));
+  syncJobPanelLayout();
+}
+
+function syncJobPanelLayout() {
+  const detailCollapsed =
+    elements.jobDetailPanel?.classList.contains("collapsed");
+  const jobListCollapsed =
+    elements.jobListPanel?.classList.contains("collapsed");
+  const fillOrders = (
+    jobListCollapsed
+    && detailCollapsed
+  );
+  elements.jobPanel?.classList.toggle("orders-fill", Boolean(fillOrders));
+  elements.jobPanel?.classList.toggle(
+    "job-list-fill",
+    Boolean(detailCollapsed && !jobListCollapsed),
+  );
+  elements.jobPanel?.classList.toggle(
+    "job-detail-fill",
+    Boolean(!detailCollapsed && app.selectedJobId !== null),
+  );
+}
+
+function setSelectedJobRow(jobId) {
+  for (const row of elements.jobList.querySelectorAll(".job-row")) {
+    const selected = Number(row.dataset.jobId) === Number(jobId);
+    row.classList.toggle("selected", selected);
+    row.setAttribute("aria-pressed", String(selected));
+  }
+}
+
+function selectJob(jobId) {
+  const normalizedId = Number(jobId);
+  if (!Number.isInteger(normalizedId)) {
+    return;
+  }
+  app.selectedJobId = normalizedId;
+  app.jobDetail = null;
+  app.jobDetailError = null;
+  app.jobDetailLastFetchAt = 0;
+  setOrderListExpanded(false);
+  setJobDetailExpanded(true);
+  setSelectedJobRow(normalizedId);
+  renderJobDetailLoading(normalizedId);
+  void loadJobDetail(normalizedId);
+}
+
+function refreshSelectedJobDetail() {
+  if (
+    app.selectedJobId === null
+    || app.jobDetailLoading
+    || app.status === "idle"
+    || app.status === "preparing"
+  ) {
+    return;
+  }
+  if (
+    performance.now() - app.jobDetailLastFetchAt
+    < JOB_DETAIL_REFRESH_MS
+  ) {
+    return;
+  }
+  void loadJobDetail(app.selectedJobId);
+}
+
+async function loadJobDetail(jobId) {
+  const normalizedId = Number(jobId);
+  if (!Number.isInteger(normalizedId)) {
+    return;
+  }
+  const requestSeq = app.jobDetailRequestSeq + 1;
+  app.jobDetailRequestSeq = requestSeq;
+  app.jobDetailLoading = true;
+  app.jobDetailLastFetchAt = performance.now();
+  try {
+    const response = await fetch(
+      `/api/jobs/${encodeURIComponent(normalizedId)}`,
+      { cache: "no-store" },
+    );
+    const payload = await response.json();
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error || `HTTP ${response.status}`);
+    }
+    if (
+      Number(app.selectedJobId) !== normalizedId
+      || requestSeq !== app.jobDetailRequestSeq
+    ) {
+      return;
+    }
+    app.jobDetail = payload;
+    app.jobDetailError = null;
+    renderJobDetail(payload);
+  } catch (error) {
+    if (
+      Number(app.selectedJobId) !== normalizedId
+      || requestSeq !== app.jobDetailRequestSeq
+    ) {
+      return;
+    }
+    app.jobDetailError = error.message;
+    renderJobDetailError(normalizedId, error.message);
+  } finally {
+    if (requestSeq === app.jobDetailRequestSeq) {
+      app.jobDetailLoading = false;
+    }
+  }
+}
+
+function renderJobDetailLoading(jobId) {
+  if (!elements.jobDetailBody || !elements.jobDetailCaption) {
+    return;
+  }
+  const label = `J${String(jobId).padStart(3, "0")}`;
+  elements.jobDetailCaption.textContent = `${label} · 读取中`;
+  elements.jobDetailBody.replaceChildren();
+  const loading = document.createElement("div");
+  loading.className = "job-detail-empty";
+  loading.textContent = `正在读取 ${label} 的作业信息...`;
+  elements.jobDetailBody.append(loading);
+}
+
+function renderJobDetailError(jobId, message) {
+  if (!elements.jobDetailBody || !elements.jobDetailCaption) {
+    return;
+  }
+  const label = `J${String(jobId).padStart(3, "0")}`;
+  elements.jobDetailCaption.textContent = `${label} · 读取失败`;
+  elements.jobDetailBody.innerHTML = `
+    <div class="job-detail-error">
+      <strong>${escapeHtml(label)} 详情读取失败</strong>
+      <span>${escapeHtml(message || "未知错误")}</span>
+      <button type="button" class="secondary-button job-detail-retry">
+        重新读取
+      </button>
+    </div>
+  `;
+  elements.jobDetailBody
+    .querySelector(".job-detail-retry")
+    ?.addEventListener("click", () => {
+      app.jobDetailLastFetchAt = 0;
+      renderJobDetailLoading(jobId);
+      void loadJobDetail(jobId);
+    });
+}
+
+function jobDetailTime(value) {
+  if (value === null || value === undefined || value === "") {
+    return "--";
+  }
+  return `T+${formatTime(value)}`;
+}
+
+function jobDetailNumber(value, digits = 1) {
+  const numericValue = Number(value);
+  return Number.isFinite(numericValue)
+    ? numericValue.toFixed(digits)
+    : "--";
+}
+
+function jobOperationName(operation) {
+  if (!operation) {
+    return "--";
+  }
+  const stageOperation = operation.stage_operation_id;
+  const index = Number.isFinite(Number(stageOperation))
+    ? Number(stageOperation)
+    : Number(operation.operation_id);
+  return `O${index}`;
+}
+
+function jobMachineName(machineId) {
+  return machineId === null || machineId === undefined
+    ? "--"
+    : `M${machineId}`;
+}
+
+function jobDetailEventDescription(event) {
+  const parts = [];
+  if (event.operation_id !== undefined && event.operation_id !== null) {
+    parts.push(jobOperationName(event));
+  }
+  if (event.machine_id !== undefined && event.machine_id !== null) {
+    parts.push(jobMachineName(event.machine_id));
+  }
+  if (event.anomaly_type) {
+    parts.push(event.anomaly_type);
+  }
+  if (event.disposal_method) {
+    parts.push(DISPOSAL_METHOD_TEXT[event.disposal_method] || event.disposal_method);
+  }
+  return parts.length > 0 ? parts.join(" · ") : event.type;
+}
+
+function renderJobDetail(payload) {
+  if (!elements.jobDetailBody || !elements.jobDetailCaption) {
+    return;
+  }
+  const job = payload.job || {};
+  const order = payload.order;
+  const currentOperation = payload.current_operation;
+  const operations = payload.operations || [];
+  const relatedMachines = payload.related_machines || [];
+  const events = payload.events || [];
+  const status = ["processing", "completed", "canceled"].includes(job.status)
+    ? job.status
+    : "processing";
+  const statusText = JOB_STATUS_TEXT[job.status] || job.status || "未知";
+  const label = `J${String(job.job_id).padStart(3, "0")}`;
+  const progress = Math.max(
+    0,
+    Math.min(100, Number(job.progress_percent || 0)),
+  );
+  const stageLabel =
+    job.current_stage_name
+    || PROCESS_ACTIVE_STATUS_TEXT[Number(job.current_stage)]
+    || `工艺 ${job.current_stage || "--"}`;
+  const currentOperationText = currentOperation
+    ? `${jobOperationName(currentOperation)} · ${JOB_OPERATION_STATUS_TEXT[currentOperation.status] || currentOperation.status || "待处理"}`
+    : "全部工序已结束";
+  const machineAlerts = relatedMachines.filter(
+    (machine) => machine.anomaly_type,
+  ).length;
+  const materialEntries = Object.keys(job.material_consumption || {}).length;
+
+  elements.jobDetailCaption.textContent =
+    `${label} · ${statusText} · T+${formatTime(payload.current_time)}`;
+  const operationRows = operations.map((operation) => {
+    const operationStatus = Object.hasOwn(
+      JOB_OPERATION_STATUS_TEXT,
+      operation.status,
+    )
+      ? operation.status
+      : "pending";
+    const actualRange = (
+      operation.actual_start === null
+      || operation.actual_start === undefined
+    )
+      ? jobDetailTime(operation.planned_start)
+      : `${jobDetailTime(operation.actual_start)} → ${jobDetailTime(operation.actual_end)}`;
+    return `
+      <div class="job-detail-operation">
+        <span class="job-detail-operation-id">${escapeHtml(jobOperationName(operation))}</span>
+        <span class="job-detail-operation-stage">${escapeHtml(operation.stage_name || `工艺 ${operation.stage_id}`)}</span>
+        <span class="job-detail-operation-status ${operationStatus}">${escapeHtml(JOB_OPERATION_STATUS_TEXT[operationStatus])}</span>
+        <span class="job-detail-operation-machine">${escapeHtml(jobMachineName(operation.machine_id))}</span>
+        <span class="job-detail-operation-time">${escapeHtml(actualRange)}</span>
+        <span class="job-detail-operation-energy">${jobDetailNumber(operation.processing_energy)} 能耗</span>
+      </div>
+    `;
+  }).join("");
+  const machineChips = relatedMachines.length > 0
+    ? relatedMachines.map((machine) => `
+        <span class="job-detail-machine-chip${machine.anomaly_type ? " alert" : ""}">
+          ${escapeHtml(jobMachineName(machine.machine_id))}
+          <small>${escapeHtml(
+            machine.anomaly_type
+              ? (DISPOSAL_METHOD_TEXT[machine.anomaly_type] || machine.anomaly_type)
+              : (MACHINE_STATUS_TEXT[machine.status] || machine.status || "--"),
+          )}</small>
+        </span>
+      `).join("")
+    : '<span class="job-detail-muted">暂无设备关联</span>';
+  const eventRows = events.length > 0
+    ? events.slice(0, 8).map((event) => `
+        <div class="job-detail-event">
+          <span>${escapeHtml(jobDetailTime(event.timestamp))}</span>
+          <strong>${escapeHtml(EVENT_TEXT[event.type] || event.type || "事件")}</strong>
+          <small>${escapeHtml(jobDetailEventDescription(event))}</small>
+        </div>
+      `).join("")
+    : '<span class="job-detail-muted">该作业暂无运行事件</span>';
+
+  elements.jobDetailBody.innerHTML = `
+    <div class="job-detail-hero">
+      <div>
+        <span class="job-detail-eyebrow">${escapeHtml(order?.order_id || "独立作业")}</span>
+        <strong>${escapeHtml(label)}</strong>
+        <small>${escapeHtml(stageLabel)} · ${escapeHtml(currentOperationText)}</small>
+      </div>
+      <span class="job-detail-status ${status}">${escapeHtml(statusText)}</span>
+    </div>
+    <div class="job-detail-progress">
+      <div>
+        <span>工序进度</span>
+        <strong>${Number(job.completed_operations || 0)} / ${Number(job.operation_count || 0)}</strong>
+      </div>
+      <div class="job-detail-progress-track">
+        <span style="width:${progress}%"></span>
+      </div>
+      <small>${job.remaining_operations || 0} 道待完成 · ${progress.toFixed(1)}%</small>
+    </div>
+    <div class="job-detail-stat-grid">
+      <div><span>优先级</span><strong>${escapeHtml(String(job.priority ?? "--"))}</strong></div>
+      <div><span>交期</span><strong>${escapeHtml(jobDetailTime(job.due_time))}</strong></div>
+      <div><span>计划完成</span><strong>${escapeHtml(jobDetailTime(job.scheduled_end))}</strong></div>
+      <div><span>实际完成</span><strong>${escapeHtml(jobDetailTime(job.completion_time))}</strong></div>
+      <div><span>总能耗</span><strong>${jobDetailNumber(job.total_energy)}</strong></div>
+      <div><span>交付成本</span><strong>${jobDetailNumber(job.delivery_penalty)}</strong></div>
+    </div>
+    <div class="job-detail-current">
+      <div>
+        <span>当前工序</span>
+        <strong>${escapeHtml(currentOperationText)}</strong>
+      </div>
+      <div>
+        <span>加工设备</span>
+        <strong>${escapeHtml(jobMachineName(currentOperation?.machine_id))}</strong>
+      </div>
+      <div>
+        <span>计划时间</span>
+        <strong>${escapeHtml(
+          currentOperation
+            ? `${jobDetailTime(currentOperation.planned_start)} → ${jobDetailTime(currentOperation.planned_end)}`
+            : "--",
+        )}</strong>
+      </div>
+    </div>
+    <section class="job-detail-section">
+      <h3>工序明细 <small>${operations.length} 道</small></h3>
+      <div class="job-detail-operation-list">
+        ${operationRows || '<span class="job-detail-muted">暂无工序</span>'}
+      </div>
+    </section>
+    <section class="job-detail-section">
+      <h3>关联设备 <small>${machineAlerts} 台异常</small></h3>
+      <div class="job-detail-machine-list">${machineChips}</div>
+    </section>
+    <section class="job-detail-section">
+      <h3>订单与事件 <small>${payload.event_count || 0} 条作业事件</small></h3>
+      <div class="job-detail-order-line">
+        <span>${escapeHtml(order?.source || "独立")}</span>
+        <strong>${escapeHtml(order?.order_id || "--")}</strong>
+        <small>提交 ${escapeHtml(jobDetailTime(order?.submitted_at))} · 物料记录 ${materialEntries}</small>
+      </div>
+      <div class="job-detail-event-list">${eventRows}</div>
+    </section>
+  `;
 }
 
 function cancelOptionDetail(job) {
@@ -5443,13 +8901,15 @@ async function confirmCancelJobs() {
   updateCancelSelection();
   elements.confirmCancelJobs.textContent = "取消中...";
   try {
+    const payload = { job_ids: jobIds };
+    if (orderIds.length > 0) {
+      payload.order_ids = orderIds;
+    }
+    payload.process_id = Number(app.activeProcessId);
     const response = await fetch("/api/jobs/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        job_ids: jobIds,
-        order_ids: orderIds,
-      }),
+      body: JSON.stringify(payload),
     });
     const result = await response.json();
     if (!response.ok || !result.success) {
@@ -5459,7 +8919,7 @@ async function confirmCancelJobs() {
   } catch (error) {
     elements.errorBanner.classList.remove("hidden");
     elements.errorBanner.textContent =
-      `批量取消订单失败：${error.message}`;
+      `取消作业或订单失败：${error.message}`;
   } finally {
     app.cancelRequestPending = false;
     elements.confirmCancelJobs.textContent = "确认取消";
@@ -5555,7 +9015,7 @@ function renderPendingQueues(plan, currentTime, force = false) {
     const chipWidth = 78 * (app.displayPercent / 100) + 6;
     const visibleCount = Math.max(
       1,
-      Math.min(8, Math.floor((railWidth - 24) / chipWidth)),
+      Math.min(12, Math.floor((railWidth - 24) / chipWidth)),
     );
     const visibleOperations = pending.slice(0, visibleCount);
     const visibleKeys = visibleOperations.map((operation) =>
@@ -5674,8 +9134,12 @@ function eventDescription(event) {
     return `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / 补充 ${formatMaterialEventMap(added)}`;
   }
   if (event.type === "MachineAnomalyEvent") {
+    const machineLabel = processLocalMachineDisplayId(
+      event.machine_id,
+      event.stage_id,
+    );
     const details = [
-      `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / ${machineAnomalyDisplayName(event.anomaly_type)}`,
+      `${processDisplayName(event.stage_id)} / 设备 ${machineLabel} / ${machineAnomalyDisplayName(event.anomaly_type)}`,
     ];
     const actions = formatAffectedOperationActions(event.affected_operations);
     if (actions) {
@@ -5692,11 +9156,15 @@ function eventDescription(event) {
     return details.join(" / ");
   }
   if (event.type === "MachineRecoveryEvent") {
+    const machineLabel = processLocalMachineDisplayId(
+      event.machine_id,
+      event.stage_id,
+    );
     const duration = event.anomaly_duration ?? event.duration;
     const durationText = Number.isFinite(Number(duration))
       ? ` / 异常时长 ${formatTime(duration)}`
       : "";
-    return `${processDisplayName(event.stage_id)} / 设备 M${event.machine_id} / ${machineAnomalyDisplayName(event.anomaly_type)}${durationText}`
+    return `${processDisplayName(event.stage_id)} / 设备 ${machineLabel} / ${machineAnomalyDisplayName(event.anomaly_type)}${durationText}`
       + (
         event.reoptimization
           ? ` / 触发重调度：${reoptimizationMethodDisplay(
@@ -5760,7 +9228,7 @@ function formatAffectedOperationActions(affectedOperations) {
       return `${label} 由 M${item.original_machine} → M${item.target_machine}`;
     }
     if (item.action === "degraded") {
-      return `${label} 降额延长 ${formatTime(item.delay)}`;
+      return `${label} 降频延长 ${formatTime(item.delay)}`;
     }
     if (item.action === "delayed") {
       return `${label} 在 M${item.target_machine ?? item.machine_id} 延迟 ${formatTime(item.delay)}`;
@@ -5830,9 +9298,10 @@ function buildMachineAnomalyDisposalDetail(event, methodKey, affected) {
       : `触发重调度 ${scheduler}`;
   }
   if (methodKey === "degraded_continue") {
+    const message = "设备降频继续加工，加工时间延长";
     return affected
-      ? `设备降额继续加工，加工时间 ×1.5 · ${affected}`
-      : "设备降额继续加工，加工时间 ×1.5";
+      ? `${message} · ${affected}`
+      : message;
   }
   return affected
     ? `${disposalMethodDisplayText(methodKey)} · ${affected}`
@@ -5934,7 +9403,7 @@ function buildMachineAnomalyEventMarkup(event) {
   const anomalyType = machineAnomalyDisplayName(event.anomaly_type);
   const processName = processDisplayName(event.stage_id);
   const machineLabel = event.machine_id !== undefined
-    ? `M${event.machine_id}`
+    ? processLocalMachineDisplayId(event.machine_id, event.stage_id)
     : "未知设备";
   const affected = formatAffectedOperationActions(event.affected_operations);
   const disposalText = buildMachineAnomalyDisposalDetail(
@@ -5991,7 +9460,8 @@ function addAnomalyEvent(event) {
     empty.remove();
   }
 
-  const row = document.createElement("div");
+  const isMachineAnomaly = event.type === "MachineAnomalyEvent";
+  const row = document.createElement(isMachineAnomaly ? "details" : "div");
   row.className = "event-row";
   if (
     event.type === "MaterialReplenishmentEvent"
@@ -6011,15 +9481,25 @@ function addAnomalyEvent(event) {
       </div>
     `
     : "";
-  if (event.type === "MachineAnomalyEvent") {
+  if (isMachineAnomaly) {
     row.classList.add("machine-anomaly-pipeline-row");
+    row.open = true;
+    const processName = processDisplayName(event.stage_id);
+    const machineLabel = event.machine_id !== undefined
+      ? processLocalMachineDisplayId(event.machine_id, event.stage_id)
+      : "未知设备";
+    const anomalyType = machineAnomalyDisplayName(event.anomaly_type);
     row.innerHTML = `
-      <span class="event-time">T+${formatTime(event.timestamp)}</span>
-      <i class="event-dot"></i>
-      <div class="event-copy">
-        <strong>${escapeHtml(typeLabel)}</strong>
+      <summary class="machine-anomaly-summary">
+        <span class="event-time">T+${formatTime(event.timestamp)}</span>
+        <i class="event-dot"></i>
+        <span class="machine-anomaly-summary-copy">
+          <strong>${escapeHtml(typeLabel)}</strong>
+          <span>${escapeHtml(processName)} / 设备 ${escapeHtml(machineLabel)} / ${escapeHtml(anomalyType)}</span>
+        </span>
+      </summary>
+      <div class="event-copy machine-anomaly-details">
         ${buildMachineAnomalyEventMarkup(event)}
-        ${kgBlockHtml}
       </div>
     `;
   } else {
@@ -6157,7 +9637,7 @@ const REOPTIMIZERS = {
     payload: {
       num_samples: 2,
       seed: 42,
-      timeout: 60,
+      timeout: 30,
     },
   },
   hls: {
@@ -6165,7 +9645,7 @@ const REOPTIMIZERS = {
     label: "HLS",
     buttonLabel: "HLS 重调度",
     busyLabel: "HLS 重调度中...",
-    payload: { seed: 0 },
+    payload: { seed: 0, total_time_seconds: 20 },
   },
   influence_aware: {
     endpoint: "/api/reoptimize/iac",
@@ -6632,6 +10112,7 @@ async function loadDatasets() {
     }
     const result = await response.json();
     app.datasetCatalog = result.datasets || [];
+    populateManagementDatasetOptions();
     elements.datasetSelect.replaceChildren();
     for (const dataset of result.datasets) {
       const option = document.createElement("option");
@@ -6790,6 +10271,7 @@ async function insertJobsManually() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         seed: Math.floor(Math.random() * 1_000_000_000),
+        process_id: Number(app.activeProcessId),
       }),
     });
     const result = await response.json();
@@ -6987,7 +10469,40 @@ function escapeHtml(value) {
 
 renderAxis();
 setStatus("idle");
+setGlobalControlsExpanded(false);
 syncAnomalyHandling({ enabled: false });
+document.addEventListener("click", (event) => {
+  const field = event.target.closest(".model-test-field");
+  if (!field || !field.querySelector(".checkbox-select-all-button")) {
+    return;
+  }
+  if (
+    event.target.closest(".checkbox-select-all-button")
+    || event.target.closest(".model-test-checkbox-list")
+  ) {
+    return;
+  }
+  // Prevent the outer <label> from forwarding title/description clicks to
+  // the first labelable child, which is the select-all button.
+  event.preventDefault();
+}, true);
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".checkbox-select-all-button");
+  if (!button) {
+    return;
+  }
+  const container = document.getElementById(button.dataset.target);
+  if (!container) {
+    return;
+  }
+  const checkboxes = [...container.querySelectorAll("input.option-checkbox")];
+  const allChecked = checkboxes.length > 0
+    && checkboxes.every((checkbox) => checkbox.checked);
+  for (const checkbox of checkboxes) {
+    checkbox.checked = !allChecked;
+  }
+  button.textContent = allChecked ? "全选" : "取消全选";
+});
 elements.scheduleTab.addEventListener(
   "click",
   () => setDashboardTab("schedule"),
@@ -7025,10 +10540,97 @@ elements.modelTestViewButton.addEventListener(
   "click",
   () => setActivePage("model-test"),
 );
-elements.anomalyModelTab.addEventListener(
+elements.managementEfficiencyViewButton.addEventListener(
+  "click",
+  () => setActivePage("management-efficiency"),
+);
+elements.managementOpenDatasets.addEventListener(
+  "click",
+  openManagementDatasetsDialog,
+);
+elements.managementDatasetsDialogClose.addEventListener(
+  "click",
+  () => elements.managementDatasetsDialog.close(),
+);
+elements.managementDatasetsDialogCancel.addEventListener(
+  "click",
+  () => elements.managementDatasetsDialog.close(),
+);
+elements.managementDatasetsDialogConfirm.addEventListener("click", () => {
+  if (app.managementDraftDatasetIds.size === 0) {
+    elements.errorBanner.classList.remove("hidden");
+    elements.errorBanner.textContent = "请至少选择一个测试数据集。";
+    return;
+  }
+  app.managementSelectedDatasetIds = new Set(
+    app.managementDraftDatasetIds
+  );
+  updateManagementDatasetSelectionSummary();
+  elements.managementDatasetsDialog.close();
+});
+elements.managementDatasetSearch.addEventListener(
+  "input",
+  renderManagementDatasetDialogList,
+);
+elements.managementDatasetSelectAll.addEventListener("change", () => {
+  const visibleCheckboxes = [
+    ...elements.managementDatasetsDialogList.querySelectorAll(
+      "input[type='checkbox']"
+    ),
+  ];
+  for (const checkbox of visibleCheckboxes) {
+    checkbox.checked = elements.managementDatasetSelectAll.checked;
+    if (checkbox.checked) {
+      app.managementDraftDatasetIds.add(checkbox.value);
+    } else {
+      app.managementDraftDatasetIds.delete(checkbox.value);
+    }
+  }
+  updateManagementDatasetSelectionSummary();
+  updateManagementDatasetSelectAllState();
+});
+elements.runManagementEfficiencyButton.addEventListener(
+  "click",
+  runManagementEfficiencyComparison,
+);
+for (const select of elements.managementClosedLoopMethodSelects) {
+  select.addEventListener("change", () => {
+    renderClosedLoopMethodSummary(
+      Object.fromEntries(
+        elements.managementClosedLoopMethodSelects.map((item) => [
+          item.dataset.closedLoopMethod,
+          item.value,
+        ])
+      )
+    );
+  });
+}
+elements.anomalyModelTab?.addEventListener(
   "click",
   () => setModelTestTab("anomaly"),
 );
+elements.motorModelTab?.addEventListener(
+  "click",
+  () => setModelTestTab("motor"),
+);
+elements.screwModelTab?.addEventListener(
+  "click",
+  () => setModelTestTab("screw"),
+);
+for (const spec of LOCAL_INFERENCE_UI_SPECS) {
+  spec.tab?.addEventListener(
+    "click",
+    () => setModelTestTab(spec.kind),
+  );
+  spec.runButton?.addEventListener(
+    "click",
+    () => runLocalInferenceModelTest(spec.kind, spec),
+  );
+  spec.suiteButton?.addEventListener(
+    "click",
+    () => runLocalInferenceSuiteTest(spec.kind, spec),
+  );
+}
 elements.hlsModelTab.addEventListener(
   "click",
   () => setModelTestTab("hls"),
@@ -7063,26 +10665,30 @@ elements.runAnomalyModelTestButton.addEventListener(
   "click",
   runAnomalyModelTest,
 );
+elements.runMotorModelTestButton?.addEventListener(
+  "click",
+  () => runLocalInferenceModelTest("motor"),
+);
+elements.runMotorSuiteTestButton?.addEventListener(
+  "click",
+  () => runLocalInferenceSuiteTest("motor"),
+);
+elements.runScrewModelTestButton?.addEventListener(
+  "click",
+  () => runLocalInferenceModelTest("screw"),
+);
+elements.runScrewSuiteTestButton?.addEventListener(
+  "click",
+  () => runLocalInferenceSuiteTest("screw"),
+);
 elements.runHlsModelTestButton.addEventListener(
   "click",
   runHlsModelTest,
 );
-elements.lnsTestDatasetSelect.addEventListener("change", () => {
-  resetModelTestResult();
-  setModelTestStatus("等待测试", "idle");
-});
 elements.runLnsModelTestButton.addEventListener(
   "click",
   runLnsModelTest,
 );
-elements.constructionTestDatasetSelect.addEventListener("change", () => {
-  resetModelTestResult();
-  setModelTestStatus("等待测试", "idle");
-});
-elements.constructionTestMethodSelect.addEventListener("change", () => {
-  resetModelTestResult();
-  setModelTestStatus("等待测试", "idle");
-});
 elements.runConstructionModelTestButton.addEventListener(
   "click",
   runConstructionModelTest,
@@ -7140,12 +10746,50 @@ elements.cancelJobOptions.addEventListener(
   "change",
   updateCancelSelection,
 );
+elements.orderListToggle?.addEventListener("click", () => {
+  const expanded =
+    elements.orderListToggle.getAttribute("aria-expanded") !== "false";
+  setOrderListExpanded(!expanded);
+});
+elements.jobListToggle?.addEventListener("click", () => {
+  const expanded =
+    elements.jobListToggle.getAttribute("aria-expanded") !== "false";
+  setJobListExpanded(!expanded);
+});
+elements.jobDetailToggle?.addEventListener("click", () => {
+  const expanded =
+    elements.jobDetailToggle.getAttribute("aria-expanded") !== "false";
+  setJobDetailExpanded(!expanded);
+});
+elements.jobList.addEventListener("click", (event) => {
+  const row = event.target.closest(".job-row");
+  if (!row || !elements.jobList.contains(row)) {
+    return;
+  }
+  selectJob(row.dataset.jobId);
+});
+elements.jobList.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") {
+    return;
+  }
+  const row = event.target.closest(".job-row");
+  if (!row || !elements.jobList.contains(row)) {
+    return;
+  }
+  event.preventDefault();
+  selectJob(row.dataset.jobId);
+});
 elements.confirmCancelJobs.addEventListener(
   "click",
   confirmCancelJobs,
 );
 elements.pauseButton.addEventListener("click", togglePause);
 elements.stopButton.addEventListener("click", stopSimulation);
+elements.toggleGlobalControls?.addEventListener("click", () => {
+  const expanded =
+    elements.toggleGlobalControls.getAttribute("aria-expanded") === "true";
+  setGlobalControlsExpanded(!expanded);
+});
 elements.reoptimizeButton.addEventListener(
   "click",
   reoptimizeWithSelectedMethod,
@@ -7167,8 +10811,15 @@ elements.speedSelect.addEventListener("change", changeSpeed);
 elements.displaySelect.addEventListener("change", changeDisplayPercent);
 window.addEventListener("resize", () => {
   resizeMachineCharts();
+  resizeManagementGanttCharts();
   resizeHlsGanttChart();
   resizeAnomalyTestCharts();
+  app.localInferenceAccuracyChartInstance?.resize();
+  if (app.batchComparisonCharts.length > 0) {
+    for (const chart of app.batchComparisonCharts) {
+      chart.resize();
+    }
+  }
 });
 elements.timelineBody.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "PageDown") {

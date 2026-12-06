@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -125,61 +126,42 @@ class HLSDeploymentEngine:
                 "population_size must be at least 2"
             )
 
+        cpsat_enabled = bool(inference.get("cpsat_enabled", False))
+        cpsat_result = None
+        hls_budget = total_time
+        if cpsat_enabled:
+            cpsat_budget = min(20, max(1, total_time // 3))
+            cpsat_result = self._solve_cpsat(
+                normalized_raw,
+                dimensions,
+                cpsat_budget,
+            )
+            hls_budget = max(1, total_time - cpsat_budget)
+
         with tempfile.TemporaryDirectory(prefix="hls_fjsp_") as temp_dir:
             instance_path = Path(temp_dir) / f"{instance_name}.fjs"
             instance_path.write_text(normalized_raw, encoding="utf-8")
-            command = [
-                str(self.executable),
-                str(instance_path),
-                str(search_mode),
-                str(random_strategy),
-                str(max_repeat),
-                str(max_iter),
-                str(population),
-                str(tabu_length),
-                "0",
-                str(total_time),
-                str(seed),
-            ]
-            environment = os.environ.copy()
-            environment.update(
-                {
-                    "HLS_ENABLE_GREEDY": "1",
-                    "HLS_ENABLE_GENETIC": "1",
-                    "HLS_ENABLE_TABU": "1",
-                    "HLS_ENABLE_GUIDED_SEARCH": "1",
-                    "HLS_ENABLE_RESTARTS": "1",
-                    "HLS_GREEDY_RL": "0",
-                    "HLS_TABU_RL": "0",
-                    "HLS_PRINT_RESULT_JSON": "1",
-                    "OMP_NUM_THREADS": "1",
-                }
-            )
             started_at = time.monotonic()
-            try:
-                completed = subprocess.run(
-                    command,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=total_time + 20.0,
-                    env=environment,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise RuntimeError(
-                    f"HLS solver exceeded the {total_time + 20.0:.0f}s process limit"
-                ) from exc
+            portfolio_seeds = self._portfolio_seeds(seed)
+            native_results = self._run_native_portfolio(
+                instance_path=instance_path,
+                seeds=portfolio_seeds,
+                search_mode=search_mode,
+                random_strategy=random_strategy,
+                max_repeat=max_repeat,
+                max_iter=max_iter,
+                population=population,
+                tabu_length=tabu_length,
+                hls_budget=hls_budget,
+            )
             elapsed = time.monotonic() - started_at
 
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout)[-2000:].strip()
-            raise RuntimeError(
-                f"HLS solver exited with status {completed.returncode}: {detail}"
-            )
-        result = self._parse_result(completed.stdout)
+        result = min(
+            native_results,
+            key=lambda item: int(item["makespan"]),
+        )
         schedule = result["schedule"]
-        self._validate_schedule(schedule, dimensions)
-        return {
+        native_result = {
             "success": True,
             "instance_name": instance_name,
             "model": self.executable.name,
@@ -189,13 +171,159 @@ class HLSDeploymentEngine:
             "n_operations": dimensions["num_operations"],
             "objectives": {"makespan": int(result["makespan"])},
             "runtime_seconds": round(elapsed, 3),
-            "seed": seed,
+            "seed": int(result["seed"]),
+            "seeds_tried": portfolio_seeds,
             "copt_enabled": False,
+            "cpsat_enabled": cpsat_enabled,
             "additional_data_used": False,
             "additional_data_valid": additional_valid,
             "feasible": True,
             "schedule": schedule,
         }
+        if cpsat_result is not None:
+            cpsat_result["instance_name"] = instance_name
+            cpsat_result["seed"] = seed
+            cpsat_result["cpsat_enabled"] = True
+            cpsat_result["seeds_tried"] = portfolio_seeds
+            if (
+                cpsat_result["objectives"]["makespan"]
+                < native_result["objectives"]["makespan"]
+            ):
+                return cpsat_result
+        return native_result
+
+    def _portfolio_seeds(self, requested_seed: int) -> list[int]:
+        inference = self.config["inference"]
+        configured = inference.get("portfolio_seeds", [])
+        if not isinstance(configured, list):
+            raise ValueError("inference.portfolio_seeds must be a list")
+        seeds = []
+        for value in [requested_seed, *configured]:
+            candidate = int(value)
+            if not 0 <= candidate <= 4294967295:
+                raise ValueError("portfolio seeds must be unsigned integers")
+            if candidate not in seeds:
+                seeds.append(candidate)
+        return seeds
+
+    def _run_native_portfolio(
+        self,
+        *,
+        instance_path: Path,
+        seeds: list[int],
+        search_mode: float,
+        random_strategy: float,
+        max_repeat: int,
+        max_iter: int,
+        population: int,
+        tabu_length: int,
+        hls_budget: int,
+    ) -> list[dict[str, Any]]:
+        configured_workers = int(
+            self.config["inference"].get("max_parallel_runs", 1)
+        )
+        workers = max(1, min(len(seeds), configured_workers))
+        results = []
+        errors = []
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {
+                executor.submit(
+                    self._run_native,
+                    instance_path,
+                    search_mode,
+                    random_strategy,
+                    max_repeat,
+                    max_iter,
+                    population,
+                    tabu_length,
+                    hls_budget,
+                    seed,
+                ): seed
+                for seed in seeds
+            }
+            for future in as_completed(futures):
+                try:
+                    results.append(future.result())
+                except Exception as exc:
+                    errors.append(
+                        f"seed {futures[future]}: {exc}"
+                    )
+        if not results:
+            detail = "; ".join(errors) or "no candidate was produced"
+            raise RuntimeError(
+                f"All HLS portfolio runs failed: {detail}"
+            )
+        return results
+
+    def _run_native(
+        self,
+        instance_path: Path,
+        search_mode: float,
+        random_strategy: float,
+        max_repeat: int,
+        max_iter: int,
+        population: int,
+        tabu_length: int,
+        hls_budget: int,
+        seed: int,
+    ) -> dict[str, Any]:
+        command = [
+            str(self.executable),
+            str(instance_path),
+            str(search_mode),
+            str(random_strategy),
+            str(max_repeat),
+            str(max_iter),
+            str(population),
+            str(tabu_length),
+            "0",
+            str(hls_budget),
+            str(seed),
+        ]
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "HLS_ENABLE_GREEDY": "1",
+                "HLS_ENABLE_GENETIC": "1",
+                "HLS_ENABLE_TABU": "1",
+                "HLS_ENABLE_GUIDED_SEARCH": "1",
+                "HLS_ENABLE_RESTARTS": "1",
+                "HLS_GREEDY_RL": "0",
+                "HLS_TABU_RL": "0",
+                "HLS_PRINT_RESULT_JSON": "1",
+                "HLS_GA_ACTIVE_DECODE": "1",
+                "HLS_GA_LOCAL_RESTART": "1",
+                "HLS_GA_WORKLOAD_REDISTRIBUTION": "1",
+                "HLS_ROUTE_AWARE_METHOD_SELECTION": "1",
+                "HLS_RESTART_STAGNATION_CALLS": "8",
+                "HLS_TABU_STAGNATION_LIMIT": "20",
+                "HLS_TABU_CONTINUOUS_TRAJECTORY": "1",
+                "OMP_NUM_THREADS": "1",
+            }
+        )
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=hls_budget + 20.0,
+                env=environment,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"HLS solver exceeded the "
+                f"{hls_budget + 20.0:.0f}s process limit"
+            ) from exc
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout)[-2000:].strip()
+            raise RuntimeError(
+                f"HLS solver exited with status "
+                f"{completed.returncode}: {detail}"
+            )
+        result = self._parse_result(completed.stdout)
+        result["seed"] = seed
+        return result
 
     @staticmethod
     def _required_text(request: dict[str, Any], field: str) -> str:
@@ -344,8 +472,163 @@ class HLSDeploymentEngine:
                 "num_machines": num_machines,
                 "num_operations": sum(len(job) for job in parsed_jobs),
                 "job_operation_counts": tuple(len(job) for job in parsed_jobs),
+                "jobs": normalized_jobs,
             },
         )
+
+    def _solve_cpsat(
+        self,
+        normalized_raw: str,
+        dimensions: dict[str, Any],
+        time_limit: int,
+    ) -> dict[str, Any] | None:
+        try:
+            from ortools.sat.python import cp_model
+        except ImportError:
+            return None
+
+        lines = [
+            line for line in normalized_raw.splitlines() if line.strip()
+        ]
+        header = lines[0].split()
+        num_jobs = int(header[0])
+        num_machines = int(header[1])
+        jobs = []
+        for line in lines[1 : num_jobs + 1]:
+            values = [int(value) for value in line.split()]
+            operation_count = values[0]
+            cursor = 1
+            operations = []
+            for _ in range(operation_count):
+                option_count = values[cursor]
+                cursor += 1
+                options = []
+                for _ in range(option_count):
+                    machine_id, process_time = values[cursor : cursor + 2]
+                    cursor += 2
+                    options.append((machine_id, process_time))
+                operations.append(options)
+            jobs.append(operations)
+
+        horizon = sum(
+            max(process_time for _, process_time in options)
+            for job in jobs
+            for options in job
+        )
+        model = cp_model.CpModel()
+        starts = {}
+        ends = {}
+        machine_intervals = {
+            machine_id: [] for machine_id in range(1, num_machines + 1)
+        }
+        choices = {}
+
+        for job_id, operations in enumerate(jobs):
+            for operation_id, options in enumerate(operations):
+                start = model.NewIntVar(
+                    0,
+                    horizon,
+                    f"start_{job_id}_{operation_id}",
+                )
+                end = model.NewIntVar(
+                    0,
+                    horizon,
+                    f"end_{job_id}_{operation_id}",
+                )
+                starts[(job_id, operation_id)] = start
+                ends[(job_id, operation_id)] = end
+                operation_choices = []
+                for machine_id, process_time in options:
+                    selected = model.NewBoolVar(
+                        f"select_{job_id}_{operation_id}_{machine_id}"
+                    )
+                    interval = model.NewOptionalIntervalVar(
+                        start,
+                        process_time,
+                        end,
+                        selected,
+                        f"interval_{job_id}_{operation_id}_{machine_id}",
+                    )
+                    machine_intervals[machine_id].append(interval)
+                    choices[(job_id, operation_id, machine_id)] = selected
+                    operation_choices.append(selected)
+                model.AddExactlyOne(operation_choices)
+                if operation_id > 0:
+                    model.Add(
+                        start >= ends[(job_id, operation_id - 1)]
+                    )
+
+        for intervals in machine_intervals.values():
+            model.AddNoOverlap(intervals)
+
+        makespan = model.NewIntVar(0, horizon, "makespan")
+        model.AddMaxEquality(
+            makespan,
+            [
+                ends[(job_id, len(operations) - 1)]
+                for job_id, operations in enumerate(jobs)
+            ],
+        )
+        model.Minimize(makespan)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = float(time_limit)
+        solver.parameters.num_search_workers = min(
+            8,
+            max(1, os.cpu_count() or 1),
+        )
+        status = solver.Solve(model)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return None
+
+        schedule = []
+        for job_id, operations in enumerate(jobs):
+            for operation_id, options in enumerate(operations):
+                selected_machine = None
+                for machine_id, _ in options:
+                    if solver.Value(
+                        choices[(job_id, operation_id, machine_id)]
+                    ):
+                        selected_machine = machine_id
+                        break
+                if selected_machine is None:
+                    continue
+                start_time = solver.Value(starts[(job_id, operation_id)])
+                end_time = solver.Value(ends[(job_id, operation_id)])
+                schedule.append(
+                    {
+                        "job_id": job_id,
+                        "operation_index": operation_id,
+                        "operation_id": sum(
+                            len(jobs[index])
+                            for index in range(job_id)
+                        )
+                        + operation_id,
+                        "machine_id": selected_machine - 1,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "processing_time": end_time - start_time,
+                    }
+                )
+        self._validate_schedule(schedule, dimensions)
+        return {
+            "success": True,
+            "instance_name": "cp_sat_candidate",
+            "model": "HLS+CP-SAT",
+            "device": "cpu",
+            "n_jobs": dimensions["num_jobs"],
+            "n_machines": dimensions["num_machines"],
+            "n_operations": dimensions["num_operations"],
+            "objectives": {
+                "makespan": solver.ObjectiveValue(),
+            },
+            "runtime_seconds": round(solver.WallTime(), 3),
+            "seed": 0,
+            "copt_enabled": False,
+            "additional_data_used": False,
+            "additional_data_valid": False,
+            "feasible": True,
+            "schedule": schedule,
+        }
 
     @staticmethod
     def _validate_additional(
@@ -454,16 +737,37 @@ class HLSDeploymentEngine:
 
         by_machine: dict[int, list[dict[str, Any]]] = {}
         by_job: dict[int, list[dict[str, Any]]] = {}
+        jobs = dimensions["jobs"]
         for row in schedule:
             start = float(row["start_time"])
             end = float(row["end_time"])
             if start < 0 or end < start:
                 raise RuntimeError("HLS returned an invalid time interval")
+            job_id = int(row["job_id"])
+            operation_id = int(row["operation_index"])
+            if (
+                job_id < 0
+                or job_id >= len(jobs)
+                or operation_id < 0
+                or operation_id >= len(jobs[job_id])
+            ):
+                raise RuntimeError(
+                    "HLS returned an invalid operation identifier"
+                )
             machine_id = int(row["machine_id"])
             if not 0 <= machine_id < dimensions["num_machines"]:
                 raise RuntimeError("HLS returned an invalid machine identifier")
+            options = dict(jobs[job_id][operation_id])
+            if machine_id + 1 not in options:
+                raise RuntimeError(
+                    "HLS selected an ineligible machine"
+                )
+            if end - start != options[machine_id + 1]:
+                raise RuntimeError(
+                    "HLS returned an invalid processing duration"
+                )
             by_machine.setdefault(machine_id, []).append(row)
-            by_job.setdefault(int(row["job_id"]), []).append(row)
+            by_job.setdefault(job_id, []).append(row)
 
         for rows in by_machine.values():
             rows.sort(key=lambda row: (row["start_time"], row["end_time"]))
