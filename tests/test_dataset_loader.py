@@ -198,7 +198,7 @@ class MultiObjectiveDatasetTest(unittest.TestCase):
             self.raw_path.stem,
         )
         self.assertTrue(
-            default_sources[0]["delivery_cost_file"].endswith(
+            Path(default_sources[0]["delivery_cost_file"]).as_posix().endswith(
                 "delivery_cost/"
                 + self.raw_path.name
             )

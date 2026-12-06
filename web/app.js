@@ -278,6 +278,8 @@ const elements = {
   anomalyFeatureStrip: document.querySelector("#anomaly-feature-strip"),
   anomalyFutureLabels: document.querySelector("#anomaly-future-labels"),
   anomalyFutureSummary: document.querySelector("#anomaly-future-summary"),
+  anomalyFutureTitle: document.querySelector("#anomaly-future-title"),
+  anomalyFutureCaption: document.querySelector("#anomaly-future-caption"),
   anomalyKpiGrid: document.querySelector("#anomaly-kpi-grid"),
   anomalyKeySignalsChart: document.querySelector(
     "#anomaly-key-signals-chart"
@@ -1492,6 +1494,20 @@ function renderAnomalyKpis(result) {
   const nextDelta = summary.next_event_delta;
 
   elements.anomalyKpiGrid.replaceChildren();
+  if (result.model?.protocol === "painting") {
+    const diagnosis = prediction.detail?.top_k?.[0]?.diagnosis;
+    for (const [label, value, detail] of [
+      ["预测类别", prediction.raw_fault_class || "--", diagnosis || "29 类 Top-1"],
+      ["类别置信度", formatAnomalyProbability(probability), "Top-1 类别概率"],
+      ["严重等级", prediction.severity_level || "L0", prediction.severity_name || "正常"],
+      ["当前真值", summary.truth_label_name || "--", "源窗口类别"],
+      ["图谱案例", prediction.case_id || "正常状态", prediction.anomaly_type || "normal"],
+      ["处置时长", String(prediction.recommended_duration ?? 0), "时间步"],
+    ]) {
+      appendAnomalyKpi(label, value, detail, alarm ? "alarm" : "good");
+    }
+    return;
+  }
   appendAnomalyKpi(
     "异常概率",
     formatAnomalyProbability(probability),
@@ -1676,7 +1692,9 @@ function renderAnomalySignalChart(result) {
     elements.anomalyKeySignalsChart.textContent = "信号窗口不可用";
     return;
   }
-  const requested = [
+  const requested = result.model?.protocol === "painting"
+    ? ["TEI", "TEO", "FWC", "kW"]
+    : [
     "TP2",
     "DV_pressure",
     "Oil_temperature",
@@ -1794,6 +1812,15 @@ function renderAnomalySignalChart(result) {
 }
 
 function renderAnomalyFutureLabels(result) {
+  const painting = result.model?.protocol === "painting";
+  elements.anomalyFutureTitle.textContent = painting ? "当前窗口诊断" : "未来故障标签";
+  elements.anomalyFutureCaption.textContent = painting ? "ThermoFlow-Net · 12×40 输入" : "模型预测范围内的逐点真值";
+  if (result.model?.protocol === "painting") {
+    disposeAnomalyChart("anomalyFutureChartInstance");
+    elements.anomalyFutureLabels.textContent = "当前窗口 29 类诊断，结果见类别置信度与图谱案例。";
+    elements.anomalyFutureSummary.textContent = "当前窗口诊断";
+    return;
+  }
   const frames = result.future?.frames || [];
   const summary = result.summary || {};
   if (frames.length === 0 || typeof window.echarts === "undefined") {
@@ -2092,12 +2119,13 @@ function showAnomalyModelResult(payload) {
   elements.anomalyTestVisualization.classList.remove("hidden");
   const input = result.input_parameters || {};
   const prediction = result.predictions?.[0] || result;
+  const painting = result.model?.protocol === "painting";
   elements.anomalyResultContext.textContent =
-    `冲压 · M${input.machine_id ?? prediction.machine_id ?? 0}`
+    `${painting ? "涂装冷水机组" : "冲压"} · M${input.machine_id ?? prediction.machine_id ?? 0}`
     + ` · 有效时间点 T${input.t_effective ?? prediction.t_effective}`
     + ` · P=${formatAnomalyProbability(prediction.probability)}`;
   elements.anomalyContractThreshold.textContent =
-    formatAnomalyProbability(result.model?.threshold);
+    painting ? "29 类 Top-1" : formatAnomalyProbability(result.model?.threshold);
   elements.anomalyTestModelName.textContent =
     result.model?.name || "MetroPT CNN-LSTM";
   elements.anomalyTestModelArtifact.textContent =
@@ -2114,7 +2142,9 @@ function showAnomalyModelResult(payload) {
     ? `部分证据未返回：${errors.map(([name, message]) => (
       `${name}（${message}）`
     )).join("；")}`
-    : "热力图与趋势图使用模型窗口内的原始值计算通道标准分；"
+    : painting
+      ? "热力图与趋势图来自 12×40 冷水机组窗口；类别、置信度、图谱案例与真值来自涂装服务。"
+      : "热力图与趋势图使用模型窗口内的原始值计算通道标准分；"
       + "概率、判定、阈值和真值均直接来自检测服务，测试不会注入设备异常事件。";
   showModelTestResult(payload);
   elements.modelTestRawDetails.open = false;
@@ -4814,7 +4844,7 @@ function renderAnomalyModelContract(meta, context) {
   elements.anomalyContractWindow.textContent =
     contract.window_size ? `${contract.window_size} 点` : "--";
   elements.anomalyContractHorizon.textContent =
-    contract.prediction_horizon
+    meta.protocol === "painting" ? "当前窗口诊断" : contract.prediction_horizon
       ? `${contract.prediction_horizon} 点`
       : "--";
   elements.anomalyContractStride.textContent =
@@ -4824,6 +4854,7 @@ function renderAnomalyModelContract(meta, context) {
   elements.anomalyContractSample.textContent = sample;
   elements.anomalyContractThreshold.textContent = threshold
     ? threshold.toFixed(6)
+    : meta.protocol === "painting" ? "29 类 Top-1"
     : "--";
   elements.anomalyTestModelName.textContent = legacy
     ? "MetroPT CNN-LSTM"
@@ -6903,8 +6934,8 @@ function renderMachineDetectionCharts() {
           prediction.anomaly_score ?? prediction.probability ?? 0
         ).toFixed(4)}`;
     }
-    entry.chartNote.textContent = app.detectionProtocol === "mfddt"
-      ? "折线为电机 8 通道趋势 · 等级来自实时检测模型"
+    entry.chartNote.textContent = app.detectionProtocol !== "legacy"
+      ? `折线为${app.detectionProtocol === "painting" ? "冷水机组 " : ""}${detection.fields?.length || 0} 通道趋势 · 等级来自实时检测模型`
       : "折线为归一化趋势 · 橙色背景为预警区 · 红色背景为故障区";
     const firstTimestamp = detection.timestamps?.[0] ?? "--";
     const lastTimestamp = detection.timestamps?.at(-1) ?? "--";
@@ -7061,7 +7092,7 @@ function renderMachineDetectionCharts() {
               `${field.label}: ${Number(value).toFixed(4)}${field.unit}`,
             );
           }
-          if (app.detectionProtocol === "mfddt") {
+          if (app.detectionProtocol !== "legacy") {
             const currentPrediction = detection.prediction;
             if (currentPrediction) {
               lines.push(

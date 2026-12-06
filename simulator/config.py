@@ -331,10 +331,10 @@ def _validate_config(config):
                 raise ValueError(
                     "detection_data.process_protocols keys must be positive."
                 )
-            if protocol not in {"legacy", "mfddt"}:
+            if protocol not in {"legacy", "mfddt", "painting"}:
                 raise ValueError(
                     "detection_data.process_protocols values must be "
-                    "'legacy' or 'mfddt'."
+                    "'legacy', 'mfddt', or 'painting'."
                 )
         _require_positive_number(
             detection_data,

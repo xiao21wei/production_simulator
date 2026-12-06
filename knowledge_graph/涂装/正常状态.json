@@ -1,0 +1,498 @@
+{
+  "id": "STATE-RP1043-NORMAL",
+  "sourceLabel": "Normal",
+  "modelClassIndex": 0,
+  "isAnomaly": false,
+  "description": "正常标签是台架正常试验状态，不是安全许可或全面质量合格证明。",
+  "monitoringAdvice": "继续依照现场批准的温控、流量、压力、报警和质量检查要求监测；若有独立现场异常证据仍需按相关流程核查。",
+  "entities": [
+    {
+      "id": "STATE-RP1043-NORMAL",
+      "rdf:type": [
+        "NormalOperatingState"
+      ],
+      "attributes": {
+        "displayName": "正常运行",
+        "candidateID": "Normal",
+        "sourceLabel": "Normal",
+        "modelClassIndex": 0,
+        "experimentSeverityLevel": 0,
+        "processStages": [
+          "Painting"
+        ],
+        "status": "LaboratoryNormal_ContinueMonitoring",
+        "actualImpact": null,
+        "severityGrade": null,
+        "description": "正常标签是台架正常试验状态，不是安全许可或全面质量合格证明。"
+      }
+    },
+    {
+      "id": "MASTER_PaintingChiller",
+      "rdf:type": [
+        "Equipment",
+        "ProductionResource"
+      ],
+      "attributes": {
+        "displayName": "涂装工艺循环冷却冷水机组（参考设备）",
+        "businessDomain": "EquipmentTooling",
+        "scope": "用于涂装用冷设备的参考资源，不对应已核实的实际厂站编号"
+      }
+    },
+    {
+      "id": "MASTER_RP1043_PublicArchive",
+      "rdf:type": [
+        "SourceDocument"
+      ],
+      "attributes": {
+        "displayName": "ASHRAE RP-1043 原始数据",
+        "evidenceURI": "https://figshare.com/articles/dataset/Chiller_operation_data_set/28435232?file=52432007",
+        "sourceKind": "LaboratoryDataset"
+      }
+    },
+    {
+      "id": "STATE-RP1043-NORMAL_signal",
+      "rdf:type": [
+        "ManufacturingData",
+        "EvidenceRecord"
+      ],
+      "attributes": {
+        "displayName": "正常状态留出窗口",
+        "sourceRef": "MASTER_RP1043_PublicArchive",
+        "sourceCode": "Normal",
+        "testID": 3,
+        "sourceFile": "normal.xls",
+        "modelTestCaseID": 1
+      }
+    }
+  ],
+  "relations": [
+    {
+      "subject": "STATE-RP1043-NORMAL",
+      "predicate": "observedOn",
+      "object": "MASTER_PaintingChiller"
+    },
+    {
+      "subject": "STATE-RP1043-NORMAL",
+      "predicate": "supportedBy",
+      "object": "STATE-RP1043-NORMAL_signal"
+    },
+    {
+      "subject": "STATE-RP1043-NORMAL_signal",
+      "predicate": "sampledFrom",
+      "object": "MASTER_RP1043_PublicArchive"
+    }
+  ],
+  "triples": [
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "rdf:type",
+      "o": "NormalOperatingState",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "displayName",
+      "o": "正常运行",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "candidateID",
+      "o": "Normal",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "sourceLabel",
+      "o": "Normal",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "modelClassIndex",
+      "o": 0,
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "experimentSeverityLevel",
+      "o": 0,
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "processStages",
+      "o": "Painting",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "status",
+      "o": "LaboratoryNormal_ContinueMonitoring",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "description",
+      "o": "正常标签是台架正常试验状态，不是安全许可或全面质量合格证明。",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_PaintingChiller",
+      "p": "rdf:type",
+      "o": "Equipment",
+      "o_type": "iri"
+    },
+    {
+      "s": "MASTER_PaintingChiller",
+      "p": "rdf:type",
+      "o": "ProductionResource",
+      "o_type": "iri"
+    },
+    {
+      "s": "MASTER_PaintingChiller",
+      "p": "displayName",
+      "o": "涂装工艺循环冷却冷水机组（参考设备）",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_PaintingChiller",
+      "p": "businessDomain",
+      "o": "EquipmentTooling",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_PaintingChiller",
+      "p": "scope",
+      "o": "用于涂装用冷设备的参考资源，不对应已核实的实际厂站编号",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_RP1043_PublicArchive",
+      "p": "rdf:type",
+      "o": "SourceDocument",
+      "o_type": "iri"
+    },
+    {
+      "s": "MASTER_RP1043_PublicArchive",
+      "p": "displayName",
+      "o": "ASHRAE RP-1043 原始数据",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_RP1043_PublicArchive",
+      "p": "evidenceURI",
+      "o": "https://figshare.com/articles/dataset/Chiller_operation_data_set/28435232?file=52432007",
+      "o_type": "literal"
+    },
+    {
+      "s": "MASTER_RP1043_PublicArchive",
+      "p": "sourceKind",
+      "o": "LaboratoryDataset",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "rdf:type",
+      "o": "ManufacturingData",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "rdf:type",
+      "o": "EvidenceRecord",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "displayName",
+      "o": "正常状态留出窗口",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "sourceRef",
+      "o": "MASTER_RP1043_PublicArchive",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "sourceCode",
+      "o": "Normal",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "testID",
+      "o": 3,
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "sourceFile",
+      "o": "normal.xls",
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "modelTestCaseID",
+      "o": 1,
+      "o_type": "literal"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "observedOn",
+      "o": "MASTER_PaintingChiller",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL",
+      "p": "supportedBy",
+      "o": "STATE-RP1043-NORMAL_signal",
+      "o_type": "iri"
+    },
+    {
+      "s": "STATE-RP1043-NORMAL_signal",
+      "p": "sampledFrom",
+      "o": "MASTER_RP1043_PublicArchive",
+      "o_type": "iri"
+    }
+  ],
+  "evidence": {
+    "label": "Normal",
+    "testID": 3,
+    "selected": {
+      "modelTestCaseID": 1,
+      "sourceFile": "normal.xls",
+      "testID": 3,
+      "window": 0,
+      "rawStart": 576,
+      "rawEndExclusive": 588,
+      "excelRowsInclusive": [
+        578,
+        589
+      ]
+    },
+    "healthyReferences": [
+      {
+        "modelTestCaseID": 1,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      {
+        "modelTestCaseID": 2,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 1,
+        "rawStart": 588,
+        "rawEndExclusive": 600,
+        "excelRowsInclusive": [
+          590,
+          601
+        ]
+      },
+      {
+        "modelTestCaseID": 3,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 2,
+        "rawStart": 600,
+        "rawEndExclusive": 612,
+        "excelRowsInclusive": [
+          602,
+          613
+        ]
+      },
+      {
+        "modelTestCaseID": 4,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 3,
+        "rawStart": 612,
+        "rawEndExclusive": 624,
+        "excelRowsInclusive": [
+          614,
+          625
+        ]
+      }
+    ],
+    "sameFaultReferences": [
+      {
+        "modelTestCaseID": 1,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      {
+        "modelTestCaseID": 2,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 1,
+        "rawStart": 588,
+        "rawEndExclusive": 600,
+        "excelRowsInclusive": [
+          590,
+          601
+        ]
+      },
+      {
+        "modelTestCaseID": 3,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 2,
+        "rawStart": 600,
+        "rawEndExclusive": 612,
+        "excelRowsInclusive": [
+          602,
+          613
+        ]
+      },
+      {
+        "modelTestCaseID": 4,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 3,
+        "rawStart": 612,
+        "rawEndExclusive": 624,
+        "excelRowsInclusive": [
+          614,
+          625
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "metric": "FWC",
+        "name": "冷凝器水流量",
+        "unit": "原始流量单位",
+        "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+        "observed": 268.5,
+        "reference": 268.5750045776367,
+        "deviation": -0.07500457763671875,
+        "normalWindowMedianRange": [
+          268.3000030517578,
+          268.6999969482422
+        ],
+        "sameFaultWindowMedian": 268.5750045776367,
+        "noisyMedian": 268.58082580566406,
+        "criterion": null,
+        "criterionSource": "无经现场批准的阈值；仅健康参照",
+        "observationOrigin": "原始真实台架记录",
+        "noisyOrigin": "+10 dB合成噪声窗口"
+      },
+      {
+        "metric": "FWE",
+        "name": "蒸发器水流量",
+        "unit": "原始流量单位",
+        "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+        "observed": 215.0500030517578,
+        "reference": 214.9000015258789,
+        "deviation": 0.15000152587890625,
+        "normalWindowMedianRange": [
+          214.60000610351562,
+          215.1500015258789
+        ],
+        "sameFaultWindowMedian": 214.9000015258789,
+        "noisyMedian": 217.06002807617188,
+        "criterion": null,
+        "criterionSource": "无经现场批准的阈值；仅健康参照",
+        "observationOrigin": "原始真实台架记录",
+        "noisyOrigin": "+10 dB合成噪声窗口"
+      },
+      {
+        "metric": "TEO",
+        "name": "蒸发器出水温度",
+        "unit": "原始温度单位",
+        "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+        "observed": 50.470001220703125,
+        "reference": 50.40999984741211,
+        "deviation": 0.060001373291015625,
+        "normalWindowMedianRange": [
+          50.349998474121094,
+          50.470001220703125
+        ],
+        "sameFaultWindowMedian": 50.40999984741211,
+        "noisyMedian": 50.766536712646484,
+        "criterion": null,
+        "criterionSource": "无经现场批准的阈值；仅健康参照",
+        "observationOrigin": "原始真实台架记录",
+        "noisyOrigin": "+10 dB合成噪声窗口"
+      },
+      {
+        "metric": "kW",
+        "name": "机组功率",
+        "unit": "kW",
+        "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+        "observed": 42.57500076293945,
+        "reference": 42.5575008392334,
+        "deviation": 0.017499923706054688,
+        "normalWindowMedianRange": [
+          42.53499984741211,
+          42.57500076293945
+        ],
+        "sameFaultWindowMedian": 42.5575008392334,
+        "noisyMedian": 39.291297912597656,
+        "criterion": null,
+        "criterionSource": "无经现场批准的阈值；仅健康参照",
+        "observationOrigin": "原始真实台架记录",
+        "noisyOrigin": "+10 dB合成噪声窗口"
+      }
+    ],
+    "counts": {
+      "train": 60,
+      "validation": 24,
+      "test": 24
+    },
+    "prediction": {
+      "model": "ThermoFlow-Net",
+      "snrDB": 10,
+      "top1": "RL_40",
+      "top1Score": 0.2725132263759151,
+      "top5": [
+        {
+          "label": "RL_40",
+          "score": 0.2725132263759151
+        },
+        {
+          "label": "Normal",
+          "score": 0.2096569677383772
+        },
+        {
+          "label": "FWC_10",
+          "score": 0.1200312765371054
+        },
+        {
+          "label": "RL_20",
+          "score": 0.0780164675584861
+        },
+        {
+          "label": "RL_10",
+          "score": 0.0574159397511476
+        }
+      ],
+      "top1Correct": false,
+      "top5Correct": true,
+      "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+    },
+    "sourceIDs": [
+      "S1",
+      "S2",
+      "S3",
+      "S4"
+    ],
+    "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+  }
+}

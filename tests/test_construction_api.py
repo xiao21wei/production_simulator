@@ -84,7 +84,7 @@ class ConstructionClientTest(unittest.TestCase):
 
         command = run_mock.call_args.args[0]
         self.assertEqual(command[:3], [
-            "/tmp/scheduler",
+            str(Path("/tmp/scheduler")),
             "--construct",
             "MOPNR_EET",
         ])

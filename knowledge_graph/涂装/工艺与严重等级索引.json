@@ -1,5 +1,5 @@
 {
-  "description": "涂装线喷涂压缩空气供给事件分级与管控",
+  "description": "涂装冷却冷水机组参考演练与现场影响分级",
   "processes": {
     "Painting": "涂装"
   },
@@ -27,148 +27,1066 @@
   },
   "matrixApplicable": {
     "Painting": {
-      "L1": 1,
-      "L2": 1,
-      "L3": 1,
+      "L1": 7,
+      "L2": 13,
+      "L3": 7,
       "L4": 1
     }
   },
   "matrixDirectOnly": {
     "Painting": {
-      "L1": 1,
-      "L2": 1,
-      "L3": 1,
+      "L1": 7,
+      "L2": 13,
+      "L3": 7,
       "L4": 1
     }
   },
-  "uniqueCases": 4,
+  "uniqueCases": 28,
+  "normalStates": 1,
+  "modelClasses": 29,
+  "referenceGradeNotice": "参考案例的等级由假设工序影响决定；SL1-SL4是原始台架故障程度，不能自动等同L1-L4。",
   "cases": [
     {
-      "caseID": "CASE-20261113-97001",
-      "name": "压缩空气回路泄漏 · 首件供气准备",
-      "candidateID": "AirLeak_20200418",
-      "sourceLabel": "Air leak",
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97001",
+      "name": "冷凝器水流量降低（FWC_10 · SL1）",
+      "candidateID": "FWC_10",
+      "sourceLabel": "FWC_10",
+      "modelClassIndex": 1,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
       "processStages": [
         "Painting"
       ],
       "processAssignmentKind": "DirectProcess",
-      "processAssignmentBasis": "涂装线喷涂压缩空气供给",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
       "severityGrade": "L1",
       "severityLevel": 1,
-      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
-      "severityAssessmentBasis": "喷涂前供气检查出现偏差，当班车身尚未进喷房",
-      "previousSeverityLevel": 1,
-      "riskPriorityNumber": 4
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 25
     },
     {
-      "caseID": "CASE-20261113-97002",
-      "name": "压缩空气回路泄漏 · 喷涂支路停等",
-      "candidateID": "AirLeak_20200529",
-      "sourceLabel": "Air leak",
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97002",
+      "name": "冷凝器水流量降低（FWC_20 · SL2）",
+      "candidateID": "FWC_20",
+      "sourceLabel": "FWC_20",
+      "modelClassIndex": 2,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
       "processStages": [
         "Painting"
       ],
       "processAssignmentKind": "DirectProcess",
-      "processAssignmentBasis": "涂装线喷涂压缩空气供给",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
       "severityGrade": "L2",
       "severityLevel": 2,
-      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
-      "severityAssessmentBasis": "单个喷涂支路停等，受影响车身仍在当前工位",
-      "previousSeverityLevel": 2,
-      "riskPriorityNumber": 8
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 49
     },
     {
-      "caseID": "CASE-20261113-97003",
-      "name": "压缩空气回路泄漏 · 已喷车身追溯",
-      "candidateID": "AirLeak_20200605",
-      "sourceLabel": "Air leak",
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97003",
+      "name": "冷凝器水流量降低（FWC_30 · SL3）",
+      "candidateID": "FWC_30",
+      "sourceLabel": "FWC_30",
+      "modelClassIndex": 3,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
       "processStages": [
         "Painting"
       ],
       "processAssignmentKind": "DirectProcess",
-      "processAssignmentBasis": "涂装线喷涂压缩空气供给",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 73
+    },
+    {
+      "caseID": "CASE-20261205-97004",
+      "name": "冷凝器水流量降低（FWC_40 · SL4）",
+      "candidateID": "FWC_40",
+      "sourceLabel": "FWC_40",
+      "modelClassIndex": 4,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
       "severityGrade": "L3",
       "severityLevel": 3,
-      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
-      "severityAssessmentBasis": "异常时段内已喷车身已转序，喷涂质量需要追溯",
-      "previousSeverityLevel": 3,
-      "riskPriorityNumber": 12
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 97
     },
     {
-      "caseID": "CASE-20261113-97004",
-      "name": "压缩空气回路泄漏 · 安全切断验证",
-      "candidateID": "AirLeak_20200715",
-      "sourceLabel": "Air leak",
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97005",
+      "name": "蒸发器水流量降低（FWE_10 · SL1）",
+      "candidateID": "FWE_10",
+      "sourceLabel": "FWE_10",
+      "modelClassIndex": 5,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
       "processStages": [
         "Painting"
       ],
       "processAssignmentKind": "DirectProcess",
-      "processAssignmentBasis": "涂装线喷涂压缩空气供给",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 121
+    },
+    {
+      "caseID": "CASE-20261205-97006",
+      "name": "蒸发器水流量降低（FWE_20 · SL2）",
+      "candidateID": "FWE_20",
+      "sourceLabel": "FWE_20",
+      "modelClassIndex": 6,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 137
+    },
+    {
+      "caseID": "CASE-20261205-97007",
+      "name": "蒸发器水流量降低（FWE_30 · SL3）",
+      "candidateID": "FWE_30",
+      "sourceLabel": "FWE_30",
+      "modelClassIndex": 7,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 161
+    },
+    {
+      "caseID": "CASE-20261205-97008",
+      "name": "蒸发器水流量降低（FWE_40 · SL4）",
+      "candidateID": "FWE_40",
+      "sourceLabel": "FWE_40",
+      "modelClassIndex": 8,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 185
+    },
+    {
+      "caseID": "CASE-20261205-97009",
+      "name": "制冷剂泄漏/充注不足（RL_10 · SL1）",
+      "candidateID": "RL_10",
+      "sourceLabel": "RL_10",
+      "modelClassIndex": 9,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 209
+    },
+    {
+      "caseID": "CASE-20261205-97010",
+      "name": "制冷剂泄漏/充注不足（RL_20 · SL2）",
+      "candidateID": "RL_20",
+      "sourceLabel": "RL_20",
+      "modelClassIndex": 10,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 233
+    },
+    {
+      "caseID": "CASE-20261205-97011",
+      "name": "制冷剂泄漏/充注不足（RL_30 · SL3）",
+      "candidateID": "RL_30",
+      "sourceLabel": "RL_30",
+      "modelClassIndex": 11,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 257
+    },
+    {
+      "caseID": "CASE-20261205-97012",
+      "name": "制冷剂泄漏/充注不足（RL_40 · SL4）",
+      "candidateID": "RL_40",
+      "sourceLabel": "RL_40",
+      "modelClassIndex": 12,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
       "severityGrade": "L4",
       "severityLevel": 4,
-      "severityAssessmentMethod": "ProjectSchedulingGrade-v1",
-      "severityAssessmentBasis": "经现场独立功能试验，失气后的安全切断功能未通过验证",
-      "previousSeverityLevel": 4,
-      "riskPriorityNumber": 16
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设现场独立核实制冷剂泄漏相关安全监测、通风或安全联锁功能失效，存在重大潜在后果。该条件不来自RP-1043标签。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 277
+    },
+    {
+      "caseID": "CASE-20261205-97013",
+      "name": "制冷剂过量充注（RO_10 · SL1）",
+      "candidateID": "RO_10",
+      "sourceLabel": "RO_10",
+      "modelClassIndex": 13,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 297
+    },
+    {
+      "caseID": "CASE-20261205-97014",
+      "name": "制冷剂过量充注（RO_20 · SL2）",
+      "candidateID": "RO_20",
+      "sourceLabel": "RO_20",
+      "modelClassIndex": 14,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 321
+    },
+    {
+      "caseID": "CASE-20261205-97015",
+      "name": "制冷剂过量充注（RO_30 · SL3）",
+      "candidateID": "RO_30",
+      "sourceLabel": "RO_30",
+      "modelClassIndex": 15,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 345
+    },
+    {
+      "caseID": "CASE-20261205-97016",
+      "name": "制冷剂过量充注（RO_40 · SL4）",
+      "candidateID": "RO_40",
+      "sourceLabel": "RO_40",
+      "modelClassIndex": 16,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 369
+    },
+    {
+      "caseID": "CASE-20261205-97017",
+      "name": "冷凝器污垢（CF_12 · SL1）",
+      "candidateID": "CF_12",
+      "sourceLabel": "CF_12",
+      "modelClassIndex": 17,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 389
+    },
+    {
+      "caseID": "CASE-20261205-97018",
+      "name": "冷凝器污垢（CF_20 · SL2）",
+      "candidateID": "CF_20",
+      "sourceLabel": "CF_20",
+      "modelClassIndex": 18,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 413
+    },
+    {
+      "caseID": "CASE-20261205-97019",
+      "name": "冷凝器污垢（CF_30 · SL3）",
+      "candidateID": "CF_30",
+      "sourceLabel": "CF_30",
+      "modelClassIndex": 19,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 437
+    },
+    {
+      "caseID": "CASE-20261205-97020",
+      "name": "冷凝器污垢（CF_45 · SL4）",
+      "candidateID": "CF_45",
+      "sourceLabel": "CF_45",
+      "modelClassIndex": 20,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 461
+    },
+    {
+      "caseID": "CASE-20261205-97021",
+      "name": "不凝性气体混入制冷剂（NC_1 · SL1）",
+      "candidateID": "NC_1",
+      "sourceLabel": "NC_1",
+      "modelClassIndex": 21,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 485
+    },
+    {
+      "caseID": "CASE-20261205-97022",
+      "name": "不凝性气体混入制冷剂（NC_2 · SL2）",
+      "candidateID": "NC_2",
+      "sourceLabel": "NC_2",
+      "modelClassIndex": 22,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 509
+    },
+    {
+      "caseID": "CASE-20261205-97023",
+      "name": "不凝性气体混入制冷剂（NC_3 · SL3）",
+      "candidateID": "NC_3",
+      "sourceLabel": "NC_3",
+      "modelClassIndex": 23,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 533
+    },
+    {
+      "caseID": "CASE-20261205-97024",
+      "name": "不凝性气体混入制冷剂（NC_5 · SL4）",
+      "candidateID": "NC_5",
+      "sourceLabel": "NC_5",
+      "modelClassIndex": 24,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 557
+    },
+    {
+      "caseID": "CASE-20261205-97025",
+      "name": "润滑油过量（EO_14 · SL1）",
+      "candidateID": "EO_14",
+      "sourceLabel": "EO_14",
+      "modelClassIndex": 25,
+      "experimentSeverityLevel": 1,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L1",
+      "severityLevel": 1,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 577
+    },
+    {
+      "caseID": "CASE-20261205-97026",
+      "name": "润滑油过量（EO_32 · SL2）",
+      "candidateID": "EO_32",
+      "sourceLabel": "EO_32",
+      "modelClassIndex": 26,
+      "experimentSeverityLevel": 2,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 601
+    },
+    {
+      "caseID": "CASE-20261205-97027",
+      "name": "润滑油过量（EO_50 · SL3）",
+      "candidateID": "EO_50",
+      "sourceLabel": "EO_50",
+      "modelClassIndex": 27,
+      "experimentSeverityLevel": 3,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L2",
+      "severityLevel": 2,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 625
+    },
+    {
+      "caseID": "CASE-20261205-97028",
+      "name": "润滑油过量（EO_68 · SL4）",
+      "candidateID": "EO_68",
+      "sourceLabel": "EO_68",
+      "modelClassIndex": 28,
+      "experimentSeverityLevel": 4,
+      "businessDomain": "EquipmentTooling",
+      "processStages": [
+        "Painting"
+      ],
+      "processAssignmentKind": "DirectProcess",
+      "processAssignmentBasis": "涂装用冷辅助设备（场景映射）",
+      "severityGrade": "L3",
+      "severityLevel": 3,
+      "severityAssessmentMethod": "ProjectSchedulingGrade-v1-ReferenceScenario",
+      "severityAssessmentBasis": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "actualImpact": null,
+      "riskPriorityNumber": null,
+      "referenceOnly": true,
+      "modelTestCaseID": 649
     }
   ],
   "representativeSchedulingScenarios": [
     {
       "processStage": "Painting",
       "severityGrade": "L1",
-      "caseID": "CASE-20261113-97001",
-      "name": "压缩空气回路泄漏 · 首件供气准备",
+      "caseID": "CASE-20261205-97001",
+      "name": "冷凝器水流量降低（FWC_10 · SL1）",
       "assignmentKind": "DirectProcess",
-      "scenarioBindingCondition": "喷涂前供气检查出现偏差，当班车身尚未进喷房。暂缓首件进站，复核供气余量及备用气源可用性。"
+      "scenarioBindingCondition": "暂缓首件或相关任务放行，核实冷却供水状态与工艺准备条件，确认合格并获授权后恢复。",
+      "referenceImpact": "假设喷漆或前处理任务尚未投入，冷却设备点检发现状态偏差，尚无在制车身或质量影响证据。",
+      "impactCode": "preproduction_deviation"
     },
     {
       "processStage": "Painting",
       "severityGrade": "L2",
-      "caseID": "CASE-20261113-97002",
-      "name": "压缩空气回路泄漏 · 喷涂支路停等",
+      "caseID": "CASE-20261205-97002",
+      "name": "冷凝器水流量降低（FWC_20 · SL2）",
       "assignmentKind": "DirectProcess",
-      "scenarioBindingCondition": "单个喷涂支路停等，受影响车身仍在当前工位。隔离该支路，登记工位在制车身并核实相邻支路压力。"
+      "scenarioBindingCondition": "隔离受影响支路及任务，按已批准的备用冷源能力调度，安排局部受控复测。",
+      "referenceImpact": "假设相关冷却支路或本工位暂停，受影响对象可界定，无已转序产品质量影响证据。",
+      "impactCode": "local_hold"
     },
     {
       "processStage": "Painting",
       "severityGrade": "L3",
-      "caseID": "CASE-20261113-97003",
-      "name": "压缩空气回路泄漏 · 已喷车身追溯",
+      "caseID": "CASE-20261205-97004",
+      "name": "冷凝器水流量降低（FWC_40 · SL4）",
       "assignmentKind": "DirectProcess",
-      "scenarioBindingCondition": "异常时段内已喷车身已转序，喷涂质量需要追溯。按车身编号和喷涂时段冻结相关批次，安排膜厚与外观复检。"
+      "scenarioBindingCondition": "冻结相关时段在制任务；按车身号、批次、工位及时间追溯，质量部门复核工艺温度与产品检测后分别放行。",
+      "referenceImpact": "假设冷却能力偏差期间已有在制车身经过关联工序或出现待判定质量风险，需要质量追溯。",
+      "impactCode": "quality_scope"
     },
     {
       "processStage": "Painting",
       "severityGrade": "L4",
-      "caseID": "CASE-20261113-97004",
-      "name": "压缩空气回路泄漏 · 安全切断验证",
+      "caseID": "CASE-20261205-97012",
+      "name": "制冷剂泄漏/充注不足（RL_40 · SL4）",
       "assignmentKind": "DirectProcess",
-      "scenarioBindingCondition": "经现场独立功能试验，失气后的安全切断功能未通过验证。停止相关作业并保持安全隔离，由授权人员验证安全切断后再审批恢复。"
+      "scenarioBindingCondition": "执行现场批准的应急预案，维持安全隔离，不分配受限资源；由获授权专业人员评估并独立确认安全功能恢复后审批复机。",
+      "referenceImpact": "假设现场独立核实制冷剂泄漏相关安全监测、通风或安全联锁功能失效，存在重大潜在后果。该条件不来自RP-1043标签。",
+      "impactCode": "safety_function"
     }
   ],
   "sourceLabelToCases": {
-    "Air leak": [
-      "CASE-20261113-97001",
-      "CASE-20261113-97002",
-      "CASE-20261113-97003",
-      "CASE-20261113-97004"
+    "Normal": [],
+    "FWC_10": [
+      "CASE-20261205-97001"
+    ],
+    "FWC_20": [
+      "CASE-20261205-97002"
+    ],
+    "FWC_30": [
+      "CASE-20261205-97003"
+    ],
+    "FWC_40": [
+      "CASE-20261205-97004"
+    ],
+    "FWE_10": [
+      "CASE-20261205-97005"
+    ],
+    "FWE_20": [
+      "CASE-20261205-97006"
+    ],
+    "FWE_30": [
+      "CASE-20261205-97007"
+    ],
+    "FWE_40": [
+      "CASE-20261205-97008"
+    ],
+    "RL_10": [
+      "CASE-20261205-97009"
+    ],
+    "RL_20": [
+      "CASE-20261205-97010"
+    ],
+    "RL_30": [
+      "CASE-20261205-97011"
+    ],
+    "RL_40": [
+      "CASE-20261205-97012"
+    ],
+    "RO_10": [
+      "CASE-20261205-97013"
+    ],
+    "RO_20": [
+      "CASE-20261205-97014"
+    ],
+    "RO_30": [
+      "CASE-20261205-97015"
+    ],
+    "RO_40": [
+      "CASE-20261205-97016"
+    ],
+    "CF_12": [
+      "CASE-20261205-97017"
+    ],
+    "CF_20": [
+      "CASE-20261205-97018"
+    ],
+    "CF_30": [
+      "CASE-20261205-97019"
+    ],
+    "CF_45": [
+      "CASE-20261205-97020"
+    ],
+    "NC_1": [
+      "CASE-20261205-97021"
+    ],
+    "NC_2": [
+      "CASE-20261205-97022"
+    ],
+    "NC_3": [
+      "CASE-20261205-97023"
+    ],
+    "NC_5": [
+      "CASE-20261205-97024"
+    ],
+    "EO_14": [
+      "CASE-20261205-97025"
+    ],
+    "EO_32": [
+      "CASE-20261205-97026"
+    ],
+    "EO_50": [
+      "CASE-20261205-97027"
+    ],
+    "EO_68": [
+      "CASE-20261205-97028"
     ]
   },
-  "sourceLabelMapping": {
-    "Air leak": {
-      "match": "caseInsensitive",
-      "state": "空气泄漏",
-      "caseIDs": [
-        "CASE-20261113-97001",
-        "CASE-20261113-97002",
-        "CASE-20261113-97003",
-        "CASE-20261113-97004"
-      ],
-      "selection": "现场影响确定等级，按时间窗检索历史实测"
+  "normalState": {
+    "candidateID": "Normal",
+    "stateID": "STATE-RP1043-NORMAL",
+    "file": "正常状态.json"
+  },
+  "modelLabelMapping": [
+    {
+      "modelClassIndex": 0,
+      "candidateID": "Normal",
+      "isAnomaly": false,
+      "caseID": null,
+      "stateID": "STATE-RP1043-NORMAL",
+      "experimentSeverityLevel": 0,
+      "name": "正常运行",
+      "referenceGrade": null
+    },
+    {
+      "modelClassIndex": 1,
+      "candidateID": "FWC_10",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97001",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "冷凝器水流量降低",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 2,
+      "candidateID": "FWC_20",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97002",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "冷凝器水流量降低",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 3,
+      "candidateID": "FWC_30",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97003",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "冷凝器水流量降低",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 4,
+      "candidateID": "FWC_40",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97004",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "冷凝器水流量降低",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 5,
+      "candidateID": "FWE_10",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97005",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "蒸发器水流量降低",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 6,
+      "candidateID": "FWE_20",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97006",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "蒸发器水流量降低",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 7,
+      "candidateID": "FWE_30",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97007",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "蒸发器水流量降低",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 8,
+      "candidateID": "FWE_40",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97008",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "蒸发器水流量降低",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 9,
+      "candidateID": "RL_10",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97009",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "制冷剂泄漏/充注不足",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 10,
+      "candidateID": "RL_20",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97010",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "制冷剂泄漏/充注不足",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 11,
+      "candidateID": "RL_30",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97011",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "制冷剂泄漏/充注不足",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 12,
+      "candidateID": "RL_40",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97012",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "制冷剂泄漏/充注不足",
+      "referenceGrade": "L4"
+    },
+    {
+      "modelClassIndex": 13,
+      "candidateID": "RO_10",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97013",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "制冷剂过量充注",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 14,
+      "candidateID": "RO_20",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97014",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "制冷剂过量充注",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 15,
+      "candidateID": "RO_30",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97015",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "制冷剂过量充注",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 16,
+      "candidateID": "RO_40",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97016",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "制冷剂过量充注",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 17,
+      "candidateID": "CF_12",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97017",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "冷凝器污垢",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 18,
+      "candidateID": "CF_20",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97018",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "冷凝器污垢",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 19,
+      "candidateID": "CF_30",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97019",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "冷凝器污垢",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 20,
+      "candidateID": "CF_45",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97020",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "冷凝器污垢",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 21,
+      "candidateID": "NC_1",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97021",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "不凝性气体混入制冷剂",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 22,
+      "candidateID": "NC_2",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97022",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "不凝性气体混入制冷剂",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 23,
+      "candidateID": "NC_3",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97023",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "不凝性气体混入制冷剂",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 24,
+      "candidateID": "NC_5",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97024",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "不凝性气体混入制冷剂",
+      "referenceGrade": "L3"
+    },
+    {
+      "modelClassIndex": 25,
+      "candidateID": "EO_14",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97025",
+      "stateID": null,
+      "experimentSeverityLevel": 1,
+      "name": "润滑油过量",
+      "referenceGrade": "L1"
+    },
+    {
+      "modelClassIndex": 26,
+      "candidateID": "EO_32",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97026",
+      "stateID": null,
+      "experimentSeverityLevel": 2,
+      "name": "润滑油过量",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 27,
+      "candidateID": "EO_50",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97027",
+      "stateID": null,
+      "experimentSeverityLevel": 3,
+      "name": "润滑油过量",
+      "referenceGrade": "L2"
+    },
+    {
+      "modelClassIndex": 28,
+      "candidateID": "EO_68",
+      "isAnomaly": true,
+      "caseID": "CASE-20261205-97028",
+      "stateID": null,
+      "experimentSeverityLevel": 4,
+      "name": "润滑油过量",
+      "referenceGrade": "L3"
     }
-  }
+  ]
 }

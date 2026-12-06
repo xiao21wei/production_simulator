@@ -1,4 +1,6 @@
 import unittest
+import json
+from pathlib import Path
 
 from knowledge_graph.visualization import build_process_graph
 
@@ -44,6 +46,22 @@ class KnowledgeGraphVisualizationTest(unittest.TestCase):
         self.assertTrue(
             all(edge["relationLabel"] for edge in graph["edges"])
         )
+
+    def test_painting_graph_matches_all_28_model_fault_classes(self):
+        root = Path(__file__).resolve().parents[1] / "knowledge_graph" / "涂装"
+        mapping = json.loads((root / "模型类别映射.json").read_text(encoding="utf-8"))["mapping"]
+        graph = build_process_graph(3)
+        cases = {node["data"]["candidateID"]: node for node in graph["nodes"] if node["type"] == "case"}
+        self.assertEqual(graph["statistics"]["caseCount"], 28)
+        self.assertEqual(graph["statistics"]["severityDistribution"], {"L1": 7, "L2": 13, "L3": 7, "L4": 1})
+        self.assertEqual(set(cases), {item["candidateID"] for item in mapping if item["isAnomaly"]})
+        for item in mapping:
+            if item["isAnomaly"]:
+                case = cases[item["candidateID"]]
+                self.assertEqual(case["data"]["caseID"], item["caseID"])
+                self.assertEqual(case["severityGrade"], item["referenceGrade"])
+        self.assertFalse((root / "Anomalydata" / "Anomalydata-UtilityEnvironment.json").exists())
+        self.assertTrue((root / "Anomalydata" / "Anomalydata-EquipmentTooling.json").is_file())
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import contextmanager
 
 from simulator.anomaly import (
     MACHINE_ANOMALY_DEFAULT_DURATIONS,
@@ -27,6 +28,7 @@ from simulator.reoptimization import (
 from simulator.simulator import Simulator
 from system.schedule import PlannedOperation
 from web_app import (
+    LOCAL_INFERENCE_SPECS,
     DashboardState,
     SimulationManager,
     create_dashboard_server,
@@ -36,6 +38,23 @@ from web_app import (
     serialize_event,
     serialize_plan,
 )
+
+
+@contextmanager
+def packaged_inference_scripts(*kinds):
+    """Provide script files while subprocess execution is mocked by each test."""
+    with tempfile.TemporaryDirectory() as directory:
+        specs = {}
+        for kind in kinds:
+            spec = dict(LOCAL_INFERENCE_SPECS[kind])
+            spec["root"] = Path(directory) / spec["root"].name
+            for field in ("predict_script", "suite_script"):
+                script = spec["root"] / spec[field]
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.touch()
+            specs[kind] = spec
+        with patch.dict(LOCAL_INFERENCE_SPECS, specs):
+            yield
 
 
 class WebAppTest(unittest.TestCase):
@@ -572,7 +591,7 @@ class WebAppTest(unittest.TestCase):
                 ),
                 timeout=5,
             ) as response:
-                javascript = response.read().decode("utf-8")
+                javascript = response.read().decode("utf-8").replace("\r\n", "\n")
                 javascript_cache_control = response.headers.get(
                     "Cache-Control"
                 )
@@ -583,7 +602,7 @@ class WebAppTest(unittest.TestCase):
                 ),
                 timeout=5,
             ) as response:
-                stylesheet = response.read().decode("utf-8")
+                stylesheet = response.read().decode("utf-8").replace("\r\n", "\n")
             with urllib.request.urlopen(
                 (
                     "http://127.0.0.1:"
@@ -591,7 +610,7 @@ class WebAppTest(unittest.TestCase):
                 ),
                 timeout=5,
             ) as response:
-                light_theme = response.read().decode("utf-8")
+                light_theme = response.read().decode("utf-8").replace("\r\n", "\n")
             with urllib.request.urlopen(
                 (
                     "http://127.0.0.1:"
@@ -599,7 +618,7 @@ class WebAppTest(unittest.TestCase):
                 ),
                 timeout=5,
             ) as response:
-                monitor_layout = response.read().decode("utf-8")
+                monitor_layout = response.read().decode("utf-8").replace("\r\n", "\n")
             with urllib.request.urlopen(
                 (
                     "http://127.0.0.1:"
@@ -607,7 +626,7 @@ class WebAppTest(unittest.TestCase):
                 ),
                 timeout=5,
             ) as response:
-                management_stylesheet = response.read().decode("utf-8")
+                management_stylesheet = response.read().decode("utf-8").replace("\r\n", "\n")
         finally:
             server.shutdown()
             server.server_close()
@@ -2115,7 +2134,7 @@ class WebAppTest(unittest.TestCase):
                 stderr="",
             )
 
-        with patch("web_app.subprocess.run", side_effect=fake_run):
+        with packaged_inference_scripts("motor", "screw", "stamping"), patch("web_app.subprocess.run", side_effect=fake_run):
             motor = run_local_inference_case(
                 "motor",
                 1,
@@ -2146,17 +2165,17 @@ class WebAppTest(unittest.TestCase):
         self.assertNotIn("--mode", calls[2][0])
         self.assertNotIn("--impact", calls[2][0])
         self.assertTrue(
-            calls[0][0][1].endswith(
+            Path(calls[0][0][1]).as_posix().endswith(
                 "电机_本地推理/app/run_predict.py"
             )
         )
         self.assertTrue(
-            calls[1][0][1].endswith(
+            Path(calls[1][0][1]).as_posix().endswith(
                 "拧螺丝_本地推理/app/run_predict.py"
             )
         )
         self.assertTrue(
-            calls[2][0][1].endswith(
+            Path(calls[2][0][1]).as_posix().endswith(
                 "冲压液压模型测试包_20261206/run_predict.py"
             )
         )
@@ -2173,7 +2192,7 @@ class WebAppTest(unittest.TestCase):
             ),
             stderr="",
         )
-        with patch("web_app.subprocess.run", return_value=completed) as run:
+        with packaged_inference_scripts("motor"), patch("web_app.subprocess.run", return_value=completed) as run:
             result = run_local_inference_suite("motor")
 
         metrics = result["result"]["methods"]
@@ -2185,7 +2204,7 @@ class WebAppTest(unittest.TestCase):
         self.assertFalse(metrics[0]["passed"])
         self.assertTrue(metrics[1]["passed"])
         self.assertTrue(
-            run.call_args.args[0][1].endswith(
+            Path(run.call_args.args[0][1]).as_posix().endswith(
                 "电机_本地推理/app/run_test.py"
             )
         )
@@ -2221,7 +2240,7 @@ class WebAppTest(unittest.TestCase):
                 stderr="",
             )
 
-        with patch("web_app.subprocess.run", side_effect=fake_run):
+        with packaged_inference_scripts("stamping"), patch("web_app.subprocess.run", side_effect=fake_run):
             result = run_local_inference_suite("stamping")
 
         self.assertEqual(result["test_type"], "stamping_suite")
@@ -2699,6 +2718,40 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertIsNone(manager.simulator)
 
+    def test_painting_model_test_returns_current_classification_window(self):
+        prediction = {
+            "machine_id": 0, "t": 85, "t_effective": 85,
+            "probability": 0.61, "anomaly_score": 0.99,
+            "threshold": None, "is_alarm": True,
+            "raw_fault_class": "FWC_20", "severity_level": "L2",
+            "case_id": "CASE-20261205-97002",
+            "model": {"loaded": True, "device": "cpu"},
+        }
+        provider = SimpleNamespace(
+            protocol="painting",
+            meta=lambda: {
+                "contract": {"window_size": 12, "model_input_shape": [12, 40]},
+                "ml": {"model_name": "ThermoFlow-Net"},
+            },
+            predict_one=lambda *_args: prediction,
+            window=lambda *_args: {"T": 4000, "window": {"data": [[0.0] * 40 for _ in range(12)]}},
+            truth=lambda *_args: {"label": 2, "label_name": "FWC_20"},
+            events=lambda *_args: {"events": [{"start": 80, "end": 90}]},
+        )
+        manager = SimulationManager(config_path=DEFAULT_CONFIG_PATH, speed=5, realtime=False)
+        manager.detection_data_by_process[3] = provider
+        payload = manager.test_anomaly_model(process_id=3, machine_id=0, t=85)
+        result = payload["result"]
+        self.assertEqual(result["model"]["name"], "ThermoFlow-Net")
+        self.assertEqual(result["model"]["protocol"], "painting")
+        self.assertIsNone(result["model"]["threshold"])
+        self.assertEqual(result["summary"]["truth_label_name"], "FWC_20")
+        self.assertEqual(result["input_parameters"]["model_input_shape"], [12, 40])
+        self.assertEqual(result["summary"]["current_event"], {"start": 80, "end": 90})
+        self.assertNotIn("future", result)
+        self.assertNotIn("prediction_horizon", result["input_parameters"])
+        self.assertIsNone(manager.simulator)
+
     def test_detection_sources_are_configured_per_process(self):
         manager = SimulationManager(
             config_path=DEFAULT_CONFIG_PATH,
@@ -2726,6 +2779,7 @@ class WebAppTest(unittest.TestCase):
             manager.detection_data_for_process(3).base_url,
             "http://127.0.0.1:8079",
         )
+        self.assertEqual(manager.detection_data_for_process(3).protocol, "painting")
         self.assertEqual(
             manager.detection_data_for_process(4).base_url,
             "http://127.0.0.1:8080",

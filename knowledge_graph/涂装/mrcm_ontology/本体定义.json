@@ -1,5 +1,5 @@
 {
-  "name": "涂装线喷涂压缩空气供给异常本体",
+  "name": "涂装工艺冷水机组异常知识图谱本体",
   "version": "1.0",
   "namespaces": {
     "core": "urn:casegraph:common:",
@@ -1686,6 +1686,20 @@
       "parentURIs": [
         "urn:casegraph:automotive:class:Entity"
       ]
+    },
+    {
+      "name": "NormalOperatingState",
+      "module": "异常与证据",
+      "parents": [
+        "Entity"
+      ],
+      "definition": "模型分类中的正常状态，不是 AnomalyEvent、现场放行或安全证明。",
+      "identityRule": "由稳定状态ID与来源标签标识。",
+      "uri": "urn:casegraph:automotive:class:NormalOperatingState",
+      "alignment": "automotiveExtension",
+      "parentURIs": [
+        "urn:casegraph:automotive:class:Entity"
+      ]
     }
   ],
   "relations": [
@@ -3344,6 +3358,21 @@
         "ManufacturingTask"
       ],
       "typeExamplesMeaning": "本包实际端点类型提示，不对其他领域施加封闭的domain/range约束。"
+    },
+    {
+      "name": "hasReferenceImpact",
+      "uri": "urn:casegraph:automotive:relation:hasReferenceImpact",
+      "sourceRole": "异常参考案例",
+      "targetRole": "假设影响评估",
+      "definition": "关联参考演练的条件性影响，不能解释成已经发生的现场事实。",
+      "alignment": "automotiveExtension",
+      "sourceTypeExamples": [
+        "AnomalyEvent"
+      ],
+      "targetTypeExamples": [
+        "ImpactAssessment"
+      ],
+      "typeExamplesMeaning": "本包参考场景关系"
     }
   ],
   "attributes": [
@@ -8009,6 +8038,254 @@
         "AnomalyEvent"
       ],
       "definition": "项目评级方法版本。"
+    },
+    {
+      "name": "actualImpact",
+      "uri": "urn:casegraph:automotive:property:actualImpact",
+      "valueTypes": [
+        "null"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly",
+        "ImpactAssessment",
+        "NormalOperatingState"
+      ],
+      "definition": "现场已确认的真实影响；本数据包未知，保留空值。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "comparisonReference",
+      "uri": "urn:casegraph:automotive:property:comparisonReference",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "entityReference",
+      "ownerTypeExamples": [
+        "AnomalyPhenomenon",
+        "ContextObservation"
+      ],
+      "definition": "引用正常对照记录。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "experimentSeverityLevel",
+      "uri": "urn:casegraph:automotive:property:experimentSeverityLevel",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly",
+        "NormalOperatingState"
+      ],
+      "definition": "台架故障等级SL1-SL4（0正常），不等于现场L1-L4。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "modelClassIndex",
+      "uri": "urn:casegraph:automotive:property:modelClassIndex",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly",
+        "NormalOperatingState"
+      ],
+      "definition": "交付模型29类的零基索引。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "modelTestCaseID",
+      "uri": "urn:casegraph:automotive:property:modelTestCaseID",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "固定测试集一基窗口编号，同run_predict --id。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "noisyMedian",
+      "uri": "urn:casegraph:automotive:property:noisyMedian",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyPhenomenon",
+        "ContextObservation"
+      ],
+      "definition": "同一冻结窗口+10 dB合成噪声后指标中位数。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "normalWindowMedianRange",
+      "uri": "urn:casegraph:automotive:property:normalWindowMedianRange",
+      "valueTypes": [
+        "array"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyPhenomenon",
+        "ContextObservation"
+      ],
+      "definition": "同预定工况正常测试窗口的逐窗指标中位数的最小到最大值，非验收阈值。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "occursAtSubsystem",
+      "uri": "urn:casegraph:automotive:property:occursAtSubsystem",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly"
+      ],
+      "definition": "涂装冷水机组参考案例中occursAtSubsystem字段，按其来源和适用范围解释。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "potentialRisk",
+      "uri": "urn:casegraph:automotive:property:potentialRisk",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly"
+      ],
+      "definition": "可能的工艺或设备后果，并非发生记录。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "rawEndExclusive",
+      "uri": "urn:casegraph:automotive:property:rawEndExclusive",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "原始测量数据行结束偏移，不含该行。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "rawStart",
+      "uri": "urn:casegraph:automotive:property:rawStart",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "原始测量数据行零基开始偏移（不含表头）。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "referenceGrade",
+      "uri": "urn:casegraph:automotive:property:referenceGrade",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "ImpactAssessment"
+      ],
+      "definition": "明确假设影响条件下的参考L1-L4。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "referenceWindows",
+      "uri": "urn:casegraph:automotive:property:referenceWindows",
+      "valueTypes": [
+        "array"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "用于统计健康参照的原始窗口索引。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "sameFaultWindowMedian",
+      "uri": "urn:casegraph:automotive:property:sameFaultWindowMedian",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyPhenomenon",
+        "ContextObservation"
+      ],
+      "definition": "同故障同预定工况窗口的逐窗指标中位数再取中位数。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "sourceFile",
+      "uri": "urn:casegraph:automotive:property:sourceFile",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "涂装冷水机组参考案例中sourceFile字段，按其来源和适用范围解释。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "sourceLabel",
+      "uri": "urn:casegraph:automotive:property:sourceLabel",
+      "valueTypes": [
+        "string"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "AnomalyEvent",
+        "HardwareAnomaly",
+        "NormalOperatingState"
+      ],
+      "definition": "原始模型和数据集类别代码。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
+    },
+    {
+      "name": "testID",
+      "uri": "urn:casegraph:automotive:property:testID",
+      "valueTypes": [
+        "number"
+      ],
+      "valueKind": "literal",
+      "ownerTypeExamples": [
+        "EvidenceRecord",
+        "InspectionRecord",
+        "ManufacturingData"
+      ],
+      "definition": "RP-1043预定工况编号。",
+      "referenceConvention": "引用字段由同包实体ID标识；非引用值保留实际语义。"
     }
   ],
   "primaryTypeMapping": {
@@ -8024,43 +8301,272 @@
   },
   "classifications": [
     {
-      "caseID": "CASE-20261113-97001",
-      "title": "压缩空气回路泄漏 · 首件供气准备",
-      "sharedConceptLinks": [],
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97001",
+      "businessDomain": "EquipmentTooling",
       "primaryType": "Hardware",
-      "subType": "PneumaticSupplyAnomaly",
-      "tertiaryType": "PneumaticSupplyLeak"
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWC_10",
+      "title": "冷凝器水流量降低（FWC_10 · SL1）",
+      "sharedConceptLinks": []
     },
     {
-      "caseID": "CASE-20261113-97002",
-      "title": "压缩空气回路泄漏 · 喷涂支路停等",
-      "sharedConceptLinks": [],
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97002",
+      "businessDomain": "EquipmentTooling",
       "primaryType": "Hardware",
-      "subType": "PneumaticSupplyAnomaly",
-      "tertiaryType": "PneumaticSupplyLeak"
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWC_20",
+      "title": "冷凝器水流量降低（FWC_20 · SL2）",
+      "sharedConceptLinks": []
     },
     {
-      "caseID": "CASE-20261113-97003",
-      "title": "压缩空气回路泄漏 · 已喷车身追溯",
-      "sharedConceptLinks": [],
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97003",
+      "businessDomain": "EquipmentTooling",
       "primaryType": "Hardware",
-      "subType": "PneumaticSupplyAnomaly",
-      "tertiaryType": "PneumaticSupplyLeak"
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWC_30",
+      "title": "冷凝器水流量降低（FWC_30 · SL3）",
+      "sharedConceptLinks": []
     },
     {
-      "caseID": "CASE-20261113-97004",
-      "title": "压缩空气回路泄漏 · 安全切断验证",
-      "sharedConceptLinks": [],
-      "businessDomain": "UtilityEnvironment",
+      "caseID": "CASE-20261205-97004",
+      "businessDomain": "EquipmentTooling",
       "primaryType": "Hardware",
-      "subType": "PneumaticSupplyAnomaly",
-      "tertiaryType": "PneumaticSupplyLeak"
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWC_40",
+      "title": "冷凝器水流量降低（FWC_40 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97005",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWE_10",
+      "title": "蒸发器水流量降低（FWE_10 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97006",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWE_20",
+      "title": "蒸发器水流量降低（FWE_20 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97007",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWE_30",
+      "title": "蒸发器水流量降低（FWE_30 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97008",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_FWE_40",
+      "title": "蒸发器水流量降低（FWE_40 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97009",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RL_10",
+      "title": "制冷剂泄漏/充注不足（RL_10 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97010",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RL_20",
+      "title": "制冷剂泄漏/充注不足（RL_20 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97011",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RL_30",
+      "title": "制冷剂泄漏/充注不足（RL_30 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97012",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RL_40",
+      "title": "制冷剂泄漏/充注不足（RL_40 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97013",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RO_10",
+      "title": "制冷剂过量充注（RO_10 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97014",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RO_20",
+      "title": "制冷剂过量充注（RO_20 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97015",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RO_30",
+      "title": "制冷剂过量充注（RO_30 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97016",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_RO_40",
+      "title": "制冷剂过量充注（RO_40 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97017",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_CF_12",
+      "title": "冷凝器污垢（CF_12 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97018",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_CF_20",
+      "title": "冷凝器污垢（CF_20 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97019",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_CF_30",
+      "title": "冷凝器污垢（CF_30 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97020",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_CF_45",
+      "title": "冷凝器污垢（CF_45 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97021",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_NC_1",
+      "title": "不凝性气体混入制冷剂（NC_1 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97022",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_NC_2",
+      "title": "不凝性气体混入制冷剂（NC_2 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97023",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_NC_3",
+      "title": "不凝性气体混入制冷剂（NC_3 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97024",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_NC_5",
+      "title": "不凝性气体混入制冷剂（NC_5 · SL4）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97025",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_EO_14",
+      "title": "润滑油过量（EO_14 · SL1）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97026",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_EO_32",
+      "title": "润滑油过量（EO_32 · SL2）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97027",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_EO_50",
+      "title": "润滑油过量（EO_50 · SL3）",
+      "sharedConceptLinks": []
+    },
+    {
+      "caseID": "CASE-20261205-97028",
+      "businessDomain": "EquipmentTooling",
+      "primaryType": "Hardware",
+      "subType": "ChillerFault",
+      "tertiaryType": "RP1043_EO_68",
+      "title": "润滑油过量（EO_68 · SL4）",
+      "sharedConceptLinks": []
     }
   ],
-  "externalSharedConcepts": [],
+  "externalSharedConcepts": [
+    {
+      "name": "BearingFailure",
+      "uri": "urn:casegraph:common:class:BearingFailure",
+      "role": "faultClassification",
+      "definition": "原库已使用的轴承故障公共概念；本包单一轴承模式作为细分，含轴承的复合模式仅登记相关机制。"
+    },
+    {
+      "name": "AirLeakage",
+      "uri": "urn:casegraph:common:class:AirLeakage",
+      "role": "rootCauseMechanism",
+      "definition": "原库已用于RootCause的空气泄漏机理；不作为本次事件实例ID。"
+    }
+  ],
   "crossEntityRules": [
     "现象的observedOn及evidenceSource必须对应实际对象和记录；初始现象不登记事后修复结果。",
     "实体属性、展平分区及三元组必须一致，关系两端必须存在。",
@@ -8068,7 +8574,11 @@
     "措施执行开始不早于异常开始；执行后反馈与复测时间按阶段排序。",
     "关闭状态仅覆盖所声明的恢复范围；历史产品、原物料或长期事项可保持单独处置。",
     "样本验证不直接改变历史产品放行状态，替换对象不覆盖原对象身份。",
-    "未评价的复发信息保持null；阶段目标评分与整事件修复效果分开解释。"
+    "未评价的复发信息保持null；阶段目标评分与整事件修复效果分开解释。",
+    {
+      "name": "实验与现场分离",
+      "description": "SL故障程度、原始观测、+10dB合成观测、参考场景和已核实现场影响分开；缺少现场证据时不宣布闭环。"
+    }
   ],
   "contextDisplayConvention": {
     "equipment": "展示明确的设备实体，或原库affectedRobots中的机器人实体；系统、计划与配置按本身类型展示。",
@@ -8077,7 +8587,7 @@
     "roleIsNotLocation": "primaryObjectRole是对象角色说明，不用作发生位置。"
   },
   "processSeverityDefinition": {
-    "description": "涂装线喷涂压缩空气供给事件分级与管控",
+    "description": "涂装冷却冷水机组参考演练与现场影响分级",
     "processes": {
       "Painting": "涂装"
     },
@@ -8103,6 +8613,7 @@
         "definition": "关键安全功能失效或存在重大人身、火灾等潜在后果，相关资源须保持受控，不能仅因调度需求恢复。"
       }
     },
-    "uniqueCases": 4
+    "uniqueCases": 28,
+    "referenceGradeNotice": "参考案例的等级由假设工序影响决定；SL1-SL4是原始台架故障程度，不能自动等同L1-L4。"
   }
 }

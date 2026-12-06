@@ -48,8 +48,8 @@ class MachineDetectionDataProvider:
     ):
         self.base_url = str(base_url).rstrip("/")
         self.protocol = str(protocol or "legacy").lower()
-        if self.protocol not in {"legacy", "mfddt"}:
-            raise ValueError("protocol must be 'legacy' or 'mfddt'.")
+        if self.protocol not in {"legacy", "mfddt", "painting"}:
+            raise ValueError("protocol must be 'legacy', 'mfddt', or 'painting'.")
         self.timeout = float(timeout)
         self.history_points = int(history_points)
         self.poll_interval_ms = int(poll_interval_ms)
@@ -73,10 +73,22 @@ class MachineDetectionDataProvider:
     def _initialize(self):
         if self.meta_payload is not None:
             return
-        self.meta_payload = self._get_json("/api/v1/meta")
+        metadata = self._get_json("/api/v1/meta")
+        features_detail = metadata.get("features_detail", [])
+        if self.protocol == "painting":
+            shape = metadata.get("contract", {}).get("model_input_shape")
+            if shape != [12, 40]:
+                raise ValueError(
+                    "Painting detection requires a 12x40 chiller model window; "
+                    f"the service at {self.base_url} reports {shape!r}."
+                )
+            channels = {feature.get("name") for feature in features_detail}
+            if len(channels) != 40 or None in channels or "" in channels:
+                raise ValueError("Painting detection metadata must define 40 distinct channels.")
         self.machines_payload = self._get_json("/api/v1/machines")
+        self.meta_payload = metadata
         features_detail = self.meta_payload.get("features_detail", [])
-        if self.protocol == "mfddt":
+        if self.protocol != "legacy":
             ordered_features = sorted(
                 features_detail,
                 key=lambda feature: int(feature.get("index", 0)),
@@ -159,7 +171,7 @@ class MachineDetectionDataProvider:
             "t": max(0, int(t)),
             "features": ",".join(self.selected_features),
         }
-        if self.protocol == "mfddt":
+        if self.protocol != "legacy":
             query["agg"] = "default"
         if machine_count is not None:
             normalized_count = int(machine_count)
@@ -182,12 +194,12 @@ class MachineDetectionDataProvider:
                     "t_effective": int(machine.get("t_effective", 0)),
                     "label": (
                         0
-                        if self.protocol == "mfddt"
+                        if self.protocol != "legacy"
                         else int(machine.get("label", 0))
                     ),
                     "warn": (
                         0
-                        if self.protocol == "mfddt"
+                        if self.protocol != "legacy"
                         else int(machine.get("warn", 0))
                     ),
                     "values": {
@@ -199,22 +211,22 @@ class MachineDetectionDataProvider:
         return {
             "t": int(payload.get("t", t)),
             "prediction_horizon": int(
-                payload.get("prediction_horizon", 20)
+                payload.get("prediction_horizon", 0 if self.protocol == "painting" else 20)
             ),
             "features": payload.get("features", list(DETECTION_FIELDS)),
             "machines": machines,
         }
 
-    def _require_legacy_analysis(self):
-        if self.protocol != "legacy":
+    def _require_window_analysis(self):
+        if self.protocol not in {"legacy", "painting"}:
             raise ValueError(
                 "Detailed model-test evidence is only available for "
-                "the legacy MetroPT detection protocol."
+                "the legacy MetroPT and painting detection protocols."
             )
 
     def window(self, machine_id=0, t=0, layout="time_major"):
         """Return one model input window for the selected machine."""
-        self._require_legacy_analysis()
+        self._require_window_analysis()
         machine_id = int(machine_id)
         timestamp = int(t)
         if machine_id < 0 or timestamp < 0:
@@ -230,11 +242,22 @@ class MachineDetectionDataProvider:
 
     def predict_one(self, machine_id=0, t=0):
         """Return the detailed prediction for one machine and time point."""
-        self._require_legacy_analysis()
+        self._require_window_analysis()
         machine_id = int(machine_id)
         timestamp = int(t)
         if machine_id < 0 or timestamp < 0:
             raise ValueError("machine_id and t must be non-negative.")
+        if self.protocol == "painting":
+            self._initialize()
+            return self._get_json(
+                "/api/v1/detect",
+                {
+                    "machine_id": machine_id,
+                    "t": timestamp,
+                    "include_detail": "true",
+                    "include_truth": "false",
+                },
+            )
         payload = self._get_json(
             "/api/v1/predict",
             {
@@ -260,7 +283,7 @@ class MachineDetectionDataProvider:
 
     def truth(self, machine_id=0, t=0):
         """Return the dataset truth and warning state for one time point."""
-        self._require_legacy_analysis()
+        self._require_window_analysis()
         machine_id = int(machine_id)
         timestamp = int(t)
         if machine_id < 0 or timestamp < 0:
@@ -275,7 +298,7 @@ class MachineDetectionDataProvider:
 
     def events(self, machine_id=0):
         """Return all labelled fault intervals for one machine."""
-        self._require_legacy_analysis()
+        self._require_window_analysis()
         machine_id = int(machine_id)
         if machine_id < 0:
             raise ValueError("machine_id must be non-negative.")
@@ -286,7 +309,7 @@ class MachineDetectionDataProvider:
 
     def stream(self, machine_id=0, from_t=0, count=20, features=None):
         """Return a short sequence used for future-label visualisation."""
-        self._require_legacy_analysis()
+        self._require_window_analysis()
         machine_id = int(machine_id)
         from_t = int(from_t)
         count = int(count)
@@ -311,7 +334,9 @@ class MachineDetectionDataProvider:
             raise ValueError(
                 "machine_count must be between 1 and 500."
             )
-        if self.protocol == "mfddt":
+        if self.protocol != "legacy":
+            if self.protocol == "painting":
+                self._initialize()
             payload = self._get_json(
                 "/api/v1/detect/batch",
                 {
@@ -329,7 +354,9 @@ class MachineDetectionDataProvider:
                         "machine_id": int(result["machine_id"]),
                         "t": int(result.get("t", t)),
                         "probability": float(
-                            result.get(
+                            result.get("probability", result.get("anomaly_score", 0))
+                            if self.protocol == "painting"
+                            else result.get(
                                 "anomaly_score",
                                 result.get("probability", 0),
                             )

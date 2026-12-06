@@ -2593,6 +2593,10 @@ class SimulationManager:
                 raise ValueError(
                     f"machine_id must be between 0 and {count - 1}."
                 )
+            if provider.protocol == "painting":
+                return self._test_painting_anomaly_model(
+                    source, provider, count, machine_id, int(t)
+                )
             if provider.protocol != "legacy":
                 raise ValueError(
                     "Detailed model input visualisation is only available "
@@ -2617,6 +2621,70 @@ class SimulationManager:
             "process_id": process_id,
             "machine_count": count,
             "result": prediction,
+        }
+
+    def _test_painting_anomaly_model(
+        self, source, provider, machine_count, machine_id, t
+    ):
+        """Collect current-window classification evidence from the painting service."""
+        metadata = provider.meta()
+        prediction = provider.predict_one(machine_id, t)
+        window = provider.window(machine_id, t)
+        truth = provider.truth(machine_id, t)
+        events = provider.events(machine_id)
+        effective_t = int(prediction.get("t_effective", t))
+        current_event = next(
+            (
+                event for event in events.get("events", [])
+                if int(event["start"]) <= effective_t <= int(event["end"])
+            ),
+            None,
+        )
+        contract = metadata.get("contract", {})
+        model = prediction.get("model") or {}
+        return {
+            "success": True,
+            "test_type": "anomaly",
+            "dataset_id": source["id"],
+            "process_id": 3,
+            "machine_id": machine_id,
+            "machine_count": machine_count,
+            "result": {
+                **prediction,
+                "predictions": [prediction],
+                "machine_count": machine_count,
+                "input_parameters": {
+                    "machine_id": machine_id,
+                    "t": t,
+                    "t_effective": effective_t,
+                    "T": window.get("T"),
+                    "window_size": contract.get("window_size"),
+                    "model_input_shape": contract.get("model_input_shape"),
+                    "decision_mode": "top1",
+                },
+                "model": {
+                    **model,
+                    "name": metadata.get("ml", {}).get("model_name", "ThermoFlow-Net"),
+                    "artifact": "ThermoFlowNet/neural.pt + experts.joblib",
+                    "protocol": provider.protocol,
+                    "contract": contract,
+                    "threshold": None,
+                },
+                "window": window,
+                "truth": truth,
+                "events": events,
+                "summary": {
+                    "probability": prediction.get("probability"),
+                    "is_alarm": prediction.get("is_alarm"),
+                    "raw_fault_class": prediction.get("raw_fault_class"),
+                    "severity_level": prediction.get("severity_level"),
+                    "case_id": prediction.get("case_id"),
+                    "truth_label": truth.get("label"),
+                    "truth_label_name": truth.get("label_name"),
+                    "current_event": current_event,
+                    "event_count": len(events.get("events", [])),
+                },
+            },
         }
 
     def _test_legacy_anomaly_model(

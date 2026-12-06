@@ -3,6 +3,7 @@ import unittest
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+from pathlib import Path
 
 from simulator.config import DEFAULT_CONFIG_PATH
 from simulator.kg_client import KnowledgeGraphClient
@@ -20,11 +21,11 @@ class FakeKGClient:
         return {
             "status": "ok" if self.available else "unavailable",
             "enabled": True,
-            "total_cases": 61,
+            "total_cases": 85,
         }
 
     def overview(self):
-        return {"total_cases": 61, "processes": []} if self.available else None
+        return {"total_cases": 85, "processes": []} if self.available else None
 
     def catalog(self, process_id=None):
         if not self.available:
@@ -68,12 +69,14 @@ class FakeKGClient:
         pid = int(payload["process_id"])
         ctx = payload.get("context", {})
         if pid == 3:
-            if ctx.get("has_transferred_workpieces"):
-                sev, atype, dur, cid = "L3", "medium_failure", 20, "CASE-20261113-97003"
-            elif ctx.get("machine_status") == "idle" and ctx.get("pending_count", 0) == 0:
-                sev, atype, dur, cid = "L1", "degraded", 15, "CASE-20261113-97001"
-            else:
-                sev, atype, dur, cid = "L2", "short_failure", 10, "CASE-20261113-97002"
+            mapping_path = Path(__file__).resolve().parents[1] / "knowledge_graph" / "涂装" / "模型类别映射.json"
+            mapping = json.loads(mapping_path.read_text(encoding="utf-8"))["mapping"]
+            model_class = next(item for item in mapping if item["candidateID"] == payload["raw_fault_class"])
+            sev, cid = model_class["referenceGrade"], model_class["caseID"]
+            atype, dur = {
+                "L1": ("degraded", 15), "L2": ("short_failure", 10),
+                "L3": ("medium_failure", 20), "L4": ("long_failure", 30),
+            }[sev]
         else:
             sev, atype, dur, cid = "L3", "medium_failure", 20, "CASE-20261113-98002"
 
@@ -336,7 +339,7 @@ class KGIntegrationTest(unittest.TestCase):
                 "/api/kg/overview",
                 "/api/kg/catalog?process_id=1",
                 "/api/kg/graph?process_id=3&severity=all",
-                "/api/kg/case?case_id=CASE-20261113-97001",
+                "/api/kg/case?case_id=CASE-20261205-97001",
                 "/api/kg/records?process_id=1&limit=5",
             ):
                 with urllib.request.urlopen(
@@ -351,7 +354,7 @@ class KGIntegrationTest(unittest.TestCase):
                     {
                         "process_id": 3,
                         "machine_id": 0,
-                        "raw_fault_class": "Air leak",
+                        "raw_fault_class": "FWC_10",
                         "context": {"machine_status": "idle", "pending_count": 0},
                     }
                 ).encode("utf-8"),

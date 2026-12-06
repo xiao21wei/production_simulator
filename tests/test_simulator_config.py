@@ -86,7 +86,7 @@ class SimulatorConfigTest(unittest.TestCase):
             {
                 "1": "mfddt",
                 "2": "mfddt",
-                "3": "mfddt",
+                "3": "painting",
                 "4": "mfddt",
             },
         )

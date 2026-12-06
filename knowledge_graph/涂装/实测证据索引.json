@@ -1,0 +1,6906 @@
+{
+  "checkedAt": "2026-12-05",
+  "dataSourceSHA256": "986aec9f2408d2d380747351f22d8b89ad014bab8f850530d1c84bd678a79bb4",
+  "noisyTensorSHA256": "d1468c4d922e712a782777830b3c901b9f67b300f344dcc50cfea84c8c979e89",
+  "sources": [
+    {
+      "id": "S1",
+      "name": "ASHRAE RP-1043 冷水机组运行数据（公开再发布归档）",
+      "url": "https://figshare.com/articles/dataset/Chiller_operation_data_set/28435232?file=52432007",
+      "scope": "实际数据来源：原始工作簿、实验类别与完整观测；非涂装厂实测"
+    },
+    {
+      "id": "S2",
+      "name": "Comstock, Braun & Groll (2001), The Sensitivity of Chiller Performance to Common Faults",
+      "url": "https://doi.org/10.1080/10789669.2001.10391274",
+      "scope": "原始研究中的常见故障及热力学传感器敏感性；不提供本站点恢复阈值"
+    },
+    {
+      "id": "S3",
+      "name": "Transformer-based approach to fault detection of chilled water systems (2025), Table 1",
+      "url": "https://doi.org/10.1016/j.ijrefrig.2025.03.003",
+      "scope": "RP-1043七类故障及四种实验等级；NC代码取整，不能解释成精确浓度"
+    },
+    {
+      "id": "S4",
+      "name": "NREL, Development of Fault Models for Hybrid and Fault Detection and Diagnostics Applications (2016), Appendix E",
+      "url": "https://www.nrel.gov/docs/fy16osti/65030.pdf",
+      "scope": "冷水机组故障影响建模；不据此推断现场生产事故、报警阈值或复机结论"
+    }
+  ],
+  "evidence": {
+    "Normal": {
+      "label": "Normal",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 1,
+        "sourceFile": "normal.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 268.5,
+          "reference": 268.5750045776367,
+          "deviation": -0.07500457763671875,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 268.5750045776367,
+          "noisyMedian": 268.58082580566406,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "FWE",
+          "name": "蒸发器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 215.0500030517578,
+          "reference": 214.9000015258789,
+          "deviation": 0.15000152587890625,
+          "normalWindowMedianRange": [
+            214.60000610351562,
+            215.1500015258789
+          ],
+          "sameFaultWindowMedian": 214.9000015258789,
+          "noisyMedian": 217.06002807617188,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEO",
+          "name": "蒸发器出水温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 50.470001220703125,
+          "reference": 50.40999984741211,
+          "deviation": 0.060001373291015625,
+          "normalWindowMedianRange": [
+            50.349998474121094,
+            50.470001220703125
+          ],
+          "sameFaultWindowMedian": 50.40999984741211,
+          "noisyMedian": 50.766536712646484,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.57500076293945,
+          "reference": 42.5575008392334,
+          "deviation": 0.017499923706054688,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.5575008392334,
+          "noisyMedian": 39.291297912597656,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_40",
+        "top1Score": 0.2725132263759151,
+        "top5": [
+          {
+            "label": "RL_40",
+            "score": 0.2725132263759151
+          },
+          {
+            "label": "Normal",
+            "score": 0.2096569677383772
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1200312765371054
+          },
+          {
+            "label": "RL_20",
+            "score": 0.0780164675584861
+          },
+          {
+            "label": "RL_10",
+            "score": 0.0574159397511476
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWC_10": {
+      "label": "FWC_10",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 25,
+        "sourceFile": "fwc10.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 25,
+          "sourceFile": "fwc10.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 26,
+          "sourceFile": "fwc10.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 27,
+          "sourceFile": "fwc10.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 28,
+          "sourceFile": "fwc10.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 237.3499984741211,
+          "reference": 268.5750045776367,
+          "deviation": -31.225006103515625,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 237.54999923706055,
+          "noisyMedian": 234.90436553955078,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.5999984741210938,
+          "reference": 3.3199996948242188,
+          "deviation": 0.279998779296875,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.5999984741210938,
+          "noisyMedian": 4.818897247314453,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 105.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 0.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 105.32499694824219,
+          "noisyMedian": 107.16805648803711,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 1.6499977111816406,
+          "reference": 1.7399940490722656,
+          "deviation": -0.089996337890625,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 1.6399974822998047,
+          "noisyMedian": -1.0310287475585938,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWC_10",
+        "top1Score": 0.7058731744289398,
+        "top5": [
+          {
+            "label": "FWC_10",
+            "score": 0.7058731744289398
+          },
+          {
+            "label": "FWC_20",
+            "score": 0.1098375739976763
+          },
+          {
+            "label": "CF_45",
+            "score": 0.0716109698925699
+          },
+          {
+            "label": "NC_1",
+            "score": 0.0199507592714258
+          },
+          {
+            "label": "NC_2",
+            "score": 0.0199305036717227
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWC_20": {
+      "label": "FWC_20",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 49,
+        "sourceFile": "fwc20.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 49,
+          "sourceFile": "fwc20.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 50,
+          "sourceFile": "fwc20.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 51,
+          "sourceFile": "fwc20.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 52,
+          "sourceFile": "fwc20.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 211.45000457763672,
+          "reference": 268.5750045776367,
+          "deviation": -57.125,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 211.3000030517578,
+          "noisyMedian": 211.39215850830078,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.7599945068359375,
+          "reference": 3.3199996948242188,
+          "deviation": 0.43999481201171875,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.7599945068359375,
+          "noisyMedian": 3.4312667846679688,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 105.69999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 1.0,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 105.69999694824219,
+          "noisyMedian": 102.75755310058594,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 1.6100006103515625,
+          "reference": 1.7399940490722656,
+          "deviation": -0.12999343872070312,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 1.6100006103515625,
+          "noisyMedian": 1.5966529846191406,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWC_20",
+        "top1Score": 0.9642751074177878,
+        "top5": [
+          {
+            "label": "FWC_20",
+            "score": 0.9642751074177878
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.012473034395038
+          },
+          {
+            "label": "FWC_40",
+            "score": 0.0059051537636135
+          },
+          {
+            "label": "FWC_30",
+            "score": 0.0036784968948257
+          },
+          {
+            "label": "NC_3",
+            "score": 0.002580169821158
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWC_30": {
+      "label": "FWC_30",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 73,
+        "sourceFile": "fwc30.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 73,
+          "sourceFile": "fwc30.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 74,
+          "sourceFile": "fwc30.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 75,
+          "sourceFile": "fwc30.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 76,
+          "sourceFile": "fwc30.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 189.5,
+          "reference": 268.5750045776367,
+          "deviation": -79.07500457763672,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 189.1500015258789,
+          "noisyMedian": 188.89883422851562,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.8400001525878906,
+          "reference": 3.3199996948242188,
+          "deviation": 0.5200004577636719,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.839998245239258,
+          "noisyMedian": 3.3991432189941406,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 105.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 0.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 105.19999694824219,
+          "noisyMedian": 110.61141586303711,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 1.529998779296875,
+          "reference": 1.7399940490722656,
+          "deviation": -0.20999526977539062,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 1.529998779296875,
+          "noisyMedian": 3.918975830078125,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWC_30",
+        "top1Score": 0.6372303590135915,
+        "top5": [
+          {
+            "label": "FWC_30",
+            "score": 0.6372303590135915
+          },
+          {
+            "label": "FWC_20",
+            "score": 0.1531156757513859
+          },
+          {
+            "label": "FWC_40",
+            "score": 0.1222439957473959
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0185174886137247
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0177560720129736
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWC_40": {
+      "label": "FWC_40",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 97,
+        "sourceFile": "fwc40.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 97,
+          "sourceFile": "fwc40.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 98,
+          "sourceFile": "fwc40.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 99,
+          "sourceFile": "fwc40.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 100,
+          "sourceFile": "fwc40.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 160.1500015258789,
+          "reference": 268.5750045776367,
+          "deviation": -108.42500305175781,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 160.45000076293945,
+          "noisyMedian": 161.1014633178711,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 4.095001220703125,
+          "reference": 3.3199996948242188,
+          "deviation": 0.7750015258789062,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 4.099998474121094,
+          "noisyMedian": 3.0221900939941406,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 105.69999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 1.0,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 105.69999694824219,
+          "noisyMedian": 103.94323348999023,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 1.399993896484375,
+          "reference": 1.7399940490722656,
+          "deviation": -0.3400001525878906,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 1.4199943542480469,
+          "noisyMedian": 2.9041404724121094,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "test": 24,
+        "validation": 20
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWC_40",
+        "top1Score": 0.9130585420727728,
+        "top5": [
+          {
+            "label": "FWC_40",
+            "score": 0.9130585420727728
+          },
+          {
+            "label": "FWC_20",
+            "score": 0.0253239532739722
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0178490076214075
+          },
+          {
+            "label": "FWC_30",
+            "score": 0.0086994234366076
+          },
+          {
+            "label": "EO_68",
+            "score": 0.0049162372015416
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWE_10": {
+      "label": "FWE_10",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 121,
+        "sourceFile": "fwe10.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 121,
+          "sourceFile": "fwe10.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 122,
+          "sourceFile": "fwe10.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 123,
+          "sourceFile": "fwe10.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 124,
+          "sourceFile": "fwe10.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWE",
+          "name": "蒸发器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 195.79999542236328,
+          "reference": 214.9000015258789,
+          "deviation": -19.100006103515625,
+          "normalWindowMedianRange": [
+            214.60000610351562,
+            215.1500015258789
+          ],
+          "sameFaultWindowMedian": 195.32500076293945,
+          "noisyMedian": 194.91356658935547,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEI-TEO",
+          "name": "蒸发器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.5,
+          "reference": 3.330000877380371,
+          "deviation": 0.1699991226196289,
+          "normalWindowMedianRange": [
+            3.329998016357422,
+            3.3699989318847656
+          ],
+          "sameFaultWindowMedian": 3.520000457763672,
+          "noisyMedian": 3.989774703979492,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRE",
+          "name": "蒸发压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 39.39999961853027,
+          "reference": 39.0,
+          "deviation": 0.39999961853027344,
+          "normalWindowMedianRange": [
+            39.0,
+            39.0
+          ],
+          "sameFaultWindowMedian": 39.34999942779541,
+          "noisyMedian": 39.08182907104492,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.4550018310546875,
+          "reference": 6.6100006103515625,
+          "deviation": -0.154998779296875,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 6.45250129699707,
+          "noisyMedian": 6.997129440307617,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 16
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWE_10",
+        "top1Score": 0.8628182998171875,
+        "top5": [
+          {
+            "label": "FWE_10",
+            "score": 0.8628182998171875
+          },
+          {
+            "label": "NC_3",
+            "score": 0.0497527371304375
+          },
+          {
+            "label": "FWE_20",
+            "score": 0.0105468118563294
+          },
+          {
+            "label": "EO_32",
+            "score": 0.0099892104044556
+          },
+          {
+            "label": "Normal",
+            "score": 0.0097680782399007
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWE_20": {
+      "label": "FWE_20",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 137,
+        "sourceFile": "fwe20.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 137,
+          "sourceFile": "fwe20.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 138,
+          "sourceFile": "fwe20.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 139,
+          "sourceFile": "fwe20.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 140,
+          "sourceFile": "fwe20.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWE",
+          "name": "蒸发器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 176.4499969482422,
+          "reference": 214.9000015258789,
+          "deviation": -38.45000457763672,
+          "normalWindowMedianRange": [
+            214.60000610351562,
+            215.1500015258789
+          ],
+          "sameFaultWindowMedian": 176.20000457763672,
+          "noisyMedian": 176.8404541015625,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEI-TEO",
+          "name": "蒸发器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.8200035095214844,
+          "reference": 3.330000877380371,
+          "deviation": 0.4900026321411133,
+          "normalWindowMedianRange": [
+            3.329998016357422,
+            3.3699989318847656
+          ],
+          "sameFaultWindowMedian": 3.820002555847168,
+          "noisyMedian": 3.7416000366210938,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRE",
+          "name": "蒸发压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 38.75,
+          "reference": 39.0,
+          "deviation": -0.25,
+          "normalWindowMedianRange": [
+            39.0,
+            39.0
+          ],
+          "sameFaultWindowMedian": 38.75,
+          "noisyMedian": 38.72195053100586,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.979999542236328,
+          "reference": 6.6100006103515625,
+          "deviation": 0.3699989318847656,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 6.975000381469727,
+          "noisyMedian": 7.037433624267578,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWE_20",
+        "top1Score": 0.8944815946306501,
+        "top5": [
+          {
+            "label": "FWE_20",
+            "score": 0.8944815946306501
+          },
+          {
+            "label": "NC_5",
+            "score": 0.0175957772880792
+          },
+          {
+            "label": "FWE_10",
+            "score": 0.0128051753408674
+          },
+          {
+            "label": "FWE_30",
+            "score": 0.0097322203218936
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0086068507714995
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWE_30": {
+      "label": "FWE_30",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 161,
+        "sourceFile": "fwe30.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 161,
+          "sourceFile": "fwe30.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 162,
+          "sourceFile": "fwe30.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 163,
+          "sourceFile": "fwe30.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 164,
+          "sourceFile": "fwe30.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWE",
+          "name": "蒸发器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 155.39999389648438,
+          "reference": 214.9000015258789,
+          "deviation": -59.50000762939453,
+          "normalWindowMedianRange": [
+            214.60000610351562,
+            215.1500015258789
+          ],
+          "sameFaultWindowMedian": 155.22499465942383,
+          "noisyMedian": 157.30821990966797,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEI-TEO",
+          "name": "蒸发器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 4.070003509521484,
+          "reference": 3.330000877380371,
+          "deviation": 0.7400026321411133,
+          "normalWindowMedianRange": [
+            3.329998016357422,
+            3.3699989318847656
+          ],
+          "sameFaultWindowMedian": 4.099998474121094,
+          "noisyMedian": 4.0317840576171875,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRE",
+          "name": "蒸发压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 38.79999923706055,
+          "reference": 39.0,
+          "deviation": -0.20000076293945312,
+          "normalWindowMedianRange": [
+            39.0,
+            39.0
+          ],
+          "sameFaultWindowMedian": 38.79999923706055,
+          "noisyMedian": 38.80482292175293,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 7.159999847412109,
+          "reference": 6.6100006103515625,
+          "deviation": 0.5499992370605469,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 7.120002746582031,
+          "noisyMedian": 7.550300598144531,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWE_30",
+        "top1Score": 0.862408860951662,
+        "top5": [
+          {
+            "label": "FWE_30",
+            "score": 0.862408860951662
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0681714415550232
+          },
+          {
+            "label": "FWE_40",
+            "score": 0.0301119463699204
+          },
+          {
+            "label": "NC_5",
+            "score": 0.0103582292795181
+          },
+          {
+            "label": "FWE_20",
+            "score": 0.0044482661277454
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "FWE_40": {
+      "label": "FWE_40",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 185,
+        "sourceFile": "fwe40.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 185,
+          "sourceFile": "fwe40.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 186,
+          "sourceFile": "fwe40.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 187,
+          "sourceFile": "fwe40.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 188,
+          "sourceFile": "fwe40.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "FWE",
+          "name": "蒸发器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 140.75,
+          "reference": 214.9000015258789,
+          "deviation": -74.1500015258789,
+          "normalWindowMedianRange": [
+            214.60000610351562,
+            215.1500015258789
+          ],
+          "sameFaultWindowMedian": 140.79999923706055,
+          "noisyMedian": 140.88924407958984,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEI-TEO",
+          "name": "蒸发器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 4.270000457763672,
+          "reference": 3.330000877380371,
+          "deviation": 0.9399995803833008,
+          "normalWindowMedianRange": [
+            3.329998016357422,
+            3.3699989318847656
+          ],
+          "sameFaultWindowMedian": 4.479999542236328,
+          "noisyMedian": 4.311986923217773,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRE",
+          "name": "蒸发压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 38.75,
+          "reference": 39.0,
+          "deviation": -0.25,
+          "normalWindowMedianRange": [
+            39.0,
+            39.0
+          ],
+          "sameFaultWindowMedian": 38.89999961853027,
+          "noisyMedian": 38.7033576965332,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 7.230001449584961,
+          "reference": 6.6100006103515625,
+          "deviation": 0.6200008392333984,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 7.130001068115234,
+          "noisyMedian": 7.639184951782227,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "FWE_40",
+        "top1Score": 0.834007764850344,
+        "top5": [
+          {
+            "label": "FWE_40",
+            "score": 0.834007764850344
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0832939893007278
+          },
+          {
+            "label": "FWE_30",
+            "score": 0.0492895234777991
+          },
+          {
+            "label": "FWE_20",
+            "score": 0.0061033396570544
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0039036901112911
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RL_10": {
+      "label": "RL_10",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 209,
+        "sourceFile": "rl10.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 209,
+          "sourceFile": "rl10.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 210,
+          "sourceFile": "rl10.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 211,
+          "sourceFile": "rl10.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 212,
+          "sourceFile": "rl10.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.380001068115234,
+          "reference": 6.6100006103515625,
+          "deviation": -0.22999954223632812,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 6.350000381469727,
+          "noisyMedian": 6.203758239746094,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "T_suc-TRE",
+          "name": "吸气温度与蒸发温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.799999237060547,
+          "reference": 6.0,
+          "deviation": -0.20000076293945312,
+          "normalWindowMedianRange": [
+            5.799999237060547,
+            6.0
+          ],
+          "sameFaultWindowMedian": 5.799999237060547,
+          "noisyMedian": 4.766862869262695,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 67.69999694824219,
+          "reference": 65.79999732971191,
+          "deviation": 1.8999996185302734,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 67.39999771118164,
+          "noisyMedian": 71.75033378601074,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 43.14500045776367,
+          "reference": 42.5575008392334,
+          "deviation": 0.5874996185302734,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 43.14500045776367,
+          "noisyMedian": 43.108192443847656,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_10",
+        "top1Score": 0.13927586373587,
+        "top5": [
+          {
+            "label": "RL_10",
+            "score": 0.13927586373587
+          },
+          {
+            "label": "RO_20",
+            "score": 0.1217990892964215
+          },
+          {
+            "label": "RL_40",
+            "score": 0.1186585913047061
+          },
+          {
+            "label": "EO_14",
+            "score": 0.1063011965623923
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1062055974159655
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RL_20": {
+      "label": "RL_20",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 233,
+        "sourceFile": "rl20.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 233,
+          "sourceFile": "rl20.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 234,
+          "sourceFile": "rl20.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 235,
+          "sourceFile": "rl20.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 236,
+          "sourceFile": "rl20.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.930000305175781,
+          "reference": 6.6100006103515625,
+          "deviation": -0.6800003051757812,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 5.934999465942383,
+          "noisyMedian": 6.523294448852539,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "T_suc-TRE",
+          "name": "吸气温度与蒸发温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.400001525878906,
+          "reference": 6.0,
+          "deviation": -0.5999984741210938,
+          "normalWindowMedianRange": [
+            5.799999237060547,
+            6.0
+          ],
+          "sameFaultWindowMedian": 5.475000381469727,
+          "noisyMedian": 5.265895843505859,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 66.94999694824219,
+          "reference": 65.79999732971191,
+          "deviation": 1.1499996185302734,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 67.37499713897705,
+          "noisyMedian": 64.40004348754883,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 43.2450008392334,
+          "reference": 42.5575008392334,
+          "deviation": 0.6875,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 43.25,
+          "noisyMedian": 45.77214050292969,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_30",
+        "top1Score": 0.3364052359053332,
+        "top5": [
+          {
+            "label": "RL_30",
+            "score": 0.3364052359053332
+          },
+          {
+            "label": "RL_20",
+            "score": 0.1681036148890853
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1345587884240916
+          },
+          {
+            "label": "RL_10",
+            "score": 0.1331458593561713
+          },
+          {
+            "label": "EO_32",
+            "score": 0.0485803958603314
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RL_30": {
+      "label": "RL_30",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 257,
+        "sourceFile": "rl30.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 257,
+          "sourceFile": "rl30.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 258,
+          "sourceFile": "rl30.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 259,
+          "sourceFile": "rl30.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 260,
+          "sourceFile": "rl30.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.420000076293945,
+          "reference": 6.6100006103515625,
+          "deviation": -0.1900005340576172,
+          "normalWindowMedianRange": [
+            6.549999237060547,
+            6.670001983642578
+          ],
+          "sameFaultWindowMedian": 6.320001602172852,
+          "noisyMedian": 5.709615707397461,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "T_suc-TRE",
+          "name": "吸气温度与蒸发温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.900001525878906,
+          "reference": 6.0,
+          "deviation": -0.09999847412109375,
+          "normalWindowMedianRange": [
+            5.799999237060547,
+            6.0
+          ],
+          "sameFaultWindowMedian": 5.900001525878906,
+          "noisyMedian": 5.977882385253906,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 65.99999618530273,
+          "reference": 65.79999732971191,
+          "deviation": 0.1999988555908203,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 65.92499732971191,
+          "noisyMedian": 65.92922973632812,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.76499938964844,
+          "reference": 42.5575008392334,
+          "deviation": 0.20749855041503906,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.772499084472656,
+          "noisyMedian": 43.862152099609375,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 20
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_30",
+        "top1Score": 0.3018433878553499,
+        "top5": [
+          {
+            "label": "RL_30",
+            "score": 0.3018433878553499
+          },
+          {
+            "label": "RL_20",
+            "score": 0.1515867127345076
+          },
+          {
+            "label": "RL_10",
+            "score": 0.1359891596541607
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1228597692197987
+          },
+          {
+            "label": "RO_40",
+            "score": 0.072244606912136
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RL_40": {
+      "label": "RL_40",
+      "testID": 7,
+      "selected": {
+        "modelTestCaseID": 277,
+        "sourceFile": "rl40.xls",
+        "testID": 7,
+        "window": 0,
+        "rawStart": 1296,
+        "rawEndExclusive": 1308,
+        "excelRowsInclusive": [
+          1298,
+          1309
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 5,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 0,
+          "rawStart": 1296,
+          "rawEndExclusive": 1308,
+          "excelRowsInclusive": [
+            1298,
+            1309
+          ]
+        },
+        {
+          "modelTestCaseID": 6,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 1,
+          "rawStart": 1308,
+          "rawEndExclusive": 1320,
+          "excelRowsInclusive": [
+            1310,
+            1321
+          ]
+        },
+        {
+          "modelTestCaseID": 7,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 2,
+          "rawStart": 1320,
+          "rawEndExclusive": 1332,
+          "excelRowsInclusive": [
+            1322,
+            1333
+          ]
+        },
+        {
+          "modelTestCaseID": 8,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 3,
+          "rawStart": 1332,
+          "rawEndExclusive": 1344,
+          "excelRowsInclusive": [
+            1334,
+            1345
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 277,
+          "sourceFile": "rl40.xls",
+          "testID": 7,
+          "window": 0,
+          "rawStart": 1296,
+          "rawEndExclusive": 1308,
+          "excelRowsInclusive": [
+            1298,
+            1309
+          ]
+        },
+        {
+          "modelTestCaseID": 278,
+          "sourceFile": "rl40.xls",
+          "testID": 7,
+          "window": 1,
+          "rawStart": 1308,
+          "rawEndExclusive": 1320,
+          "excelRowsInclusive": [
+            1310,
+            1321
+          ]
+        },
+        {
+          "modelTestCaseID": 279,
+          "sourceFile": "rl40.xls",
+          "testID": 7,
+          "window": 2,
+          "rawStart": 1320,
+          "rawEndExclusive": 1332,
+          "excelRowsInclusive": [
+            1322,
+            1333
+          ]
+        },
+        {
+          "modelTestCaseID": 280,
+          "sourceFile": "rl40.xls",
+          "testID": 7,
+          "window": 3,
+          "rawStart": 1332,
+          "rawEndExclusive": 1344,
+          "excelRowsInclusive": [
+            1334,
+            1345
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TEO-TRE",
+          "name": "蒸发端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 8.995000839233398,
+          "reference": 9.070000648498535,
+          "deviation": -0.07499980926513672,
+          "normalWindowMedianRange": [
+            9.040000915527344,
+            9.099998474121094
+          ],
+          "sameFaultWindowMedian": 9.007500648498535,
+          "noisyMedian": 9.289794921875,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "T_suc-TRE",
+          "name": "吸气温度与蒸发温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.0,
+          "reference": 5.650001525878906,
+          "deviation": 0.34999847412109375,
+          "normalWindowMedianRange": [
+            5.600000381469727,
+            5.799999237060547
+          ],
+          "sameFaultWindowMedian": 6.0,
+          "noisyMedian": 5.690235137939453,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 52.0,
+          "reference": 58.10000419616699,
+          "deviation": -6.100004196166992,
+          "normalWindowMedianRange": [
+            58.000003814697266,
+            58.30000305175781
+          ],
+          "sameFaultWindowMedian": 52.0,
+          "noisyMedian": 54.28715705871582,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 56.44000053405762,
+          "reference": 60.519999504089355,
+          "deviation": -4.079998970031738,
+          "normalWindowMedianRange": [
+            60.45000076293945,
+            60.625
+          ],
+          "sameFaultWindowMedian": 56.50500011444092,
+          "noisyMedian": 58.10212326049805,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 20
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_40",
+        "top1Score": 0.4029236286027091,
+        "top5": [
+          {
+            "label": "RL_40",
+            "score": 0.4029236286027091
+          },
+          {
+            "label": "EO_14",
+            "score": 0.4024698146650833
+          },
+          {
+            "label": "RL_10",
+            "score": 0.0947823347408806
+          },
+          {
+            "label": "Normal",
+            "score": 0.025530931962101
+          },
+          {
+            "label": "RL_30",
+            "score": 0.0224907313996393
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RO_10": {
+      "label": "RO_10",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 297,
+        "sourceFile": "ro10.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 297,
+          "sourceFile": "ro10.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 298,
+          "sourceFile": "ro10.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 299,
+          "sourceFile": "ro10.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 300,
+          "sourceFile": "ro10.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 108.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 3.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 107.44999694824219,
+          "noisyMedian": 109.79798126220703,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 2.520000457763672,
+          "reference": 1.7399940490722656,
+          "deviation": 0.7800064086914062,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 2.5849971771240234,
+          "noisyMedian": 0.7488632202148438,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 69.49999618530273,
+          "reference": 65.79999732971191,
+          "deviation": 3.6999988555908203,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 68.57499694824219,
+          "noisyMedian": 70.52547454833984,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 44.02499961853027,
+          "reference": 42.5575008392334,
+          "deviation": 1.467498779296875,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.474998474121094,
+          "noisyMedian": 40.434274673461914,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_30",
+        "top1Score": 0.1680756434701117,
+        "top5": [
+          {
+            "label": "RL_30",
+            "score": 0.1680756434701117
+          },
+          {
+            "label": "RL_20",
+            "score": 0.1618027966496135
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.134939340199743
+          },
+          {
+            "label": "RO_10",
+            "score": 0.1237067638630313
+          },
+          {
+            "label": "RL_10",
+            "score": 0.1234500924513143
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RO_20": {
+      "label": "RO_20",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 321,
+        "sourceFile": "ro20.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 321,
+          "sourceFile": "ro20.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 322,
+          "sourceFile": "ro20.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 323,
+          "sourceFile": "ro20.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 324,
+          "sourceFile": "ro20.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 107.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 2.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 107.19999694824219,
+          "noisyMedian": 104.33591079711914,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 2.6100006103515625,
+          "reference": 1.7399940490722656,
+          "deviation": 0.8700065612792969,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 2.6100006103515625,
+          "noisyMedian": 2.3147430419921875,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 68.49999618530273,
+          "reference": 65.79999732971191,
+          "deviation": 2.6999988555908203,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 68.44999694824219,
+          "noisyMedian": 66.00940704345703,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 43.08500099182129,
+          "reference": 42.5575008392334,
+          "deviation": 0.5275001525878906,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 43.08250141143799,
+          "noisyMedian": 45.846073150634766,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RL_40",
+        "top1Score": 0.2224517260715365,
+        "top5": [
+          {
+            "label": "RL_40",
+            "score": 0.2224517260715365
+          },
+          {
+            "label": "RL_10",
+            "score": 0.1162363553143638
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1057723582775465
+          },
+          {
+            "label": "RO_20",
+            "score": 0.1048785457512629
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0754733782155173
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RO_30": {
+      "label": "RO_30",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 345,
+        "sourceFile": "ro30.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 345,
+          "sourceFile": "ro30.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 346,
+          "sourceFile": "ro30.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 347,
+          "sourceFile": "ro30.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 348,
+          "sourceFile": "ro30.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 112.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 7.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 111.94999694824219,
+          "noisyMedian": 115.3159294128418,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 4.910003662109375,
+          "reference": 1.7399940490722656,
+          "deviation": 3.1700096130371094,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 4.75,
+          "noisyMedian": 2.746601104736328,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 73.69999694824219,
+          "reference": 65.79999732971191,
+          "deviation": 7.899999618530273,
+          "normalWindowMedianRange": [
+            65.69999694824219,
+            66.19999694824219
+          ],
+          "sameFaultWindowMedian": 73.34999656677246,
+          "noisyMedian": 77.04007339477539,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 44.380001068115234,
+          "reference": 42.5575008392334,
+          "deviation": 1.822500228881836,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 44.36750030517578,
+          "noisyMedian": 44.09109878540039,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "test": 24,
+        "validation": 20
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RO_30",
+        "top1Score": 0.1988757309998785,
+        "top5": [
+          {
+            "label": "RO_30",
+            "score": 0.1988757309998785
+          },
+          {
+            "label": "RO_20",
+            "score": 0.1580002747968371
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1119040374662727
+          },
+          {
+            "label": "RO_40",
+            "score": 0.1084026808509869
+          },
+          {
+            "label": "EO_50",
+            "score": 0.0886460544041224
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "RO_40": {
+      "label": "RO_40",
+      "testID": 7,
+      "selected": {
+        "modelTestCaseID": 369,
+        "sourceFile": "ro40.xls",
+        "testID": 7,
+        "window": 0,
+        "rawStart": 1296,
+        "rawEndExclusive": 1308,
+        "excelRowsInclusive": [
+          1298,
+          1309
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 5,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 0,
+          "rawStart": 1296,
+          "rawEndExclusive": 1308,
+          "excelRowsInclusive": [
+            1298,
+            1309
+          ]
+        },
+        {
+          "modelTestCaseID": 6,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 1,
+          "rawStart": 1308,
+          "rawEndExclusive": 1320,
+          "excelRowsInclusive": [
+            1310,
+            1321
+          ]
+        },
+        {
+          "modelTestCaseID": 7,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 2,
+          "rawStart": 1320,
+          "rawEndExclusive": 1332,
+          "excelRowsInclusive": [
+            1322,
+            1333
+          ]
+        },
+        {
+          "modelTestCaseID": 8,
+          "sourceFile": "normal.xls",
+          "testID": 7,
+          "window": 3,
+          "rawStart": 1332,
+          "rawEndExclusive": 1344,
+          "excelRowsInclusive": [
+            1334,
+            1345
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 369,
+          "sourceFile": "ro40.xls",
+          "testID": 7,
+          "window": 0,
+          "rawStart": 1296,
+          "rawEndExclusive": 1308,
+          "excelRowsInclusive": [
+            1298,
+            1309
+          ]
+        },
+        {
+          "modelTestCaseID": 370,
+          "sourceFile": "ro40.xls",
+          "testID": 7,
+          "window": 1,
+          "rawStart": 1308,
+          "rawEndExclusive": 1320,
+          "excelRowsInclusive": [
+            1310,
+            1321
+          ]
+        },
+        {
+          "modelTestCaseID": 371,
+          "sourceFile": "ro40.xls",
+          "testID": 7,
+          "window": 2,
+          "rawStart": 1320,
+          "rawEndExclusive": 1332,
+          "excelRowsInclusive": [
+            1322,
+            1333
+          ]
+        },
+        {
+          "modelTestCaseID": 372,
+          "sourceFile": "ro40.xls",
+          "testID": 7,
+          "window": 3,
+          "rawStart": 1332,
+          "rawEndExclusive": 1344,
+          "excelRowsInclusive": [
+            1334,
+            1345
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 110.69999694824219,
+          "reference": 94.05000305175781,
+          "deviation": 16.649993896484375,
+          "normalWindowMedianRange": [
+            93.80000305175781,
+            94.30000305175781
+          ],
+          "sameFaultWindowMedian": 109.57499694824219,
+          "noisyMedian": 111.18160247802734,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 12.5,
+          "reference": 4.9850006103515625,
+          "deviation": 7.5149993896484375,
+          "normalWindowMedianRange": [
+            4.900001525878906,
+            5.120002746582031
+          ],
+          "sameFaultWindowMedian": 12.229997634887695,
+          "noisyMedian": 13.712169647216797,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PRC-PRE",
+          "name": "冷凝-蒸发压力差",
+          "unit": "原始压力差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 75.19999694824219,
+          "reference": 58.10000419616699,
+          "deviation": 17.099992752075195,
+          "normalWindowMedianRange": [
+            58.000003814697266,
+            58.30000305175781
+          ],
+          "sameFaultWindowMedian": 74.07499694824219,
+          "noisyMedian": 75.81150436401367,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 68.61000061035156,
+          "reference": 60.519999504089355,
+          "deviation": 8.090001106262207,
+          "normalWindowMedianRange": [
+            60.45000076293945,
+            60.625
+          ],
+          "sameFaultWindowMedian": 67.41000175476074,
+          "noisyMedian": 65.2061882019043,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 20
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "RO_40",
+        "top1Score": 0.730690058180264,
+        "top5": [
+          {
+            "label": "RO_40",
+            "score": 0.730690058180264
+          },
+          {
+            "label": "RO_30",
+            "score": 0.1954028929903039
+          },
+          {
+            "label": "NC_3",
+            "score": 0.0249435611458362
+          },
+          {
+            "label": "RO_10",
+            "score": 0.0182726243206083
+          },
+          {
+            "label": "RO_20",
+            "score": 0.0061707016716328
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "CF_12": {
+      "label": "CF_12",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 389,
+        "sourceFile": "cf12.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 389,
+          "sourceFile": "cf12.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 390,
+          "sourceFile": "cf12.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 391,
+          "sourceFile": "cf12.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 392,
+          "sourceFile": "cf12.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 2.2299957275390625,
+          "reference": 1.7399940490722656,
+          "deviation": 0.4900016784667969,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 2.1299972534179688,
+          "noisyMedian": 2.3300552368164062,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.3499984741210938,
+          "reference": 3.3199996948242188,
+          "deviation": 0.029998779296875,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.3499984741210938,
+          "noisyMedian": 3.4617042541503906,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 267.5500030517578,
+          "reference": 268.5750045776367,
+          "deviation": -1.0250015258789062,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 267.5250015258789,
+          "noisyMedian": 271.6866760253906,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.54999923706055,
+          "reference": 42.5575008392334,
+          "deviation": -0.0075016021728515625,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.58250045776367,
+          "noisyMedian": 43.86981391906738,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 48,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "CF_12",
+        "top1Score": 0.3247046938722155,
+        "top5": [
+          {
+            "label": "CF_12",
+            "score": 0.3247046938722155
+          },
+          {
+            "label": "CF_30",
+            "score": 0.2228723356250141
+          },
+          {
+            "label": "CF_20",
+            "score": 0.1357589119779212
+          },
+          {
+            "label": "NC_5",
+            "score": 0.0799720389161791
+          },
+          {
+            "label": "CF_45",
+            "score": 0.0791562634961945
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "CF_20": {
+      "label": "CF_20",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 413,
+        "sourceFile": "cf20.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 413,
+          "sourceFile": "cf20.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 414,
+          "sourceFile": "cf20.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 415,
+          "sourceFile": "cf20.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 416,
+          "sourceFile": "cf20.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 2.3199996948242188,
+          "reference": 1.7399940490722656,
+          "deviation": 0.5800056457519531,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 2.2750015258789062,
+          "noisyMedian": 5.4859771728515625,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.30999755859375,
+          "reference": 3.3199996948242188,
+          "deviation": -0.01000213623046875,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.3349952697753906,
+          "noisyMedian": 0.07804489135742188,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 266.1999969482422,
+          "reference": 268.5750045776367,
+          "deviation": -2.3750076293945312,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 265.8250045776367,
+          "noisyMedian": 266.08192443847656,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.290000915527344,
+          "reference": 42.5575008392334,
+          "deviation": -0.2674999237060547,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.329999923706055,
+          "noisyMedian": 41.489864349365234,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "CF_20",
+        "top1Score": 0.5756158202290536,
+        "top5": [
+          {
+            "label": "CF_20",
+            "score": 0.5756158202290536
+          },
+          {
+            "label": "NC_5",
+            "score": 0.1230682805478572
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0769061808285769
+          },
+          {
+            "label": "CF_12",
+            "score": 0.0549174637157869
+          },
+          {
+            "label": "CF_30",
+            "score": 0.0392265402566242
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "CF_30": {
+      "label": "CF_30",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 437,
+        "sourceFile": "cf30.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 437,
+          "sourceFile": "cf30.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 438,
+          "sourceFile": "cf30.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 439,
+          "sourceFile": "cf30.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 440,
+          "sourceFile": "cf30.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 2.289997100830078,
+          "reference": 1.7399940490722656,
+          "deviation": 0.5500030517578125,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 2.5124969482421875,
+          "noisyMedian": 4.698482513427734,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.3600006103515625,
+          "reference": 3.3199996948242188,
+          "deviation": 0.04000091552734375,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.4000015258789062,
+          "noisyMedian": 3.390350341796875,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 263.70001220703125,
+          "reference": 268.5750045776367,
+          "deviation": -4.874992370605469,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 263.5750045776367,
+          "noisyMedian": 261.86219787597656,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.540000915527344,
+          "reference": 42.5575008392334,
+          "deviation": -0.017499923706054688,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 43.07499980926514,
+          "noisyMedian": 43.203229904174805,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "CF_30",
+        "top1Score": 0.3561188226911638,
+        "top5": [
+          {
+            "label": "CF_30",
+            "score": 0.3561188226911638
+          },
+          {
+            "label": "CF_12",
+            "score": 0.1899337259735246
+          },
+          {
+            "label": "CF_45",
+            "score": 0.1771931161156722
+          },
+          {
+            "label": "CF_20",
+            "score": 0.079025704045913
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0762893409194158
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "CF_45": {
+      "label": "CF_45",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 461,
+        "sourceFile": "cf45.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 461,
+          "sourceFile": "cf45.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 462,
+          "sourceFile": "cf45.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 463,
+          "sourceFile": "cf45.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 464,
+          "sourceFile": "cf45.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.009998321533203,
+          "reference": 1.7399940490722656,
+          "deviation": 1.2700042724609375,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 3.019998550415039,
+          "noisyMedian": 1.0268745422363281,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TCO-TCI",
+          "name": "冷凝器水侧进出温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 3.44000244140625,
+          "reference": 3.3199996948242188,
+          "deviation": 0.12000274658203125,
+          "normalWindowMedianRange": [
+            3.3199996948242188,
+            3.3199996948242188
+          ],
+          "sameFaultWindowMedian": 3.420001983642578,
+          "noisyMedian": 1.2590522766113281,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "FWC",
+          "name": "冷凝器水流量",
+          "unit": "原始流量单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 256.4499969482422,
+          "reference": 268.5750045776367,
+          "deviation": -12.125007629394531,
+          "normalWindowMedianRange": [
+            268.3000030517578,
+            268.6999969482422
+          ],
+          "sameFaultWindowMedian": 256.4749984741211,
+          "noisyMedian": 256.6593551635742,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.32500076293945,
+          "reference": 42.5575008392334,
+          "deviation": -0.2325000762939453,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.304999351501465,
+          "noisyMedian": 44.77508735656738,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "CF_30",
+        "top1Score": 0.2927196568124262,
+        "top5": [
+          {
+            "label": "CF_30",
+            "score": 0.2927196568124262
+          },
+          {
+            "label": "CF_45",
+            "score": 0.2790078138538769
+          },
+          {
+            "label": "CF_12",
+            "score": 0.1370008236858994
+          },
+          {
+            "label": "CF_20",
+            "score": 0.0947250502700252
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0772020627542265
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "NC_1": {
+      "label": "NC_1",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 485,
+        "sourceFile": "nc1.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 485,
+          "sourceFile": "nc1.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 486,
+          "sourceFile": "nc1.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 487,
+          "sourceFile": "nc1.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 488,
+          "sourceFile": "nc1.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 112.69999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 8.0,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 112.19999694824219,
+          "noisyMedian": 114.25470352172852,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC",
+          "name": "冷凝剂温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 94.30000305175781,
+          "reference": 90.19999694824219,
+          "deviation": 4.100006103515625,
+          "normalWindowMedianRange": [
+            90.19999694824219,
+            90.5
+          ],
+          "sameFaultWindowMedian": 94.0,
+          "noisyMedian": 93.75492858886719,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.060001373291016,
+          "reference": 1.7399940490722656,
+          "deviation": 3.32000732421875,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 4.809999465942383,
+          "noisyMedian": 5.075035095214844,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 44.239999771118164,
+          "reference": 42.5575008392334,
+          "deviation": 1.6824989318847656,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 44.232500076293945,
+          "noisyMedian": 45.643747329711914,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "NC_1",
+        "top1Score": 0.3846588545542742,
+        "top5": [
+          {
+            "label": "NC_1",
+            "score": 0.3846588545542742
+          },
+          {
+            "label": "NC_2",
+            "score": 0.13029213080339
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1126200365315058
+          },
+          {
+            "label": "NC_5",
+            "score": 0.080604478921209
+          },
+          {
+            "label": "NC_3",
+            "score": 0.0533850473250661
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "NC_2": {
+      "label": "NC_2",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 509,
+        "sourceFile": "nc2.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 509,
+          "sourceFile": "nc2.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 510,
+          "sourceFile": "nc2.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 511,
+          "sourceFile": "nc2.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 512,
+          "sourceFile": "nc2.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 114.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 9.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 114.19999694824219,
+          "noisyMedian": 110.86458206176758,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC",
+          "name": "冷凝剂温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 95.0,
+          "reference": 90.19999694824219,
+          "deviation": 4.8000030517578125,
+          "normalWindowMedianRange": [
+            90.19999694824219,
+            90.5
+          ],
+          "sameFaultWindowMedian": 95.0,
+          "noisyMedian": 94.85343551635742,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 5.739997863769531,
+          "reference": 1.7399940490722656,
+          "deviation": 4.000003814697266,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 5.749998092651367,
+          "noisyMedian": 5.223850250244141,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 44.52499961853027,
+          "reference": 42.5575008392334,
+          "deviation": 1.967498779296875,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 44.480000495910645,
+          "noisyMedian": 41.55195617675781,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "NC_1",
+        "top1Score": 0.1689245295774724,
+        "top5": [
+          {
+            "label": "NC_1",
+            "score": 0.1689245295774724
+          },
+          {
+            "label": "NC_2",
+            "score": 0.1681851106598707
+          },
+          {
+            "label": "NC_3",
+            "score": 0.1426703967452049
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1176778331704969
+          },
+          {
+            "label": "RL_10",
+            "score": 0.0623219228812293
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "NC_3": {
+      "label": "NC_3",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 533,
+        "sourceFile": "nc3.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 533,
+          "sourceFile": "nc3.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 534,
+          "sourceFile": "nc3.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 535,
+          "sourceFile": "nc3.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 536,
+          "sourceFile": "nc3.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 115.19999694824219,
+          "reference": 104.69999694824219,
+          "deviation": 10.5,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 115.49999809265137,
+          "noisyMedian": 118.64077758789062,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC",
+          "name": "冷凝剂温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 95.5,
+          "reference": 90.19999694824219,
+          "deviation": 5.3000030517578125,
+          "normalWindowMedianRange": [
+            90.19999694824219,
+            90.5
+          ],
+          "sameFaultWindowMedian": 95.5999984741211,
+          "noisyMedian": 94.86669921875,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 6.529998779296875,
+          "reference": 1.7399940490722656,
+          "deviation": 4.790004730224609,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 6.609996795654297,
+          "noisyMedian": 6.520778656005859,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 45.130001068115234,
+          "reference": 42.5575008392334,
+          "deviation": 2.572500228881836,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 45.15500068664551,
+          "noisyMedian": 47.52488899230957,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 52,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "NC_3",
+        "top1Score": 0.3920595354522977,
+        "top5": [
+          {
+            "label": "NC_3",
+            "score": 0.3920595354522977
+          },
+          {
+            "label": "NC_2",
+            "score": 0.1667681532335534
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0946251990217715
+          },
+          {
+            "label": "NC_5",
+            "score": 0.0616138239077159
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0602439153912876
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "NC_5": {
+      "label": "NC_5",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 557,
+        "sourceFile": "nc5.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 557,
+          "sourceFile": "nc5.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 558,
+          "sourceFile": "nc5.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 559,
+          "sourceFile": "nc5.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 560,
+          "sourceFile": "nc5.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "PRC",
+          "name": "冷凝压力",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 129.5,
+          "reference": 104.69999694824219,
+          "deviation": 24.800003051757812,
+          "normalWindowMedianRange": [
+            104.69999694824219,
+            105.19999694824219
+          ],
+          "sameFaultWindowMedian": 130.0,
+          "noisyMedian": 127.78912734985352,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC",
+          "name": "冷凝剂温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 102.4000015258789,
+          "reference": 90.19999694824219,
+          "deviation": 12.200004577636719,
+          "normalWindowMedianRange": [
+            90.19999694824219,
+            90.5
+          ],
+          "sameFaultWindowMedian": 102.69999694824219,
+          "noisyMedian": 102.6987419128418,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TRC-TCO",
+          "name": "冷凝端接近温差",
+          "unit": "原始温差单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 11.709999084472656,
+          "reference": 1.7399940490722656,
+          "deviation": 9.97000503540039,
+          "normalWindowMedianRange": [
+            1.7199935913085938,
+            2.0
+          ],
+          "sameFaultWindowMedian": 11.949996948242188,
+          "noisyMedian": 14.88613510131836,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 62.64500045776367,
+          "reference": 42.5575008392334,
+          "deviation": 20.087499618530273,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 62.702500343322754,
+          "noisyMedian": 60.42190742492676,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "test": 20,
+        "validation": 16
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "NC_5",
+        "top1Score": 0.9460428457089832,
+        "top5": [
+          {
+            "label": "NC_5",
+            "score": 0.9460428457089832
+          },
+          {
+            "label": "CF_20",
+            "score": 0.0146180714578741
+          },
+          {
+            "label": "NC_3",
+            "score": 0.0109973997175028
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0056609350660416
+          },
+          {
+            "label": "EO_50",
+            "score": 0.0039224258606721
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "EO_14": {
+      "label": "EO_14",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 577,
+        "sourceFile": "eo14.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 577,
+          "sourceFile": "eo14.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 578,
+          "sourceFile": "eo14.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 579,
+          "sourceFile": "eo14.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 580,
+          "sourceFile": "eo14.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TO_sump",
+          "name": "油槽温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 124.19999694824219,
+          "reference": 122.0999984741211,
+          "deviation": 2.0999984741210938,
+          "normalWindowMedianRange": [
+            121.69999694824219,
+            122.5
+          ],
+          "sameFaultWindowMedian": 124.75,
+          "noisyMedian": 124.26810073852539,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TO_feed",
+          "name": "供油温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 117.5999984741211,
+          "reference": 115.89999771118164,
+          "deviation": 1.7000007629394531,
+          "normalWindowMedianRange": [
+            115.5999984741211,
+            116.19999694824219
+          ],
+          "sameFaultWindowMedian": 118.12500190734863,
+          "noisyMedian": 117.4505386352539,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PO_net",
+          "name": "净油压",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 95.79999923706055,
+          "reference": 100.1500015258789,
+          "deviation": -4.350002288818359,
+          "normalWindowMedianRange": [
+            99.95000076293945,
+            100.5
+          ],
+          "sameFaultWindowMedian": 95.77499961853027,
+          "noisyMedian": 94.79977416992188,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 42.44499969482422,
+          "reference": 42.5575008392334,
+          "deviation": -0.11250114440917969,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 42.5024995803833,
+          "noisyMedian": 47.04871940612793,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "EO_14",
+        "top1Score": 0.540551478286257,
+        "top5": [
+          {
+            "label": "EO_14",
+            "score": 0.540551478286257
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.1042494547140917
+          },
+          {
+            "label": "EO_50",
+            "score": 0.097753259224551
+          },
+          {
+            "label": "EO_32",
+            "score": 0.0910859116826738
+          },
+          {
+            "label": "RL_30",
+            "score": 0.0317144597827656
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "EO_32": {
+      "label": "EO_32",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 601,
+        "sourceFile": "eo32.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 601,
+          "sourceFile": "eo32.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 602,
+          "sourceFile": "eo32.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 603,
+          "sourceFile": "eo32.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 604,
+          "sourceFile": "eo32.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TO_sump",
+          "name": "油槽温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 129.0,
+          "reference": 122.0999984741211,
+          "deviation": 6.900001525878906,
+          "normalWindowMedianRange": [
+            121.69999694824219,
+            122.5
+          ],
+          "sameFaultWindowMedian": 129.50000381469727,
+          "noisyMedian": 128.81817626953125,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TO_feed",
+          "name": "供油温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 119.9000015258789,
+          "reference": 115.89999771118164,
+          "deviation": 4.000003814697266,
+          "normalWindowMedianRange": [
+            115.5999984741211,
+            116.19999694824219
+          ],
+          "sameFaultWindowMedian": 120.44999694824219,
+          "noisyMedian": 120.16041946411133,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PO_net",
+          "name": "净油压",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 94.79999923706055,
+          "reference": 100.1500015258789,
+          "deviation": -5.350002288818359,
+          "normalWindowMedianRange": [
+            99.95000076293945,
+            100.5
+          ],
+          "sameFaultWindowMedian": 94.69999885559082,
+          "noisyMedian": 94.90433502197266,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 43.43499946594238,
+          "reference": 42.5575008392334,
+          "deviation": 0.8774986267089844,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 43.82500076293945,
+          "noisyMedian": 46.67287635803223,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "EO_32",
+        "top1Score": 0.4462897487973262,
+        "top5": [
+          {
+            "label": "EO_32",
+            "score": 0.4462897487973262
+          },
+          {
+            "label": "EO_50",
+            "score": 0.2406025289701564
+          },
+          {
+            "label": "EO_68",
+            "score": 0.1405727172238486
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0760635380780191
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0661419899590047
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "EO_50": {
+      "label": "EO_50",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 625,
+        "sourceFile": "eo50.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 625,
+          "sourceFile": "eo50.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 626,
+          "sourceFile": "eo50.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 627,
+          "sourceFile": "eo50.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 628,
+          "sourceFile": "eo50.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TO_sump",
+          "name": "油槽温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 132.60000610351562,
+          "reference": 122.0999984741211,
+          "deviation": 10.500007629394531,
+          "normalWindowMedianRange": [
+            121.69999694824219,
+            122.5
+          ],
+          "sameFaultWindowMedian": 133.04999542236328,
+          "noisyMedian": 132.37039947509766,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TO_feed",
+          "name": "供油温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 123.0999984741211,
+          "reference": 115.89999771118164,
+          "deviation": 7.200000762939453,
+          "normalWindowMedianRange": [
+            115.5999984741211,
+            116.19999694824219
+          ],
+          "sameFaultWindowMedian": 123.44999694824219,
+          "noisyMedian": 123.1865119934082,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PO_net",
+          "name": "净油压",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 94.95000076293945,
+          "reference": 100.1500015258789,
+          "deviation": -5.200000762939453,
+          "normalWindowMedianRange": [
+            99.95000076293945,
+            100.5
+          ],
+          "sameFaultWindowMedian": 94.82499885559082,
+          "noisyMedian": 95.07752227783203,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 43.73500061035156,
+          "reference": 42.5575008392334,
+          "deviation": 1.177499771118164,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 44.17749881744385,
+          "noisyMedian": 45.93910789489746,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 60,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "EO_50",
+        "top1Score": 0.6487597170394978,
+        "top5": [
+          {
+            "label": "EO_50",
+            "score": 0.6487597170394978
+          },
+          {
+            "label": "EO_68",
+            "score": 0.2719341639450618
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0426121224777307
+          },
+          {
+            "label": "EO_32",
+            "score": 0.0159068372248771
+          },
+          {
+            "label": "NC_5",
+            "score": 0.0061741018139374
+          }
+        ],
+        "top1Correct": true,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    },
+    "EO_68": {
+      "label": "EO_68",
+      "testID": 3,
+      "selected": {
+        "modelTestCaseID": 649,
+        "sourceFile": "eo68--unsteady test1.xls",
+        "testID": 3,
+        "window": 0,
+        "rawStart": 576,
+        "rawEndExclusive": 588,
+        "excelRowsInclusive": [
+          578,
+          589
+        ]
+      },
+      "healthyReferences": [
+        {
+          "modelTestCaseID": 1,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 2,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 3,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 4,
+          "sourceFile": "normal.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "sameFaultReferences": [
+        {
+          "modelTestCaseID": 649,
+          "sourceFile": "eo68--unsteady test1.xls",
+          "testID": 3,
+          "window": 0,
+          "rawStart": 576,
+          "rawEndExclusive": 588,
+          "excelRowsInclusive": [
+            578,
+            589
+          ]
+        },
+        {
+          "modelTestCaseID": 650,
+          "sourceFile": "eo68--unsteady test1.xls",
+          "testID": 3,
+          "window": 1,
+          "rawStart": 588,
+          "rawEndExclusive": 600,
+          "excelRowsInclusive": [
+            590,
+            601
+          ]
+        },
+        {
+          "modelTestCaseID": 651,
+          "sourceFile": "eo68--unsteady test1.xls",
+          "testID": 3,
+          "window": 2,
+          "rawStart": 600,
+          "rawEndExclusive": 612,
+          "excelRowsInclusive": [
+            602,
+            613
+          ]
+        },
+        {
+          "modelTestCaseID": 652,
+          "sourceFile": "eo68--unsteady test1.xls",
+          "testID": 3,
+          "window": 3,
+          "rawStart": 612,
+          "rawEndExclusive": 624,
+          "excelRowsInclusive": [
+            614,
+            625
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "metric": "TO_sump",
+          "name": "油槽温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 138.39999389648438,
+          "reference": 122.0999984741211,
+          "deviation": 16.29999542236328,
+          "normalWindowMedianRange": [
+            121.69999694824219,
+            122.5
+          ],
+          "sameFaultWindowMedian": 139.00000381469727,
+          "noisyMedian": 132.62200927734375,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "TO_feed",
+          "name": "供油温度",
+          "unit": "原始温度单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 128.5999984741211,
+          "reference": 115.89999771118164,
+          "deviation": 12.700000762939453,
+          "normalWindowMedianRange": [
+            115.5999984741211,
+            116.19999694824219
+          ],
+          "sameFaultWindowMedian": 129.1500015258789,
+          "noisyMedian": 125.32406616210938,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "PO_net",
+          "name": "净油压",
+          "unit": "原始压力单位",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 92.0999984741211,
+          "reference": 100.1500015258789,
+          "deviation": -8.050003051757812,
+          "normalWindowMedianRange": [
+            99.95000076293945,
+            100.5
+          ],
+          "sameFaultWindowMedian": 92.0999984741211,
+          "noisyMedian": 91.53412246704102,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        },
+        {
+          "metric": "kW",
+          "name": "机组功率",
+          "unit": "kW",
+          "method": "逐时刻取原始通道值/计算通道差，再取12点中位数",
+          "observed": 45.18499946594238,
+          "reference": 42.5575008392334,
+          "deviation": 2.6274986267089844,
+          "normalWindowMedianRange": [
+            42.53499984741211,
+            42.57500076293945
+          ],
+          "sameFaultWindowMedian": 44.954999923706055,
+          "noisyMedian": 44.512001037597656,
+          "criterion": null,
+          "criterionSource": "无经现场批准的阈值；仅健康参照",
+          "observationOrigin": "原始真实台架记录",
+          "noisyOrigin": "+10 dB合成噪声窗口"
+        }
+      ],
+      "counts": {
+        "train": 56,
+        "validation": 24,
+        "test": 24
+      },
+      "prediction": {
+        "model": "ThermoFlow-Net",
+        "snrDB": 10,
+        "top1": "EO_50",
+        "top1Score": 0.6353157159670455,
+        "top5": [
+          {
+            "label": "EO_50",
+            "score": 0.6353157159670455
+          },
+          {
+            "label": "EO_68",
+            "score": 0.2873305903162275
+          },
+          {
+            "label": "FWC_10",
+            "score": 0.0389486029321976
+          },
+          {
+            "label": "EO_32",
+            "score": 0.0134066754265347
+          },
+          {
+            "label": "RO_40",
+            "score": 0.0062027506860405
+          }
+        ],
+        "top1Correct": false,
+        "top5Correct": true,
+        "note": "这是已保存的模型实验输出；案例映射以真实标签为准，并非以预测标签选择观察窗口。"
+      },
+      "sourceIDs": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "selectionRule": "固定测试清单中先按工况编号、窗口号、原始起点排序，取首窗；正常参照为同预定工况的全部正常测试窗口，逐窗中位数再取中位数。仅事后证据，不进入训练、阈值或模型选择。"
+    }
+  }
+}

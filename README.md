@@ -1,5 +1,7 @@
 # production_simulator
 
+涂装工艺通过 `painting` 协议接入 `painting_simulator` 的 ThermoFlow-Net 冷水机组服务。数据窗口为 `12×40`，模型返回 29 个类别，故障类别与 28 个涂装图谱案例对应。配置、字段映射与联调入口见 [涂装冷水机组接入说明](docs/涂装冷水机组接入说明.md)。
+
 ## Conda 环境
 
 项目使用名为 `simulator` 的 Python 3.11 Conda 环境：

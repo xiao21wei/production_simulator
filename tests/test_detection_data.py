@@ -362,5 +362,86 @@ class MfddtDetectionDataTest(unittest.TestCase):
         )
 
 
+class PaintingDetectionDataTest(unittest.TestCase):
+    def setUp(self):
+        self.provider = MachineDetectionDataProvider(
+            base_url="http://painting.test", protocol="painting",
+        )
+        self.features = ["TEI", "TEO", "FWC", "kW"] + [
+            f"sensor_{index}" for index in range(36)
+        ]
+        self.requests = []
+        self.provider._get_json = self._get_json
+
+    def _get_json(self, path, query=None):
+        self.requests.append((path, query))
+        if path == "/api/v1/meta":
+            return {
+                "service": "painting-chiller-anomaly-simulator",
+                "contract": {"model_input_shape": [12, 40]},
+                "ml": {"model_name": "ThermoFlow-Net", "num_classes": 29},
+                "features_detail": [
+                    {"name": name, "index": index}
+                    for index, name in reversed(list(enumerate(self.features)))
+                ],
+                "class_mapping": [{"candidateID": "FWC_20", "caseID": "CASE-20261205-97002"}],
+            }
+        if path == "/api/v1/machines":
+            return {"machines": [{"machine_id": 0, "T": 4000}]}
+        prediction = {
+            "machine_id": 0, "t": 85, "t_effective": 85,
+            "prediction": 1, "is_alarm": True,
+            "probability": 0.61, "anomaly_score": 0.99, "threshold": None,
+            "raw_fault_class": "FWC_20", "active_fault_labels": ["FWC_20"],
+            "severity_level": "L2", "anomaly_type": "short_failure",
+            "recommended_duration": 10, "case_id": "CASE-20261205-97002",
+            "fault_event_id": "p3_m0_c0_80_90_FWC_20",
+            "sensor_summary": {"FWC": 40.0},
+        }
+        if path == "/api/v1/detect/batch":
+            return {"t": 85, "results": [prediction]}
+        if path == "/api/v1/detect":
+            return prediction
+        if path == "/api/v1/window":
+            return {"T": 4000, "window": {"data": [[0.0] * 40 for _ in range(12)]}}
+        if path == "/api/v1/truth":
+            return {"label": 2, "label_name": "FWC_20"}
+        if path == "/api/v1/events":
+            return {"events": [{"start": 80, "end": 90}]}
+        raise AssertionError(path)
+
+    def test_painting_metadata_uses_all_40_channels_in_model_order(self):
+        metadata = self.provider.meta()
+        self.assertEqual(metadata["protocol"], "painting")
+        self.assertEqual([item["name"] for item in metadata["selected_features"]], self.features)
+        self.assertEqual(metadata["ml"]["num_classes"], 29)
+        self.assertEqual(metadata["class_mapping"][0]["candidateID"], "FWC_20")
+
+    def test_painting_batch_preserves_class_confidence_and_graph_fields(self):
+        result = self.provider.predict(85, machine_count=1)["predictions"][0]
+        self.assertEqual(result["probability"], 0.61)
+        self.assertEqual(result["anomaly_score"], 0.99)
+        self.assertIsNone(result["threshold"])
+        self.assertEqual(result["raw_fault_class"], "FWC_20")
+        self.assertEqual(result["case_id"], "CASE-20261205-97002")
+        self.assertEqual(result["sensor_summary"], {"FWC": 40.0})
+
+    def test_painting_current_window_test_has_no_legacy_threshold_conversion(self):
+        self.assertIsNone(self.provider.predict_one(0, 85)["threshold"])
+        self.assertEqual(len(self.provider.window(0, 85)["window"]["data"]), 12)
+        self.assertEqual(self.provider.truth(0, 85)["label_name"], "FWC_20")
+        self.assertEqual(self.provider.events(0)["events"][0]["start"], 80)
+        self.assertNotIn("/api/v1/predict", [path for path, _query in self.requests])
+
+    def test_painting_rejects_old_compressor_contract_without_caching_it(self):
+        self.provider._get_json = lambda *_args, **_kwargs: {
+            "contract": {"model_input_shape": [160, 8]},
+        }
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "12x40"):
+                self.provider.meta()
+        self.assertIsNone(self.provider.meta_payload)
+
+
 if __name__ == "__main__":
     unittest.main()
