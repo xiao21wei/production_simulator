@@ -3229,6 +3229,23 @@ class Simulator:
             ]
             task.waiting_time = 0
 
+        preferred_start_times = (
+            getattr(self, "preferred_start_times", None) or {}
+        )
+        use_preferred_order = any(
+            (job_id, task.operation_id) in preferred_start_times
+            for job_id, task in unfinished_tasks
+        )
+
+        def _ready_priority(entry):
+            q_rel, _, e_job_id, e_op_id, _ = entry
+            e_machine_id = assignments[(e_job_id, e_op_id)]
+            est_start = max(q_rel, self.machines[e_machine_id].ready_time)
+            pref_start = float(
+                preferred_start_times.get((e_job_id, e_op_id), q_rel)
+            )
+            return (est_start, pref_start, q_rel, e_job_id, e_op_id)
+
         operation_queue = []
         for job in self.jobs:
             if job.is_canceled or job.job_id in self.pending_manual_order_jobs:
@@ -3268,27 +3285,33 @@ class Simulator:
                     release_time,
                     float(next_task.ready_not_before),
                 )
-            heapq.heappush(
-                operation_queue,
-                (
-                    self._reoptimizationReleaseEstimate(
-                        job.job_id,
-                        next_operation_id,
-                        assignments[
-                            (job.job_id, next_operation_id)
-                        ],
-                        release_time,
-                        old_transport_states[
-                            (job.job_id, next_operation_id)
-                        ],
-                        now,
-                    ),
-                    0,
-                    job.job_id,
-                    next_operation_id,
-                    release_time,
-                ),
+            queue_release_time = self._reoptimizationReleaseEstimate(
+                job.job_id,
+                next_operation_id,
+                assignments[(job.job_id, next_operation_id)],
+                release_time,
+                old_transport_states[(job.job_id, next_operation_id)],
+                now,
             )
+            if (
+                respect_ready_not_before
+                and next_task.ready_not_before is not None
+            ):
+                queue_release_time = max(
+                    queue_release_time,
+                    float(next_task.ready_not_before),
+                )
+            entry = (
+                queue_release_time,
+                0,
+                job.job_id,
+                next_operation_id,
+                release_time,
+            )
+            if use_preferred_order:
+                operation_queue.append(entry)
+            else:
+                heapq.heappush(operation_queue, entry)
 
         preserved_plans = [
             operation
@@ -3341,13 +3364,21 @@ class Simulator:
                 )
 
         while operation_queue:
+            if use_preferred_order:
+                best_idx = min(
+                    range(len(operation_queue)),
+                    key=lambda idx: _ready_priority(operation_queue[idx]),
+                )
+                entry = operation_queue.pop(best_idx)
+            else:
+                entry = heapq.heappop(operation_queue)
             (
                 _queue_release_time,
                 _,
                 job_id,
                 operation_id,
                 release_time,
-            ) = heapq.heappop(operation_queue)
+            ) = entry
             job = self.jobs[job_id]
             task = job.tasks[operation_id]
             machine_id = assignments[(job_id, operation_id)]
@@ -3774,16 +3805,17 @@ class Simulator:
                         next_release_time,
                         float(next_task.ready_not_before),
                     )
-                heapq.heappush(
-                    operation_queue,
-                    (
-                        next_release_time,
-                        0,
-                        job_id,
-                        next_operation_id,
-                        end_time,
-                    ),
+                next_entry = (
+                    next_release_time,
+                    0,
+                    job_id,
+                    next_operation_id,
+                    end_time,
                 )
+                if use_preferred_order:
+                    operation_queue.append(next_entry)
+                else:
+                    heapq.heappush(operation_queue, next_entry)
 
         processing_machine_ids = {
             task.assigned_machine for task in processing_tasks

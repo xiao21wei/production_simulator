@@ -1016,6 +1016,7 @@ class ManagementEfficiencyRunner:
 
                 def _record_manual_greedy_reopt(trigger_name):
                     self._unblock_all_stages(sim)
+                    sim.preferred_start_times.clear()
                     assignments = sim._greedyUnfinishedAssignments()
                     reopt_result = {}
                     if assignments:
@@ -1254,6 +1255,7 @@ class ManagementEfficiencyRunner:
                 now = float(context["timestamp"])
                 self._unblock_all_stages(simulator)
                 if normalized_method == "GREEDY":
+                    simulator.preferred_start_times.clear()
                     assignments = (
                         simulator._greedyUnfinishedAssignments()
                     )
@@ -1866,8 +1868,9 @@ class ManagementEfficiencyRunner:
                 )
             }
         ) or [1]
-        raw_text, additional_text, delivery_text = (
-            self._build_merged_instance(manager)
+        is_anomaly = phase != "initial"
+        current_time = (
+            0.0 if not is_anomaly else float(_current_event_timestamp(manager))
         )
         method_options = dict(method_config or {})
         with manager.state.lock:
@@ -1878,8 +1881,45 @@ class ManagementEfficiencyRunner:
             manager.state.status = "reoptimizing"
         manager.simulator.pause()
         try:
+            if is_anomaly:
+                self._unblock_all_stages(manager.simulator)
+                manager.simulator.deferUnavailableTasks(
+                    current_time=current_time
+                )
+            spec = self._build_merged_instance_spec(
+                manager,
+                only_unfinished=is_anomaly,
+                exclude_unavailable_machines=is_anomaly,
+                current_time=current_time,
+            )
+            if spec["job_count"] == 0:
+                with manager.state.lock:
+                    manager.state.status = "running"
+                reoptimization_calls.append(
+                    {
+                        "method": method_name,
+                        "config": dict(method_options),
+                        "process_id": 0,
+                        "process_ids": process_ids,
+                        "merged": True,
+                        "phase": phase,
+                        "objectives": {},
+                    }
+                )
+                return {
+                    "success": True,
+                    "applied": False,
+                    "assignment_count": 0,
+                    "merged_objectives": {},
+                }
+            raw_text = spec["raw_text"]
+            additional_text = spec["additional_text"]
+            delivery_text = spec["delivery_text"]
+            operation_map = spec["operation_map"]
+            unavailable_machines = spec["unavailable_machines"]
+
             if method_name == "HLS":
-                num_jobs = len(manager.simulator.jobs)
+                num_jobs = spec["job_count"]
                 additional_lines = additional_text.splitlines()
                 delivery_lines = [
                     line
@@ -1980,47 +2020,69 @@ class ManagementEfficiencyRunner:
                 applied_method_config = dict(method_options)
                 applied_method_config["timeout"] = 30
 
+            for real_key in operation_map.values():
+                manager.simulator.preferred_start_times.pop(real_key, None)
+
+            def _fallback_machine_for_task(task):
+                candidates = [
+                    candidate
+                    for candidate in task.eligible_machines
+                    if candidate not in unavailable_machines
+                ]
+                if not candidates:
+                    candidates = list(task.eligible_machines)
+                return min(
+                    candidates,
+                    key=lambda candidate: (
+                        task.processing_times[candidate],
+                        candidate,
+                    ),
+                )
+
             assignments = {}
             for row in model_result.get("schedule", []):
-                job_id = int(row["job_id"])
-                operation_index = int(row["operation_index"])
-                task = manager.simulator.jobs[job_id].tasks[
-                    operation_index
-                ]
+                inst_key = (
+                    int(row["job_id"]),
+                    int(row["operation_index"]),
+                )
+                real_key = operation_map.get(inst_key)
+                if real_key is None:
+                    continue
+                real_job_id, real_op_id = real_key
+                task = manager.simulator.jobs[real_job_id].tasks[real_op_id]
                 if task.status in {"completed", "processing"}:
                     continue
                 machine_id = int(row["machine_id"])
-                if machine_id not in task.eligible_machines:
-                    machine_id = min(
-                        task.eligible_machines,
-                        key=lambda candidate: (
-                            task.processing_times[candidate],
-                            candidate,
-                        ),
-                    )
-                assignments[(job_id, task.operation_id)] = machine_id
-                manager.simulator.preferred_start_times[
-                    (job_id, task.operation_id)
-                ] = float(row.get("start_time", 0.0))
+                if (
+                    machine_id not in task.eligible_machines
+                    or machine_id in unavailable_machines
+                ):
+                    machine_id = _fallback_machine_for_task(task)
+                assignments[real_key] = machine_id
+                manager.simulator.preferred_start_times[real_key] = (
+                    current_time + float(row.get("start_time", 0.0))
+                )
+
+            is_deferred = getattr(manager.simulator, "_isDeferredTask", None)
+            for real_key in operation_map.values():
+                if real_key in assignments:
+                    continue
+                real_job_id, real_op_id = real_key
+                task = manager.simulator.jobs[real_job_id].tasks[real_op_id]
+                if task.status not in {"pending", "scheduled", "blocked"}:
+                    continue
+                if callable(is_deferred) and is_deferred(real_key):
+                    continue
+                assignments[real_key] = _fallback_machine_for_task(task)
+
             manager.simulator.preferred_machine_assignments.update(
                 assignments
             )
-            if phase == "initial":
-                reoptimization = (
-                    self._apply_all_process_assignments(
-                        manager,
-                        assignments,
-                        current_time=0.0,
-                    )
-                )
-            else:
-                reoptimization = (
-                    self._apply_all_process_assignments(
-                        manager,
-                        assignments,
-                        current_time=_current_event_timestamp(manager),
-                    )
-                )
+            reoptimization = self._apply_all_process_assignments(
+                manager,
+                assignments,
+                current_time=current_time,
+            )
         except Exception:
             with manager.state.lock:
                 manager.state.status = "running"
@@ -2195,20 +2257,80 @@ class ManagementEfficiencyRunner:
         }
 
     @staticmethod
-    def _build_merged_instance(manager):
+    def _build_merged_instance_spec(
+        manager,
+        *,
+        only_unfinished=False,
+        exclude_unavailable_machines=False,
+        current_time=0.0,
+    ):
         simulator = manager.simulator
-        num_jobs = len(simulator.jobs)
         num_machines = len(simulator.machines)
-        raw_rows = [f"{num_jobs} {num_machines} 0"]
+        if exclude_unavailable_machines:
+            unavailable_machines = {
+                int(getattr(machine, "machine_id", idx))
+                for idx, machine in enumerate(simulator.machines)
+                if getattr(machine, "machine_status", "idle")
+                in {"failed", "repairing"}
+            }
+        else:
+            unavailable_machines = set()
+
+        pending_manual_jobs = set(
+            getattr(simulator, "pending_manual_order_jobs", ())
+        )
+        is_deferred = getattr(simulator, "_isDeferredTask", None)
+        raw_job_rows = []
         energy_rows = []
         delivery_rows = [
             "# priority ready_time due_time earliness_cost tardiness_cost"
         ]
-        for job in simulator.jobs:
-            raw_values = [str(job.operation_count)]
-            energy_values = [str(job.operation_count)]
-            for task in job.tasks:
-                options = sorted(task.eligible_machines)
+        operation_map = {}
+
+        for job_idx, job in enumerate(simulator.jobs):
+            real_job_id = int(getattr(job, "job_id", job_idx))
+            if getattr(job, "is_canceled", False) or (
+                real_job_id in pending_manual_jobs
+            ):
+                continue
+            if only_unfinished:
+                selected_tasks = [
+                    task
+                    for op_idx, task in enumerate(job.tasks)
+                    if getattr(task, "status", "pending")
+                    in {"pending", "scheduled", "blocked"}
+                    and not (
+                        callable(is_deferred)
+                        and is_deferred(
+                            (
+                                real_job_id,
+                                int(getattr(task, "operation_id", op_idx)),
+                            )
+                        )
+                    )
+                ]
+            else:
+                selected_tasks = list(job.tasks)
+
+            if not selected_tasks:
+                continue
+
+            inst_job_idx = len(energy_rows)
+            raw_values = [str(len(selected_tasks))]
+            energy_values = [str(len(selected_tasks))]
+            for inst_op_idx, task in enumerate(selected_tasks):
+                real_op_id = int(getattr(task, "operation_id", inst_op_idx))
+                operation_map[(inst_job_idx, inst_op_idx)] = (
+                    real_job_id,
+                    real_op_id,
+                )
+                options = sorted(
+                    m
+                    for m in task.eligible_machines
+                    if m not in unavailable_machines
+                )
+                if not options:
+                    options = sorted(task.eligible_machines)
                 raw_values.append(str(len(options)))
                 energy_values.append(str(len(options)))
                 for machine_id in options:
@@ -2250,20 +2372,71 @@ class ManagementEfficiencyRunner:
                             ),
                         ]
                     )
-            raw_rows.append(" ".join(raw_values))
+            raw_job_rows.append(" ".join(raw_values))
             energy_rows.append(" ".join(energy_values))
+
+            weight = max(1, int(round(float(getattr(job, "priority", 1)))))
+            if only_unfinished:
+                first_task = selected_tasks[0]
+                first_op_id = int(getattr(first_task, "operation_id", 0))
+                if first_op_id == 0:
+                    eff_ready = max(
+                        float(current_time),
+                        float(getattr(job, "ready_time", 0.0)),
+                    )
+                else:
+                    predecessor = job.tasks[first_op_id - 1]
+                    pred_end = (
+                        simulator._taskEffectiveEnd(predecessor)
+                        if hasattr(simulator, "_taskEffectiveEnd")
+                        else float(current_time)
+                    )
+                    eff_ready = max(
+                        float(current_time),
+                        float(
+                            pred_end
+                            if pred_end is not None
+                            else current_time
+                        ),
+                    )
+                rel_ready = max(0, int(round(eff_ready - float(current_time))))
+                rel_due = max(
+                    rel_ready,
+                    int(
+                        round(
+                            float(getattr(job, "due_time", 0.0))
+                            - float(current_time)
+                        )
+                    ),
+                )
+            else:
+                rel_ready = max(
+                    0, int(round(float(getattr(job, "ready_time", 0.0))))
+                )
+                rel_due = max(
+                    rel_ready,
+                    int(round(float(getattr(job, "due_time", 0.0)))),
+                )
+            early_cost = max(
+                0, int(round(float(getattr(job, "earliness_cost", 0.0))))
+            )
+            tardy_cost = max(
+                0, int(round(float(getattr(job, "tardiness_cost", 0.0))))
+            )
             delivery_rows.append(
                 " ".join(
-                    str(max(0, int(round(float(value)))))
+                    str(value)
                     for value in (
-                        job.priority,
-                        job.ready_time,
-                        job.due_time,
-                        job.earliness_cost,
-                        job.tardiness_cost,
+                        weight,
+                        rel_ready,
+                        rel_due,
+                        early_cost,
+                        tardy_cost,
                     )
                 )
             )
+
+        raw_rows = [f"{len(energy_rows)} {num_machines} 0", *raw_job_rows]
         additional_rows = [
             *energy_rows,
             *[
@@ -2281,10 +2454,27 @@ class ManagementEfficiencyRunner:
                 for row in simulator.transport_energy
             ],
         ]
+        return {
+            "raw_text": "\n".join(raw_rows) + "\n",
+            "additional_text": "\n".join(additional_rows) + "\n",
+            "delivery_text": "\n".join(delivery_rows) + "\n",
+            "job_count": len(energy_rows),
+            "operation_map": operation_map,
+            "unavailable_machines": unavailable_machines,
+        }
+
+    @staticmethod
+    def _build_merged_instance(manager):
+        spec = ManagementEfficiencyRunner._build_merged_instance_spec(
+            manager,
+            only_unfinished=False,
+            exclude_unavailable_machines=False,
+            current_time=0.0,
+        )
         return (
-            "\n".join(raw_rows) + "\n",
-            "\n".join(additional_rows) + "\n",
-            "\n".join(delivery_rows) + "\n",
+            spec["raw_text"],
+            spec["additional_text"],
+            spec["delivery_text"],
         )
 
     @staticmethod
