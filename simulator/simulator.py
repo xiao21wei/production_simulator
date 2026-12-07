@@ -2524,7 +2524,7 @@ class Simulator:
             for operation in machine.pending_operations
         ]
 
-    def replanRemainingOperations(self):
+    def replanRemainingOperations(self, respect_ready_not_before=False):
         """取消未完成工序事件，并从当前时刻重建全部剩余机器队列。"""
         operation_event_types = (
             JobSubmitEvent,
@@ -2614,6 +2614,15 @@ class Simulator:
                 self.curr_time,
                 job.ready_time if next_operation_id == 0 else 0,
             )
+            initial_task = job.tasks[next_operation_id]
+            if (
+                respect_ready_not_before
+                and initial_task.ready_not_before is not None
+            ):
+                initial_release_time = max(
+                    initial_release_time,
+                    float(initial_task.ready_not_before),
+                )
             initial_machine_id = self.placeOperation(
                 job.job_id,
                 next_operation_id,
@@ -2647,6 +2656,7 @@ class Simulator:
                 release_time,
             ) = heapq.heappop(operation_queue)
             job = self.jobs[job_id]
+            task = job.tasks[operation_id]
             machine_id = self.placeOperation(job_id, operation_id)
             if machine_id == -1:
                 continue
@@ -2688,7 +2698,6 @@ class Simulator:
             )
             machine.enqueueOperation(planned_operation)
             machine.ready_time = end_time
-            task = job.tasks[operation_id]
             task.status = "scheduled"
             task.assigned_machine = machine_id
             task.planned_start = start_time
@@ -2728,20 +2737,30 @@ class Simulator:
                     job_id,
                     next_operation_id,
                 )
-                next_release_time = self.operationReleaseTime(
+                next_task = job.tasks[next_operation_id]
+                next_release_time = end_time
+                if (
+                    respect_ready_not_before
+                    and next_task.ready_not_before is not None
+                ):
+                    next_release_time = max(
+                        next_release_time,
+                        float(next_task.ready_not_before),
+                    )
+                next_queue_release = self.operationReleaseTime(
                     job_id,
                     next_operation_id,
                     next_machine_id,
-                    end_time,
+                    next_release_time,
                 )[0]
                 heapq.heappush(
                     operation_queue,
                     (
-                        next_release_time,
+                        next_queue_release,
                         neg_priority,
                         job_id,
                         next_operation_id,
-                        end_time,
+                        next_release_time,
                     ),
                 )
 

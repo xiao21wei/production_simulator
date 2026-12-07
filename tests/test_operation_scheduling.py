@@ -9,6 +9,9 @@ from simulator.event import (
     TransportFinishEvent,
 )
 from simulator.simulator import Simulator
+from system.job import Job, Task
+from system.machine import Machine
+from system.schedule import Schedule
 
 
 class OperationSchedulingTest(unittest.TestCase):
@@ -409,6 +412,84 @@ class OperationSchedulingTest(unittest.TestCase):
                 bool(machine.pending_operations)
                 for machine in simulator.machines
             ),
+        )
+
+    def test_replanning_ignores_ready_constraints_by_default(self):
+        simulator = self._create_legacy_replanning_simulator(
+            ((1000.0, 2000.0),)
+        )
+
+        simulator.replanRemainingOperations()
+
+        self.assertEqual(
+            [task.planned_start for task in simulator.jobs[0].tasks],
+            [0.0, 10.0],
+        )
+
+    def test_replanning_orders_initial_operations_by_own_ready_constraint(self):
+        for completed_first in (False, True):
+            with self.subTest(completed_first=completed_first):
+                constraints = (
+                    ((None, 1000.0), (2000.0,), (None,))
+                    if completed_first
+                    else ((1000.0,), (2000.0,), (None,))
+                )
+                simulator = self._create_legacy_replanning_simulator(
+                    constraints
+                )
+                if completed_first:
+                    completed = simulator.jobs[0].tasks[0]
+                    completed.status = "completed"
+                    completed.assigned_machine = 0
+                    completed.actual_end = 10.0
+                    simulator.completed_operations.add((0, 0))
+                    simulator.curr_time = 10.0
+                simulator.jobs[2].ready_time = 20.0
+
+                simulator.replanRemainingOperations(
+                    respect_ready_not_before=True
+                )
+
+                self.assertEqual(
+                    simulator.jobs[0].tasks[-1].planned_start, 1000.0
+                )
+                self.assertEqual(
+                    simulator.jobs[1].tasks[0].planned_start, 2000.0
+                )
+                self.assertEqual(
+                    simulator.jobs[2].tasks[0].planned_start, 20.0
+                )
+                self.assertEqual(
+                    [
+                        (operation.job_id, operation.operation_id)
+                        for operation in simulator.machines[0].pending_operations
+                    ],
+                    [(2, 0), (0, int(completed_first)), (1, 0)],
+                )
+
+    def test_replanning_orders_successors_by_own_ready_constraint(self):
+        simulator = self._create_legacy_replanning_simulator(
+            (
+                (None, 1000.0, None),
+                (None, 2000.0, None),
+                (None, None, 3000.0),
+            )
+        )
+        simulator.jobs[2].ready_time = 20.0
+
+        simulator.replanRemainingOperations(respect_ready_not_before=True)
+
+        self.assertEqual(
+            [task.planned_start for task in simulator.jobs[0].tasks],
+            [0.0, 1000.0, 1010.0],
+        )
+        self.assertEqual(
+            [task.planned_start for task in simulator.jobs[1].tasks],
+            [10.0, 2000.0, 2010.0],
+        )
+        self.assertEqual(
+            [task.planned_start for task in simulator.jobs[2].tasks],
+            [20.0, 30.0, 3000.0],
         )
 
     def test_terminal_validation_rejects_unfinished_operations(self):
@@ -1250,6 +1331,43 @@ class OperationSchedulingTest(unittest.TestCase):
         self.assertTrue(saw_transport_energy)
         self.assertTrue(saw_processing_energy)
         self.assertTrue(saw_delivery_penalty)
+
+    @staticmethod
+    def _create_legacy_replanning_simulator(ready_constraints):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.machines = [Machine(0, "idle", 0.0, [], [])]
+        simulator.scheduled_operations = [[]]
+        simulator.schedule = Schedule(0, 1, [[]], [[]], [[]])
+        simulator.transport_time = [[0.0]]
+        simulator.transport_energy = [[0.0]]
+        for job_id, constraints in enumerate(ready_constraints):
+            tasks = []
+            for operation_id, ready_not_before in enumerate(constraints):
+                task = Task(
+                    f"{job_id}-{operation_id}",
+                    job_id,
+                    operation_id,
+                    {0: 10.0},
+                    {0: 1.0},
+                )
+                task.ready_not_before = ready_not_before
+                tasks.append(task)
+            simulator.jobs.append(
+                Job(
+                    job_id=job_id,
+                    operation_count=len(tasks),
+                    operation_times=[[10.0] for _ in tasks],
+                    operation_energy=[[1.0] for _ in tasks],
+                    ready_time=0.0,
+                    due_time=3000.0,
+                    earliness_cost=0.0,
+                    tardiness_cost=0.0,
+                    weight=1.0,
+                    tasks=tasks,
+                )
+            )
+        return simulator
 
     @staticmethod
     def _create_simulator():
