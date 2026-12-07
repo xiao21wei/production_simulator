@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from HLS_test.hls_engine import HLSDeploymentEngine
 from simulator.config import DEFAULT_CONFIG_PATH
-from simulator.event import OrderInsertEvent
+from simulator.event import OperationStartEvent, OrderInsertEvent, TransportFinishEvent
 from simulator.management_efficiency import ManagementEfficiencyRunner
 from simulator.simulator import Simulator
 from web_app import SimulationManager
@@ -557,6 +557,131 @@ class ClosedLoopSchedulingFixesTest(unittest.TestCase):
         disconnected = [dict(seg) for seg in op1.transport_segments]
         disconnected[1]["source_machine"] = 4
         self.assertFalse(sim._transportChainMatchesPredecessor(0, disconnected, op0))
+
+    def _op0_relocation(self):
+        sim = self._build_default_simulator()
+        for job in sim.jobs[1:]:
+            job.ready_time = 2000.0
+        assignments = sim._greedyUnfinishedAssignments()
+        assignments[(0, 0)] = 4
+        sim.reoptimizeUnfinishedOperations(assignments, current_time=0.0)
+        sim.handleEvent(next(
+            event for event in sim.event_queue
+            if isinstance(event, OperationStartEvent)
+            and (event.job_id, event.operation_id) == (0, 0)
+        ))
+        task = sim.jobs[0].tasks[0]
+        self.assertEqual(task.status, "processing")
+        sim.curr_time = 1.0
+        result = sim.startMachineAnomaly(
+            4, "medium_failure", 20, current_time=1.0, disposal_method="migrate",
+        )
+        self.assertNotEqual(task.assigned_machine, 4)
+        self.assertGreater(task.transport_time, 0)
+        manager = SimulationManager(config_path=DEFAULT_CONFIG_PATH, speed=10, realtime=False)
+        manager.simulator = sim
+        return manager, task, result
+
+    def test_op0_relocation_survives_unified_recalculation_and_arrival(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                manager, task, result = self._op0_relocation()
+                sim = manager.simulator
+                target = task.assigned_machine
+                segment = dict(task.transport_segments[0])
+                if legacy:
+                    task.transport_segments = []
+                arrival = segment["transport_end"]
+                energy = segment["transport_energy"]
+                for now in (1.0, (1.0 + arrival) / 2, arrival):
+                    sim.curr_time = now
+                    ManagementEfficiencyRunner._recalculate_unfinished_times(
+                        manager, now, [],
+                    )
+                    self.assertEqual(task.assigned_machine, target)
+                    self.assertEqual(len(task.transport_segments), 1)
+                    self.assertEqual(task.transport_start, segment["transport_start"])
+                    self.assertEqual(task.transport_end, arrival)
+                    self.assertEqual(task.transport_completed, now >= arrival)
+                    self.assertEqual(task.current_location_machine, target if now >= arrival else 4)
+                    self.assertEqual(task.total_transport_energy, energy if now >= arrival else 0)
+                    self.assertEqual(task.committed_transport_energy, 0)
+                    self.assertGreaterEqual(task.planned_start, result["recovery_time"])
+                    wakeups = [
+                        event for event in sim.event_queue
+                        if isinstance(event, TransportFinishEvent)
+                        and (event.job_id, event.operation_id) == (0, 0)
+                    ]
+                    self.assertEqual(len(wakeups), 0 if now >= arrival else 1)
+                    if wakeups:
+                        self.assertEqual(wakeups[0].timestamp, arrival)
+                sim.updateEventQueue()
+                while sim.event_queue and sim.event_queue[0].timestamp <= result["recovery_time"]:
+                    event = sim.event_queue.pop(0)
+                    sim.curr_time = event.timestamp
+                    sim.handleEvent(event)
+                    sim.updateEventQueue()
+                self.assertEqual(task.status, "processing")
+                self.assertGreaterEqual(task.actual_start, result["recovery_time"])
+
+    def test_op0_transport_completion_and_initial_zero_transport_path(self):
+        sim = self._build_default_simulator()
+        self.assertFalse(sim._inboundTransportCompleted(0, 0, 1.0))
+        self.assertTrue(sim._inboundTransportCompleted(0, 0, 0.0))
+        sim.reoptimizeUnfinishedOperations(sim._greedyUnfinishedAssignments(), current_time=0)
+        for job in sim.jobs:
+            task = job.tasks[0]
+            self.assertEqual(task.transport_segments, [])
+            self.assertEqual(task.transport_time, 0)
+            self.assertTrue(task.transport_completed)
+            self.assertEqual(task.current_location_machine, task.assigned_machine)
+
+    def test_op0_relocation_arrival_event_wakes_only_after_recovery_bound(self):
+        manager, task, result = self._op0_relocation()
+        sim = manager.simulator
+        arrival = task.transport_end
+        energy = task.transport_energy
+        ManagementEfficiencyRunner._recalculate_unfinished_times(manager, 1.0, [])
+        event = next(
+            event for event in sim.event_queue
+            if isinstance(event, TransportFinishEvent)
+            and (event.job_id, event.operation_id) == (0, 0)
+        )
+        sim.event_queue.remove(event)
+        sim.curr_time = arrival
+        self.assertTrue(sim.handleTransportFinishEvent(event))
+        self.assertTrue(task.transport_completed)
+        self.assertEqual(task.current_location_machine, task.assigned_machine)
+        self.assertEqual(task.total_transport_energy, energy)
+        self.assertIsNone(task.actual_start)
+        task.transport_segments = []
+        ManagementEfficiencyRunner._recalculate_unfinished_times(manager, arrival, [])
+        self.assertEqual(len(task.transport_segments), 1)
+        self.assertEqual(task.total_transport_energy, energy)
+        sim.updateEventQueue()
+        while sim.event_queue and sim.event_queue[0].timestamp <= result["recovery_time"]:
+            event = sim.event_queue.pop(0)
+            sim.curr_time = event.timestamp
+            sim.handleEvent(event)
+            sim.updateEventQueue()
+        self.assertEqual(task.actual_start, result["recovery_time"])
+
+    def test_op0_transport_chain_validates_without_predecessor(self):
+        sim = self._build_default_simulator()
+        chain = [{
+            "source_machine": 4, "target_machine": 2,
+            "transport_start": 5.0, "transport_end": 6.0, "transport_time": 1.0,
+        }, {
+            "source_machine": 2, "target_machine": 3,
+            "transport_start": 11.0, "transport_end": 14.0, "transport_time": 3.0,
+        }]
+        self.assertTrue(sim._transportChainMatchesPredecessor(0, chain, None))
+        chain[1]["transport_end"] = 13.0
+        self.assertFalse(sim._transportChainMatchesPredecessor(0, chain, None))
+        chain[1].update(transport_start=5.5, transport_end=8.5)
+        self.assertFalse(sim._transportChainMatchesPredecessor(0, chain, None))
+        chain[1].update(transport_start=11.0, transport_end=14.0, source_machine=4)
+        self.assertFalse(sim._transportChainMatchesPredecessor(0, chain, None))
 
     def test_reoptimization_preserves_truly_in_progress_transport_segment(self):
         """A transport already underway at now (start <= now < end) must still chain."""

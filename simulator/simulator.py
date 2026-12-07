@@ -3490,15 +3490,26 @@ class Simulator:
                     ],
                 }]
             previous_transport_valid = (
-                operation_id == 0
-                or self._transportChainMatchesPredecessor(
+                self._transportChainMatchesPredecessor(
                     job_id,
                     previous_chain,
                     predecessor,
                 )
             )
+            has_op0_relocation = bool(
+                previous_chain
+                or previous_transport["source_machine"] is not None
+                or (
+                    task.interrupted_at is not None
+                    and previous_transport["current_location_machine"] is not None
+                    and previous_transport["current_location_machine"]
+                    != previous_transport["assigned_machine"]
+                )
+            )
+            if operation_id == 0 and previous_transport_valid:
+                previous_segments = previous_chain
 
-            if operation_id == 0:
+            if operation_id == 0 and not has_op0_relocation:
                 source_machine = None
                 inbound_transport = 0
                 inbound_energy = 0
@@ -3523,9 +3534,10 @@ class Simulator:
                 transport_completed = True
                 transport_segments = [
                     dict(segment)
-                    for segment in previous_transport[
-                        "transport_segments"
-                    ]
+                    for segment in (
+                        previous_chain if operation_id == 0
+                        else previous_transport["transport_segments"]
+                    )
                 ]
             else:
                 previous_segments = (
@@ -3731,7 +3743,11 @@ class Simulator:
                             ]
                         )
                     else:
-                        source_machine = predecessor.assigned_machine
+                        source_machine = (
+                            predecessor.assigned_machine
+                            if predecessor is not None
+                            else previous_transport["current_location_machine"]
+                        )
 
                     transport_available_time = (
                         max(now, release_time)
@@ -4308,7 +4324,30 @@ class Simulator:
         """Estimate when an unfinished task can enter its target machine."""
         job = self.jobs[job_id]
         if operation_id == 0:
-            return max(fallback_time, now, job.ready_time)
+            release_time = max(fallback_time, now, job.ready_time)
+            segments = previous_transport["transport_segments"]
+            if not segments and previous_transport["transport_start"] is not None:
+                segments = [{
+                    "source_machine": previous_transport["source_machine"],
+                    "target_machine": previous_transport["assigned_machine"],
+                    "transport_start": previous_transport["transport_start"],
+                    "transport_end": previous_transport["transport_end"],
+                    "transport_time": previous_transport["transport_time"],
+                }]
+            if segments and self._transportChainMatchesPredecessor(job_id, segments, None):
+                started_segments = [
+                    segment for segment in segments
+                    if segment["transport_start"] <= now + 1e-9
+                ]
+                if started_segments:
+                    last = started_segments[-1]
+                    arrival_time = last["transport_end"]
+                    if last["target_machine"] != machine_id:
+                        arrival_time = max(now, arrival_time) + self._jobTransportTime(
+                            job_id, last["target_machine"], machine_id,
+                        )
+                    release_time = max(release_time, arrival_time)
+            return release_time
 
         if previous_transport["transport_completed"]:
             previous_location = previous_transport[
@@ -5597,10 +5636,10 @@ class Simulator:
         inbound_transport,
     ):
         """Return whether zero-time inbound transport has actually completed."""
-        if operation_id == 0:
-            return True
         if inbound_transport > 0:
             return False
+        if operation_id == 0:
+            return True
         predecessor = self.jobs[job_id].tasks[operation_id - 1]
         return (
             predecessor.status == "completed"
@@ -5616,20 +5655,30 @@ class Simulator:
         """Check that an existing transport chain is still causally valid."""
         if not segments:
             return False
-        predecessor_end = (
-            predecessor.actual_end
-            if predecessor.actual_end is not None
-            else self._taskEffectiveEnd(predecessor)
+        required_fields = (
+            "source_machine", "target_machine", "transport_start",
+            "transport_end", "transport_time",
         )
-        if (
-            predecessor_end is None
-            or predecessor.assigned_machine is None
-            or segments[0]["source_machine"]
-            != predecessor.assigned_machine
-            or segments[0]["transport_start"]
-            < predecessor_end - 1e-9
+        if any(
+            segment.get(field) is None
+            for segment in segments for field in required_fields
         ):
             return False
+        if predecessor is not None:
+            predecessor_end = (
+                predecessor.actual_end
+                if predecessor.actual_end is not None
+                else self._taskEffectiveEnd(predecessor)
+            )
+            if (
+                predecessor_end is None
+                or predecessor.assigned_machine is None
+                or segments[0]["source_machine"]
+                != predecessor.assigned_machine
+                or segments[0]["transport_start"]
+                < predecessor_end - 1e-9
+            ):
+                return False
 
         time_matrix = (
             self.jobs[job_id].transport_time_matrix
