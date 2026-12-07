@@ -526,6 +526,49 @@ class ManualControlWorkflowTest(unittest.TestCase):
             places=5,
         )
 
+    def test_recovered_anomalies_cancel_pending_episodes_without_starving_orders(self):
+        """Obsolete queued anomaly episodes must be cancelled on recovery, not starve orders."""
+        sim = self._build_chain_sim()
+        wf = ManualControlWorkflow(action_executor=lambda s, ep, now: {"applied": True})
+        sim.manual_control_workflow = wf
+
+        # Inject 6 short failures at t=0 (duration=10, all recover at t=10).
+        anom_episodes = []
+        for mid in range(6):
+            res = sim.startMachineAnomaly(mid, "short_failure", 10, current_time=0.0)
+            anom_episodes.append(wf.on_machine_anomaly(sim, res, 0.0))
+
+        # Queue a lower-priority order insert at t=1.
+        staged = sim.stageOrderInsertForManualApproval(
+            current_time=1.0, seed=77, job_count=1
+        )
+        ep_order = wf.on_order_insert(sim, staged, 1.0)
+
+        sim.updateEventQueue()
+        while sim.event_queue and sim.event_queue[0].timestamp <= 60.0:
+            ev = sim.event_queue.pop(0)
+            sim.curr_time = ev.timestamp
+            sim.handleEvent(ev)
+            sim.updateEventQueue()
+
+        # Queued episodes that recovered at t=10 must be cancelled as obsolete
+        # without ever consuming planner decide_release/apply time.
+        obsolete_eps = [
+            ep
+            for ep in anom_episodes
+            if ep.obsolete_reason == "machine_recovered_before_decision"
+        ]
+        self.assertGreaterEqual(len(obsolete_eps), 4)
+        for ep in obsolete_eps:
+            self.assertIsNone(ep.t_apply)
+            self.assertIsNotNone(ep.t_closed)
+            self.assertLessEqual(ep.t_closed, 15.0)
+
+        # Because obsolete episodes were dropped on recovery, the order insert
+        # was NOT starved behind 6*7=42+ minutes of dead planner work.
+        self.assertIsNotNone(ep_order.t_apply)
+        self.assertLess(ep_order.t_apply, 30.0)
+
 
 if __name__ == "__main__":
     unittest.main()

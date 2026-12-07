@@ -246,6 +246,13 @@ class HumanResourcePool:
             )
         )
 
+    def cancel_pending(self, episode_id: str) -> int:
+        """Remove queued (not-yet-started) phase requests for an obsolete episode."""
+        target = str(episode_id)
+        before = len(self._pending)
+        self._pending = [req for req in self._pending if req.episode_id != target]
+        return before - len(self._pending)
+
     def dispatch_ready(self, sim: Any, now: float) -> None:
         """Start highest-priority ready requests while reserving roles fairly."""
         now = float(now)
@@ -510,6 +517,7 @@ class ManualControlWorkflow:
     ) -> Optional[ManualEpisode]:
         machine_id = int(machine_id)
         recovery_time = float(recovery_time)
+        cancelled_pending = False
         for eid in reversed(self.episode_order):
             ep = self.episodes[eid]
             if (
@@ -519,6 +527,11 @@ class ManualControlWorkflow:
             ):
                 ep.t_recover = recovery_time
                 self._open_causes.pop(ep.cause_id, None)
+                if ep.t_apply is None and ep.obsolete_reason is None:
+                    ep.obsolete_reason = "machine_recovered_before_decision"
+                    if self.pool.cancel_pending(ep.episode_id) > 0:
+                        ep.t_closed = recovery_time
+                        cancelled_pending = True
                 break
 
         disposal_str = str(disposal_method or "")
@@ -530,6 +543,8 @@ class ManualControlWorkflow:
             )
         )
         if not should_reoptimize:
+            if cancelled_pending:
+                self.pool.dispatch_ready(sim, recovery_time)
             return None
 
         process_id = int(getattr(sim.machines[machine_id], "stage_id", 1))
@@ -657,6 +672,10 @@ class ManualControlWorkflow:
             if ep is None:
                 self.pool.dispatch_ready(sim, now)
                 return True
+            if ep.obsolete_reason is not None:
+                ep.t_closed = now
+                self.pool.dispatch_ready(sim, now)
+                return True
             if event.phase_name == "verify":
                 self._enqueue_phase(sim, ep, "assess", now, dispatch=False)
             elif event.phase_name == "assess":
@@ -683,6 +702,15 @@ class ManualControlWorkflow:
         if isinstance(event, ManualCommandApplyEvent):
             ep = self.episodes.get(event.episode_id)
             if ep is None:
+                return True
+            if ep.obsolete_reason is not None:
+                if ep.t_closed is None:
+                    ep.t_closed = now
+                self._open_causes.pop(ep.cause_id, None)
+                event.result = {
+                    "applied": False,
+                    "obsolete_reason": ep.obsolete_reason,
+                }
                 return True
             ep.t_apply = now
             self._open_causes.pop(ep.cause_id, None)
