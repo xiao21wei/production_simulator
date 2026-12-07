@@ -1459,17 +1459,14 @@
             </p>
             <label class="management-field">
               <span>测试模式</span>
-              <select id="management-test-mode">
-                <option value="event_driven" selected>
-                  实时事件驱动
-                </option>
-                <option value="cached_anomaly_replay">
+              <select id="management-test-mode" disabled>
+                <option value="cached_anomaly_replay" selected>
                   异常缓存快速对比
                 </option>
               </select>
             </label>
             <p class="management-card-note">
-              异常缓存快速对比会先按初始完工窗口扫描一次检测模型并缓存异常事件，再使用同一异常时间线分别回放人工与闭环处置和时间更新。
+              两种管控模式统一使用四工艺联合调度，并共享同一个缓存长故障事件：T100 时工艺 3 的第 2 台设备发生长故障，T140 恢复。
             </p>
             <div class="hidden" aria-hidden="true">
               <label class="management-field">
@@ -1483,7 +1480,7 @@
           </section>
 
           <section class="management-config-section">
-            <h3>随机异常场景</h3>
+            <h3>固定长故障场景</h3>
             <label class="management-field">
               <span>随机种子</span>
               <input
@@ -1494,7 +1491,7 @@
               >
             </label>
             <p class="management-card-note">
-              默认使用 Brandimarte Mk01–Mk10。先分别运行无异常人工与闭环基线，再在较小完工时间内随机插入异常。
+              初始调度先按考虑运输时间的方式计算每道工序的开始和结束时间；随后在 T100 和 T140 分别执行这轮重调度。
             </p>
             <article class="management-anomaly-card">
               <label class="management-switch-row">
@@ -1538,14 +1535,14 @@
                 >
               </label>
               <p class="management-card-note">
-                人工管控和闭环管控复用同一组订单时间、订单数量及每单作业数。
+                当前对比暂不注入订单异常；人工管控和闭环管控使用完全相同的订单集合。
               </p>
             </article>
 
             <article class="management-anomaly-card">
               <strong>自动异常处置</strong>
               <p class="management-card-note">
-                不人工插入设备或物料异常。每 5 个时间单位对四个工艺各执行一次设备异常检测，设备异常直接采用模型告警结果；新增订单消耗库存后出现的物料不足，由原系统自动补料并恢复。
+                暂不注入订单异常和物料异常。长故障持续 40，T100 发生、T140 恢复；故障和恢复时各重排当时仍未完成的工序。
               </p>
             </article>
 
@@ -1568,7 +1565,7 @@
               </label>
             </div>
             <p class="management-card-note">
-              初始调度固定采用四工艺联合问题。订单异常方法用于随机新增订单后的重调度；设备异常方法用于检测模型告警触发重调度的场景。HLS 和 LNS 固定使用模型测试默认参数及 30 秒预算。
+              初始调度固定采用四工艺联合问题。人工管控全部使用 Greedy；闭环管控的初始调度以及长故障发生、恢复后的重调度均使用 HLS。每次 HLS 求解预算固定为 30 秒，求解后按运输矩阵重算全部未完成工序。
             </p>
           </section>
         </aside>
@@ -1821,7 +1818,7 @@
 
   <div id="error-banner" class="error-banner hidden"></div>
   <script src="/vendor/echarts.min.js?v=20261205-larger-font"></script>
-  <script src="/app.js?v=20261207-method-year-labels"></script>
+  <script src="/app.js?v=20261207-management-fixed-t100"></script>
   <script src="/kg_panel.js?v=20261205-model-test-chart-text"></script>
 </body>
 </html>

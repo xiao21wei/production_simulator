@@ -26,7 +26,15 @@ def parse_arguments():
         help="Override the real time step from the JSON config.",
     )
     parser.add_argument("--web-host", default=None)
-    parser.add_argument("--web-port", type=int, default=None)
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=None,
+        help=(
+            "Preferred dashboard port. If unavailable, random ports are "
+            "tried until an available one is found."
+        ),
+    )
     realtime_group = parser.add_mutually_exclusive_group()
     realtime_group.add_argument(
         "--realtime",

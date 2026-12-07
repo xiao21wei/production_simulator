@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8000"
+DEFAULT_BASE_URL = "http://127.0.0.1:37913"
 ANOMALY_ORDER = (
     "long_failure",
     "short_failure",

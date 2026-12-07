@@ -401,6 +401,63 @@ class ProcessChainSimulatorTest(unittest.TestCase):
             first_stage2.transport_start,
         )
 
+    def test_stage_finish_preserves_existing_full_chain_plan(self):
+        job = self.simulator.jobs[0]
+        for task in job.tasks:
+            if task.stage_id == 1:
+                task.status = "completed"
+            elif task.stage_id == 2:
+                task.status = "scheduled"
+        event = ProcessStageFinishEvent(
+            self.simulator.newEventId(),
+            25.0,
+            job.job_id,
+            1,
+            2,
+        )
+
+        handled = self.simulator.handleProcessStageFinishEvent(event)
+
+        self.assertTrue(handled)
+        self.assertTrue(event.result["preexisting_schedule"])
+        self.assertIsNone(event.result["batch_event_id"])
+        self.assertFalse(any(
+            isinstance(item, ProcessStageBatchScheduleEvent)
+            and item.stage_id == 2
+            for item in self.simulator.event_queue
+        ))
+
+    def test_recovery_releases_deferred_tasks_before_remaking_plan(self):
+        job = self.simulator.jobs[0]
+        stage_tasks = [
+            task for task in job.tasks
+            if task.stage_id == 2
+        ]
+        key = (job.job_id, stage_tasks[0].operation_id)
+        stage_tasks[0].status = "blocked"
+        for task in stage_tasks[1:]:
+            task.status = "blocked"
+        self.simulator.deferred_process_stage_tasks[key] = {
+            "target_machine": 8,
+            "recovery_time": 140.0,
+            "stage_id": 2,
+            "ready_time": 100.0,
+        }
+
+        released = self.simulator.releaseDeferredProcessStageTasks(
+            machine_id=8
+        )
+
+        self.assertEqual(released, 1)
+        self.assertNotIn(
+            key,
+            self.simulator.deferred_process_stage_tasks,
+        )
+        self.assertTrue(all(
+            task.status == "pending"
+            for task in stage_tasks
+        ))
+
     def test_nearby_stage_finishes_share_one_schedule_batch(self):
         self.simulator.process_stage_batch_window = 1000.0
 

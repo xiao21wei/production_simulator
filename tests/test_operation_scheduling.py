@@ -228,6 +228,93 @@ class OperationSchedulingTest(unittest.TestCase):
             ][job7_second.assigned_machine],
         )
 
+    def test_preserve_machine_order_uses_hls_sequence_and_transport(self):
+        simulator = self._create_simulator()
+        for job in simulator.jobs:
+            for task in job.tasks:
+                if task.status == "blocked":
+                    task.status = "pending"
+
+        first_key = (simulator.jobs[0].job_id, 0)
+        second_key = (simulator.jobs[1].job_id, 0)
+        first_task = simulator.jobs[0].tasks[0]
+        second_task = simulator.jobs[1].tasks[0]
+        machine_id = min(
+            set(first_task.eligible_machines)
+            & set(second_task.eligible_machines)
+        )
+        assignments = simulator._greedyUnfinishedAssignments()
+        assignments[first_key] = machine_id
+        assignments[second_key] = machine_id
+
+        # The second HLS operation must run first even though its job id is
+        # larger. Times must still be recalculated rather than copied.
+        simulator.preferred_start_times[first_key] = 20.0
+        simulator.preferred_start_times[second_key] = 10.0
+
+        simulator.reoptimizeUnfinishedOperations(
+            assignments,
+            current_time=0,
+            stage_ids=None,
+            preserve_machine_order=True,
+        )
+
+        keys = [
+            (operation.job_id, operation.operation_id)
+            for operation in simulator.machines[
+                machine_id
+            ].pending_operations
+            if (operation.job_id, operation.operation_id)
+            in {first_key, second_key}
+        ]
+        self.assertEqual(keys, [second_key, first_key])
+        first_operation = next(
+            operation
+            for operation in simulator.machines[
+                machine_id
+            ].pending_operations
+            if (operation.job_id, operation.operation_id)
+            == first_key
+        )
+        second_operation = next(
+            operation
+            for operation in simulator.machines[
+                machine_id
+            ].pending_operations
+            if (operation.job_id, operation.operation_id)
+            == second_key
+        )
+        self.assertGreaterEqual(
+            first_operation.start_time,
+            second_operation.end_time,
+        )
+        self.assertNotEqual(
+            (first_operation.start_time, second_operation.start_time),
+            (20.0, 10.0),
+        )
+
+        for job in simulator.jobs:
+            for predecessor, successor in zip(
+                job.tasks,
+                job.tasks[1:],
+            ):
+                if (
+                    predecessor.planned_end is None
+                    or successor.planned_start is None
+                    or predecessor.assigned_machine
+                    == successor.assigned_machine
+                ):
+                    continue
+                transport_time = simulator._jobTransportTime(
+                    job.job_id,
+                    predecessor.assigned_machine,
+                    successor.assigned_machine,
+                )
+                self.assertGreaterEqual(
+                    successor.planned_start + 1e-9,
+                    predecessor.planned_end + transport_time,
+                )
+
     def test_machine_queues_run_all_operations_once(self):
         simulator = self._create_simulator()
         processed_event_types = set()

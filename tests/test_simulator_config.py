@@ -62,12 +62,12 @@ class SimulatorConfigTest(unittest.TestCase):
         )
         self.assertEqual(config["visualization"]["host"], "0.0.0.0")
         self.assertNotIn("public_host", config["visualization"])
-        self.assertEqual(config["visualization"]["port"], 8000)
+        self.assertEqual(config["visualization"]["port"], 37913)
         self.assertEqual(
             config["detection_data"]["base_url"],
             "http://127.0.0.1:8076",
         )
-        self.assertTrue(
+        self.assertFalse(
             config["detection_data"][
                 "use_model_results_for_equipment_anomaly"
             ]

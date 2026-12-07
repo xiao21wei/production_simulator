@@ -1,5 +1,6 @@
 import argparse
 import csv
+import errno
 import json
 import mimetypes
 import random
@@ -77,6 +78,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_ROOT = PROJECT_ROOT / "web"
 KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
+DASHBOARD_RANDOM_PORT_MIN = 49152
+DASHBOARD_RANDOM_PORT_MAX = 65535
 LOCAL_INFERENCE_SPECS = {
     "motor": {
         "root": PROJECT_ROOT / "电机_本地推理",
@@ -4382,6 +4385,9 @@ class SimulationManager:
             self.simulator.deferUnavailableTasks(
                 current_time=recovery_time
             )
+            self.simulator.releaseDeferredProcessStageTasks(
+                machine_id=machine_id
+            )
             process_id = self.simulator.machines[
                 int(machine_id)
             ].stage_id
@@ -6037,11 +6043,62 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         return
 
 
+def dashboard_port_candidates(
+    port,
+    random_port_min=DASHBOARD_RANDOM_PORT_MIN,
+    random_port_max=DASHBOARD_RANDOM_PORT_MAX,
+):
+    """Yield the preferred port, randomized fallbacks, then port zero."""
+    preferred_port = int(port)
+    if not 0 <= preferred_port <= 65535:
+        raise ValueError("port must be between 0 and 65535")
+    if preferred_port == 0:
+        yield 0
+        return
+
+    yield preferred_port
+    random_port_min = int(random_port_min)
+    random_port_max = int(random_port_max)
+    if not 1 <= random_port_min <= random_port_max <= 65535:
+        raise ValueError("random port range must be between 1 and 65535")
+    random_ports = list(range(random_port_min, random_port_max + 1))
+    if random_port_min <= preferred_port <= random_port_max:
+        random_ports.remove(preferred_port)
+    random.SystemRandom().shuffle(random_ports)
+    yield from random_ports
+    # Port zero lets the OS select an available ephemeral port as a final
+    # race-free fallback.
+    yield 0
+
+
 def create_dashboard_server(host, port, manager):
-    server = ThreadingHTTPServer(
-        (host, int(port)),
-        DashboardRequestHandler,
-    )
+    preferred_port = int(port)
+    last_bind_error = None
+    server = None
+    for candidate_port in dashboard_port_candidates(preferred_port):
+        try:
+            server = ThreadingHTTPServer(
+                (host, candidate_port),
+                DashboardRequestHandler,
+            )
+            break
+        except OSError as exc:
+            if exc.errno not in {errno.EADDRINUSE, errno.EACCES}:
+                raise
+            last_bind_error = exc
+
+    if server is None:
+        if last_bind_error is not None:
+            raise last_bind_error
+        raise OSError("Unable to allocate a dashboard port")
+
+    actual_port = int(server.server_address[1])
+    if preferred_port != 0 and actual_port != preferred_port:
+        print(
+            f"WEB_PORT_FALLBACK={preferred_port}->{actual_port}",
+            file=sys.stderr,
+            flush=True,
+        )
     server.manager = manager
     thread = threading.Thread(
         target=server.serve_forever,
@@ -6092,7 +6149,11 @@ def serve_dashboard(
     config = load_simulator_config(config_path)
     visualization = config.get("visualization", {})
     host = host or visualization.get("host", "127.0.0.1")
-    port = int(port or visualization.get("port", 8000))
+    port = int(
+        port
+        if port is not None
+        else visualization.get("port", 37913)
+    )
     speed = (
         visualization.get("speed", 5.0)
         if speed is None
@@ -6112,7 +6173,8 @@ def serve_dashboard(
     )
     server, thread = create_dashboard_server(host, port, manager)
     display_host = resolve_dashboard_host(host)
-    print(f"WEB_DASHBOARD=http://{display_host}:{port}", flush=True)
+    actual_port = int(server.server_address[1])
+    print(f"WEB_DASHBOARD=http://{display_host}:{actual_port}", flush=True)
     try:
         manager.preload_scheduler()
         thread.join()

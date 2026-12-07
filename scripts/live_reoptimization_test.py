@@ -6,7 +6,7 @@ import time
 import urllib.request
 
 
-BASE_URL = "http://127.0.0.1:8000"
+BASE_URL = "http://127.0.0.1:37913"
 WAIT_BETWEEN_REQUESTS_SECONDS = 20.0
 REQUESTS = [
     ("DRL", {"num_samples": 1, "seed": 0}),

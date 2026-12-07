@@ -1,5 +1,6 @@
 import json
 import re
+import socket
 import tempfile
 import time
 import unittest
@@ -32,6 +33,7 @@ from web_app import (
     SimulationManager,
     annotate_local_model_method_years,
     create_dashboard_server,
+    dashboard_port_candidates,
     local_model_method_display_name,
     resolve_dashboard_host,
     run_local_inference_case,
@@ -417,6 +419,51 @@ class WebAppTest(unittest.TestCase):
                 "127.0.0.1",
             )
 
+    def test_dashboard_server_uses_available_port_when_preferred_is_busy(self):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server = None
+        thread = None
+        try:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+            manager = SimpleNamespace(state=SimpleNamespace())
+
+            server, thread = create_dashboard_server(
+                "127.0.0.1",
+                busy_port,
+                manager,
+            )
+
+            self.assertNotEqual(server.server_address[1], busy_port)
+            self.assertGreater(server.server_address[1], 0)
+        finally:
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            if thread is not None:
+                thread.join(timeout=5)
+            blocker.close()
+
+    def test_dashboard_random_port_candidates_shuffle_fallback_range(self):
+        class ReversingRandom:
+            def shuffle(self, values):
+                values.reverse()
+
+        with patch(
+            "web_app.random.SystemRandom",
+            return_value=ReversingRandom(),
+        ):
+            candidates = dashboard_port_candidates(
+                50001,
+                random_port_min=50000,
+                random_port_max=50002,
+            )
+            self.assertEqual(
+                list(candidates),
+                [50001, 50002, 50000, 0],
+            )
+
     def test_initial_dashboard_speed_uses_configured_speed(self):
         manager = SimulationManager(
             config_path=DEFAULT_CONFIG_PATH,
@@ -784,7 +831,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261207-method-year-labels",
+            "app.js?v=20261207-management-fixed-t100",
             html,
         )
         self.assertIn(
@@ -1339,6 +1386,16 @@ class WebAppTest(unittest.TestCase):
             'value="cached_anomaly_replay"',
             html,
         )
+        self.assertNotIn('value="event_driven"', html)
+        self.assertIn(
+            "T100 时工艺 3 的第 2 台设备发生长故障",
+            html,
+        )
+        self.assertIn("T140 恢复", html)
+        self.assertIn(
+            "每次 HLS 求解预算固定为 30 秒",
+            html,
+        )
         self.assertIn(
             'id="management-order-event-count-min"',
             html,
@@ -1381,6 +1438,15 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="management-gantt-closed"', html)
         self.assertIn("method_options: {", javascript)
         self.assertIn("total_time_seconds:", javascript)
+        self.assertIn("total_time_seconds: 30", javascript)
+        self.assertIn(
+            "...(app.managementConfig?.method_options?.HLS || {})",
+            javascript,
+        )
+        self.assertIn(
+            "use_detection_model_results_for_equipment_anomaly: false",
+            javascript,
+        )
         self.assertIn("max_iters:", javascript)
         self.assertIn("management-efficiency", management_stylesheet)
         self.assertIn(

@@ -270,9 +270,9 @@ def _validate_config(config):
     if "port" in visualization and (
         not isinstance(visualization["port"], int)
         or isinstance(visualization["port"], bool)
-        or not 1 <= visualization["port"] <= 65535
+        or not 0 <= visualization["port"] <= 65535
     ):
-        raise ValueError("visualization.port must be between 1 and 65535.")
+        raise ValueError("visualization.port must be between 0 and 65535.")
 
     detection_data = config.get("detection_data")
     if detection_data is not None:

@@ -91,7 +91,7 @@ DEGRADED_PROCESSING_FACTOR = 1.5
 MACHINE_ANOMALY_DURATION_RANGES = {
     MachineAnomalyType.SHORT_FAILURE: (5, 15),
     MachineAnomalyType.MEDIUM_FAILURE: (15, 25),
-    MachineAnomalyType.LONG_FAILURE: (25, 35),
+    MachineAnomalyType.LONG_FAILURE: (25, 40),
     MachineAnomalyType.DEGRADED: (10, 20),
 }
 MACHINE_ANOMALY_DEFAULT_DURATIONS = {

@@ -2389,6 +2389,37 @@ class Simulator:
         self.updateEventQueue()
         return scheduled_events
 
+    def releaseDeferredProcessStageTasks(self, machine_id=None):
+        """Return deferred stage tasks to pending before remaking the plan."""
+        deferred_keys = [
+            key
+            for key, data in self.deferred_process_stage_tasks.items()
+            if (
+                machine_id is None
+                or int(data["target_machine"]) == int(machine_id)
+            )
+        ]
+        for key in deferred_keys:
+            self.deferred_process_stage_tasks.pop(key, None)
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            task = job.tasks[operation_id]
+            if job.is_canceled or task.status not in {
+                "pending",
+                "blocked",
+            }:
+                continue
+            task.status = "pending"
+            task.ready_not_before = None
+            for later_task in job.tasks:
+                if (
+                    later_task.stage_id == task.stage_id
+                    and later_task.operation_id > operation_id
+                    and later_task.status == "blocked"
+                ):
+                    later_task.status = "pending"
+        return len(deferred_keys)
+
     def _enqueueDeferredAnomalyTasks(self, machine_id, recovery_time):
         deferred_keys = [
             key
@@ -2595,14 +2626,6 @@ class Simulator:
                     release_time,
                 )
             )
-            if (
-                respect_ready_not_before
-                and task.ready_not_before is not None
-            ):
-                release_time = max(
-                    release_time,
-                    float(task.ready_not_before),
-                )
             start_time = max(release_time, machine.ready_time)
             end_time = (
                 start_time
@@ -2882,6 +2905,7 @@ class Simulator:
         preserve_unavailable_assignments=False,
         respect_ready_not_before=False,
         defer_unavailable=True,
+        preserve_machine_order=False,
     ):
         """
         使用外部模型给出的机器分配重建未加工工序队列。
@@ -2889,6 +2913,10 @@ class Simulator:
         已完成和正在加工的任务保持原机器与时间；未开始任务使用新机器分配，
         并根据工件的实际所在机器重新计算机器可用时间、运输时间和运输能耗。
         已到达新目标机器的运输不会重复生成。
+
+        当 ``preserve_machine_order`` 为真时，同一机器上的未完成工序按
+        ``preferred_start_times`` 排序；该顺序只固定机器加工次序，开始/结束
+        时间仍会结合工艺前后序、运输时间和机器可用时间重新计算。
         """
         now = self.curr_time if current_time is None else float(current_time)
         scoped_stage_ids, scoped_machine_ids = self._process_scope(
@@ -3156,65 +3184,136 @@ class Simulator:
             task.waiting_time = 0
 
         operation_queue = []
-        for job in self.jobs:
-            if job.is_canceled:
-                continue
-            next_task = next(
-                (
-                    task
-                    for task in job.tasks
-                    if (
-                        task.stage_id in scoped_stage_ids
-                        and task.status
-                        not in {"completed", "processing", "blocked"}
-                    )
-                ),
-                None,
-            )
-            if next_task is None:
-                continue
-            next_operation_id = next_task.operation_id
-            if self._isDeferredTask(
-                (job.job_id, next_operation_id)
-            ):
-                continue
+        dependency_successors = {}
+        dependency_indegree = {}
 
-            if next_operation_id == 0:
+        def queue_operation(key):
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            task = job.tasks[operation_id]
+            if operation_id == 0:
                 release_time = max(now, job.ready_time)
             else:
-                predecessor_end = effective_ends[
-                    (job.job_id, next_operation_id - 1)
+                predecessor = self.jobs[job_id].tasks[
+                    operation_id - 1
                 ]
+                predecessor_end = (
+                    predecessor.actual_end
+                    if predecessor.actual_end is not None
+                    else self._taskEffectiveEnd(predecessor)
+                )
                 release_time = max(now, predecessor_end or now)
             if (
                 respect_ready_not_before
-                and next_task.ready_not_before is not None
+                and task.ready_not_before is not None
             ):
                 release_time = max(
                     release_time,
-                    float(next_task.ready_not_before),
+                    float(task.ready_not_before),
                 )
+            preferred_start = self.preferred_start_times.get(
+                key,
+                float("inf"),
+            )
             heapq.heappush(
                 operation_queue,
                 (
                     self._reoptimizationReleaseEstimate(
-                        job.job_id,
-                        next_operation_id,
-                        assignments[
-                            (job.job_id, next_operation_id)
-                        ],
+                        job_id,
+                        operation_id,
+                        assignments[key],
                         release_time,
-                        old_transport_states[
-                            (job.job_id, next_operation_id)
-                        ],
+                        old_transport_states[key],
                         now,
                     ),
-                    0,
-                    job.job_id,
-                    next_operation_id,
+                    preferred_start,
+                    job_id,
+                    operation_id,
                     release_time,
                 ),
             )
+
+        if preserve_machine_order:
+            pending_keys = {
+                (job_id, task.operation_id)
+                for job_id, task in unfinished_tasks
+            }
+            dependency_successors = {
+                key: set() for key in pending_keys
+            }
+            dependency_indegree = {
+                key: 0 for key in pending_keys
+            }
+
+            def add_dependency(predecessor, successor):
+                if successor in dependency_successors[predecessor]:
+                    return
+                dependency_successors[predecessor].add(successor)
+                dependency_indegree[successor] += 1
+
+            machine_groups = {}
+            for key in pending_keys:
+                machine_groups.setdefault(
+                    assignments[key],
+                    [],
+                ).append(key)
+            for keys in machine_groups.values():
+                keys.sort(
+                    key=lambda item: (
+                        self.preferred_start_times.get(
+                            item,
+                            float("inf"),
+                        ),
+                        item[0],
+                        item[1],
+                    )
+                )
+                for predecessor, successor in zip(keys, keys[1:]):
+                    add_dependency(predecessor, successor)
+
+            for job in self.jobs:
+                if job.is_canceled:
+                    continue
+                job_keys = [
+                    (job.job_id, task.operation_id)
+                    for task in job.tasks
+                    if (job.job_id, task.operation_id) in pending_keys
+                ]
+                for predecessor, successor in zip(
+                    job_keys,
+                    job_keys[1:],
+                ):
+                    add_dependency(predecessor, successor)
+
+            for key, indegree in dependency_indegree.items():
+                if indegree == 0:
+                    queue_operation(key)
+        else:
+            for job in self.jobs:
+                if job.is_canceled:
+                    continue
+                next_task = next(
+                    (
+                        task
+                        for task in job.tasks
+                        if (
+                            task.stage_id in scoped_stage_ids
+                            and task.status
+                            not in {
+                                "completed",
+                                "processing",
+                                "blocked",
+                            }
+                        )
+                    ),
+                    None,
+                )
+                if next_task is None:
+                    continue
+                key = (job.job_id, next_task.operation_id)
+                if self._isDeferredTask(key):
+                    continue
+                queue_operation(key)
 
         preserved_plans = [
             operation
@@ -3663,7 +3762,15 @@ class Simulator:
                     }
                 )
 
-            if (
+            if preserve_machine_order:
+                for successor in dependency_successors.get(
+                    (job_id, operation_id),
+                    (),
+                ):
+                    dependency_indegree[successor] -= 1
+                    if dependency_indegree[successor] == 0:
+                        queue_operation(successor)
+            elif (
                 operation_id + 1 < job.operation_count
                 and not self._isDeferredTask(
                     (job_id, operation_id + 1)
@@ -3704,6 +3811,22 @@ class Simulator:
                         next_operation_id,
                         end_time,
                     ),
+                )
+
+        if preserve_machine_order:
+            unresolved = [
+                key
+                for key, indegree in dependency_indegree.items()
+                if indegree > 0
+            ]
+            if unresolved:
+                detail = ", ".join(
+                    f"{job_id}-{operation_id}"
+                    for job_id, operation_id in unresolved[:10]
+                )
+                raise ValueError(
+                    "Machine order and job precedence contain a cycle: "
+                    + detail
                 )
 
         processing_machine_ids = {
@@ -5970,6 +6093,20 @@ class Simulator:
             for task in job.tasks
             if task.stage_id == event.to_stage
         ]
+        if next_stage_tasks and all(
+            task.status in {"scheduled", "processing", "completed"}
+            for task in next_stage_tasks
+        ):
+            event.result = {
+                "job_id": event.job_id,
+                "from_stage": event.from_stage,
+                "to_stage": event.to_stage,
+                "batch_event_id": None,
+                "batch_scheduled_for": None,
+                "batch_job_count": 0,
+                "preexisting_schedule": True,
+            }
+            return True
         first_task = next_stage_tasks[0]
         batch_event = next(
             (

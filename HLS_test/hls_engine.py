@@ -281,26 +281,26 @@ class HLSDeploymentEngine:
             str(seed),
         ]
         environment = os.environ.copy()
-        environment.update(
-            {
-                "HLS_ENABLE_GREEDY": "1",
-                "HLS_ENABLE_GENETIC": "1",
-                "HLS_ENABLE_TABU": "1",
-                "HLS_ENABLE_GUIDED_SEARCH": "1",
-                "HLS_ENABLE_RESTARTS": "1",
-                "HLS_GREEDY_RL": "0",
-                "HLS_TABU_RL": "0",
-                "HLS_PRINT_RESULT_JSON": "1",
-                "HLS_GA_ACTIVE_DECODE": "1",
-                "HLS_GA_LOCAL_RESTART": "1",
-                "HLS_GA_WORKLOAD_REDISTRIBUTION": "1",
-                "HLS_ROUTE_AWARE_METHOD_SELECTION": "1",
-                "HLS_RESTART_STAGNATION_CALLS": "8",
-                "HLS_TABU_STAGNATION_LIMIT": "20",
-                "HLS_TABU_CONTINUOUS_TRAJECTORY": "1",
-                "OMP_NUM_THREADS": "1",
-            }
-        )
+        defaults = {
+            "HLS_ENABLE_GREEDY": "1",
+            "HLS_ENABLE_GENETIC": "1",
+            "HLS_ENABLE_TABU": "1",
+            "HLS_ENABLE_GUIDED_SEARCH": "1",
+            "HLS_ENABLE_RESTARTS": "1",
+            "HLS_GREEDY_RL": "0",
+            "HLS_TABU_RL": "0",
+            "HLS_PRINT_RESULT_JSON": "1",
+            "HLS_GA_ACTIVE_DECODE": "1",
+            "HLS_GA_LOCAL_RESTART": "1",
+            "HLS_GA_WORKLOAD_REDISTRIBUTION": "1",
+            "HLS_ROUTE_AWARE_METHOD_SELECTION": "1",
+            "HLS_RESTART_STAGNATION_CALLS": "8",
+            "HLS_TABU_STAGNATION_LIMIT": "20",
+            "HLS_TABU_CONTINUOUS_TRAJECTORY": "1",
+            "OMP_NUM_THREADS": "1",
+        }
+        for name, value in defaults.items():
+            environment.setdefault(name, value)
         try:
             completed = subprocess.run(
                 command,

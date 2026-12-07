@@ -289,9 +289,9 @@ result = construct_schedule(
 Web 服务启动后提供两个无需启动仿真即可调用的接口：
 
 ```bash
-curl http://127.0.0.1:8000/api/construction/methods
+curl http://127.0.0.1:37913/api/construction/methods
 
-curl -X POST http://127.0.0.1:8000/api/construction \
+curl -X POST http://127.0.0.1:37913/api/construction \
   -H 'Content-Type: application/json' \
   -d '{
     "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
@@ -315,7 +315,7 @@ curl -X POST http://127.0.0.1:8000/api/construction \
 60 秒，并通过 `POST /api/model-test/lns` 执行：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/model-test/lns \
+curl -X POST http://127.0.0.1:37913/api/model-test/lns \
   -H 'Content-Type: application/json' \
   -d '{
     "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
@@ -349,7 +349,7 @@ IAC 标签页选择数据集和构造方法后点击
 运输时间矩阵，并以橙黄色条显示：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/model-test/construction \
+curl -X POST http://127.0.0.1:37913/api/model-test/construction \
   -H 'Content-Type: application/json' \
   -d '{
     "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
@@ -364,7 +364,7 @@ curl -X POST http://127.0.0.1:8000/api/model-test/construction \
 
 ```bash
 curl -X POST \
-  http://127.0.0.1:8000/api/reoptimize/iac \
+  http://127.0.0.1:37913/api/reoptimize/iac \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 1,
@@ -386,7 +386,7 @@ curl -X POST \
 统一重调度指令也支持该方式：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
+curl -X POST http://127.0.0.1:37913/api/reoptimize-command \
   -H 'Content-Type: application/json' \
   -d '{
     "method": "InfluenceAwareConstruct",
@@ -430,7 +430,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
 `pending` 和 `scheduled` 工序分配到当前可用且加工时间最短的机器：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize/greedy \
+curl -X POST http://127.0.0.1:37913/api/reoptimize/greedy \
   -H 'Content-Type: application/json' \
   -d '{"process_id": 2}'
 ```
@@ -443,7 +443,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize/greedy \
 DRL 使用 `mofjsp/model.pt` 优化待加工工序：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize/drl \
+curl -X POST http://127.0.0.1:37913/api/reoptimize/drl \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 2,
@@ -510,7 +510,7 @@ result = solve_drl_lns(
 仿真运行期间调用：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize/lns \
+curl -X POST http://127.0.0.1:37913/api/reoptimize/lns \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 1,
@@ -535,7 +535,7 @@ LNS 搜索不再单独设置时间上限。直接 API 调用仍可通过 `timeou
 HLS 使用 `HLS_test` 中的 makespan 优化器选择待加工工序的加工机器：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize/hls \
+curl -X POST http://127.0.0.1:37913/api/reoptimize/hls \
   -H 'Content-Type: application/json' \
   -d '{
     "process_id": 2,
@@ -578,7 +578,7 @@ HLS 求解器需要完整的静态 FJSP 实例，因此请求使用当前数据�
 Greedy 指令示例：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
+curl -X POST http://127.0.0.1:37913/api/reoptimize-command \
   -H 'Content-Type: application/json' \
   -d '{
     "method": "Greedy",
@@ -590,7 +590,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
 DRL 指令示例：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
+curl -X POST http://127.0.0.1:37913/api/reoptimize-command \
   -H 'Content-Type: application/json' \
   -d '{
     "method": "DRL",
@@ -602,7 +602,7 @@ curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
 HLS 指令示例：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/reoptimize-command \
+curl -X POST http://127.0.0.1:37913/api/reoptimize-command \
   -H 'Content-Type: application/json' \
   -d '{
     "method": "HLS",
@@ -627,7 +627,7 @@ POST /api/jobs/submit
 请求示例：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/jobs/submit \
+curl -X POST http://127.0.0.1:37913/api/jobs/submit \
   -H 'Content-Type: application/json' \
   -d '{"seed": 7}'
 ```
@@ -690,7 +690,7 @@ Web 左侧订单列表按 Job 的提交批次展示订单：
 自动插单开关也可以通过 API 设置：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/auto-job-submission \
+curl -X POST http://127.0.0.1:37913/api/auto-job-submission \
   -H 'Content-Type: application/json' \
   -d '{"enabled": true}'
 ```
@@ -700,7 +700,7 @@ curl -X POST http://127.0.0.1:8000/api/auto-job-submission \
 仿真运行期间可以取消尚未完成的 Job：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/jobs/cancel \
+curl -X POST http://127.0.0.1:37913/api/jobs/cancel \
   -H 'Content-Type: application/json' \
   -d '{"job_id": 3}'
 ```
@@ -708,7 +708,7 @@ curl -X POST http://127.0.0.1:8000/api/jobs/cancel \
 批量取消使用 `job_ids` 数组：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/jobs/cancel \
+curl -X POST http://127.0.0.1:37913/api/jobs/cancel \
   -H 'Content-Type: application/json' \
   -d '{"job_ids": [3, 5, 8]}'
 ```
@@ -716,7 +716,7 @@ curl -X POST http://127.0.0.1:8000/api/jobs/cancel \
 也可以使用订单语义的等价接口：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/orders/cancel \
+curl -X POST http://127.0.0.1:37913/api/orders/cancel \
   -H 'Content-Type: application/json' \
   -d '{"order_ids": ["T+20", "T+40"]}'
 ```
@@ -873,7 +873,7 @@ ECharts `5.5.1` 已保存到 `web/vendor/echarts.min.js`，不依赖外部 CDN�
 仿真运行期间可以暂停或恢复仿真：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/pause \
+curl -X POST http://127.0.0.1:37913/api/pause \
   -H 'Content-Type: application/json' \
   -d '{"paused": true}'
 ```
@@ -885,7 +885,7 @@ Web 页面中的“暂停仿真”按钮会切换为“继续仿真”。暂停�
 运行或暂停期间也可以点击“停止仿真”彻底结束当前仿真线程：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/stop \
+curl -X POST http://127.0.0.1:37913/api/stop \
   -H 'Content-Type: application/json' \
   -d '{}'
 ```
@@ -922,7 +922,7 @@ curl -X POST http://127.0.0.1:8000/api/stop \
 | --- | --- | ---: | ---: | --- |
 | `short_failure` | `repairing` | 5–15 | 10 | 中断当前工序，放回原机器待加工队列队首，等待恢复后重新加工 |
 | `medium_failure` | `repairing` | 15–25 | 20 | 中断当前工序，优先转移到其他可加工机器队首；没有替代机器时留在原机器 |
-| `long_failure` | `failed` | 25–35 | 30 | 中断当前工序，故障时执行 DRL 重调度，恢复时再次执行；故障机器不参与分配 |
+| `long_failure` | `failed` | 25–40 | 30 | 中断当前工序，故障时执行重调度，恢复时再次执行；故障机器不参与分配 |
 | `degraded` | `degraded` | 10–20 | 15 | 不中断加工，恢复前加工时间乘以 1.5 后向下取整，加工能耗保持不变 |
 
 异常恢复时间统一计算为：
@@ -1028,7 +1028,7 @@ Web 右侧“异常列表”显示以下四类事件：
 仿真运行期间可以模拟加工机器异常：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/anomalies/machine \
+curl -X POST http://127.0.0.1:37913/api/anomalies/machine \
   -H 'Content-Type: application/json' \
   -d '{
     "machine_id": 3,
@@ -1158,26 +1158,21 @@ python -m unittest discover -s tests
 
 ## 管控效率对比
 
-Web 顶部提供独立的“管控效率对比”标签页。该页面不复用模型测试页的排版，
-而是把人工管控和闭环管控放到同一场景中分别运行：
+Web 顶部提供独立的“管控效率对比”标签页。人工管控和闭环管控统一使用
+四工艺联合调度，并在同一场景中分别运行：
 
-- 人工管控固定把插单、取消、长故障等所有会触发调度的事件使用 `Greedy`。
-- 闭环管控可分别配置初始调度、手动插单、自动插单、取消作业、取消订单和
-  长故障处置使用的调度方法，可选 `Greedy`、`DRL`、`LNS`、`HLS`、`IAC`。
-- HLS 和 LNS 在管控效率页固定使用优化后的默认参数，时间预算固定为 60 秒。
-  HLS 使用 makespan 搜索和多随机种子组合；LNS 使用 Makespan 主导权重、
-  scalarized 接受策略、makespan 最终候选选择、单初始采样和 5000 次搜索。
-- HLS/LNS 生成的跨工艺开始与结束顺序会直接用于初始计划执行，模拟器保留
-  机器分配和工序优先顺序，不再按本地最早完工规则重新打散模型方案。
-- 初始调度策略可选 `四工艺联合求解` 或 `四工艺分别求解后合并`。模型
-  产生的工艺 2–4 机器分配会作为后续阶段批量调度的优先机器保留，避免在
-  阶段激活时直接退回本地最早完工规则。
-- 异常场景设计包含订单异常、设备异常和物料异常的开关、触发时间和异常
-  参数；物料异常通过清空目标机器库存，由后续开工任务自然触发补料与恢复。
-- 默认配置关闭订单异常、设备异常和物料异常，并关闭异常检测模型结果引用，
-  因此默认对比只评价两种模式生成的初始调度方案。
-- 设备异常配置可单独选择是否引入异常检测模型结果；关闭时仍按场景中指定
-  的异常类型和持续时间直接注入设备异常。
+- 人工管控在所有重调度点使用 `Greedy`。
+- 闭环管控的初始调度以及长故障发生和恢复后的重调度均使用 `HLS`，
+  每次 HLS 求解预算固定为 30 秒。
+- 测试模式固定为“异常缓存快速对比”。异常缓存只保存一个直接生成的长
+  故障事件，不调用设备异常检测模型，也不生成检测轮询事件。
+- 长故障固定在 T100 发生于工艺 3 的第 2 台设备，持续 40，并在 T140
+  恢复；人工管控和闭环管控回放完全相同的故障位置与持续时间。
+- 初始调度按照数据集运输时间矩阵计算每道工序的开始和结束时间。T100
+  故障发生和 T140 恢复时分别对当时未完成工序执行一次重调度。闭环 HLS
+  完成机器分配后重新应用运输时间并覆盖全部未完成工序的开始和结束时间，
+  最后以重排后的计划计算完工时间。
+- 当前对比暂不注入订单异常和物料异常，两种模式使用完全相同的订单集合。
 - 测试数据集支持多选；不同数据集的管控效率对比通过模型测试共用的并行
   控制器并发运行。汇总时先分别计算人工和闭环在全部数据集上的 Makespan、
   总能耗、交付成本平均值，再基于平均值计算三项优化率，并展示逐数据集
@@ -1207,14 +1202,19 @@ python run.py
 启动后会首先输出 Web 地址：
 
 ```text
-WEB_DASHBOARD=http://<当前服务器IP>:8000
+WEB_DASHBOARD=http://<当前服务器IP>:37913
 ```
 
 其中服务器 IP 在每次启动时自动探测，无需手工配置。运行期间浏览器访问：
 
 ```text
-http://<当前服务器IP>:8000
+http://<当前服务器IP>:37913
 ```
+
+默认配置 `visualization.port=37913`，运行 `python run.py` 时会优先部署到
+`37913` 端口。如果该端口已被占用或不可绑定，启动器会从 `49152-65535`
+动态端口范围中随机选择端口，直到绑定成功，并在日志中输出实际可访问的
+`WEB_DASHBOARD` 地址。部署脚本应以该日志地址为准。
 
 页面左侧先按提交时间戳显示订单列表，订单内展示该批次全部 Job；下方按
 作业明细按“冲压中”、“焊装中”、“涂装中”、“总装中”、“已完成”和

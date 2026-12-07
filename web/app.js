@@ -4202,11 +4202,11 @@ function openManagementDatasetsDialog() {
 function populateManagementMethodSelects(config = {}) {
   for (const select of elements.managementClosedLoopMethodSelects) {
     const key = select.dataset.closedLoopMethod;
-    const options = key === "equipment_anomaly_method"
-      ? MANAGEMENT_METHOD_OPTIONS.filter(
-        ([value]) => value === "HLS" || value === "LNS",
-      )
-      : MANAGEMENT_METHOD_OPTIONS;
+    const fixedMethod =
+      key === "order_anomaly_method" ? "Greedy" : "HLS";
+    const options = MANAGEMENT_METHOD_OPTIONS.filter(
+      ([value]) => value === fixedMethod,
+    );
     select.replaceChildren();
     for (const [value, label] of options) {
       const option = document.createElement("option");
@@ -4214,41 +4214,35 @@ function populateManagementMethodSelects(config = {}) {
       option.textContent = label;
       select.append(option);
     }
-    select.value = options.some(([value]) => value === config[key])
-      ? config[key]
-      : options[0][0];
+    select.value = fixedMethod;
+    select.disabled = true;
   }
 }
 
 function readManagementComparisonConfig() {
-  const orderInsertEnabled =
-    elements.managementOrderAnomalyEnabled.checked;
-  const equipmentDetectionEnabled =
-    app.managementConfig?.scenario?.equipment_anomaly?.enabled !== false;
   const datasetIds = [...app.managementSelectedDatasetIds];
   return {
     dataset_id: datasetIds[0] || null,
     dataset_ids: datasetIds,
     seed: 42,
     anomaly_seed: Number(elements.managementAnomalySeed.value || 42),
-    test_mode:
-      elements.managementTestMode.value || "event_driven",
+    test_mode: "cached_anomaly_replay",
     initial_schedule_strategy: "merged",
     max_simulation_time: 5000,
     scenario: {
       order_anomaly: {
-        insert_enabled: orderInsertEnabled,
+        insert_enabled: false,
         cancel_enabled: false,
       },
       equipment_anomaly: {
-        enabled: equipmentDetectionEnabled,
-        use_detection_model_results_for_equipment_anomaly: true,
+        enabled: true,
+        use_detection_model_results_for_equipment_anomaly: false,
         prediction_interval:
           app.managementConfig?.scenario?.equipment_anomaly
             ?.prediction_interval || 5,
       },
       material_anomaly: {
-        automatic_handling: true,
+        automatic_handling: false,
       },
     },
     random_anomaly: {
@@ -4273,18 +4267,12 @@ function readManagementComparisonConfig() {
     ),
     method_options: {
       HLS: {
-        seed: 2,
-        total_time_seconds: 60,
-        search_mode: 0.75,
-        random_strategy: 0.3,
-        max_repeat_count: 100000,
-        max_iter_count: 200,
-        population_size: 96,
-        tabu_length: 60,
+        ...(app.managementConfig?.method_options?.HLS || {}),
+        total_time_seconds: 30,
       },
       LNS: {
         seed: 42,
-        timeout: 60,
+        timeout: 30,
         num_samples: 1,
         max_iters: 5000,
       },
@@ -4305,17 +4293,25 @@ function applyManagementConfig(config) {
   if (configuredDatasetIds.length > 0) {
     app.managementSelectedDatasetIds = new Set(configuredDatasetIds);
   }
-  const scenario = config.scenario || {};
-  const order = scenario.order_anomaly || {};
   const randomAnomaly = config.random_anomaly || {};
   elements.managementInitialScheduleStrategy.value =
     config.initial_schedule_strategy || "merged";
   elements.managementAnomalySeed.value =
     config.anomaly_seed ?? 42;
   elements.managementTestMode.value =
-    config.test_mode || "event_driven";
+    "cached_anomaly_replay";
+  elements.managementTestMode.disabled = true;
   elements.managementOrderAnomalyEnabled.checked =
-    order.insert_enabled !== false;
+    false;
+  elements.managementOrderAnomalyEnabled.disabled = true;
+  for (const input of [
+    elements.managementOrderEventCountMin,
+    elements.managementOrderEventCountMax,
+    elements.managementJobsPerOrderMin,
+    elements.managementJobsPerOrderMax,
+  ]) {
+    input.disabled = true;
+  }
   elements.managementOrderEventCountMin.value =
     randomAnomaly.order_event_count_min ?? 1;
   elements.managementOrderEventCountMax.value =
@@ -4489,26 +4485,52 @@ function renderManagementEventCounts(result) {
         : "实时事件驱动",
     ],
     [
-      "人工无异常完工",
+      "人工初始计划完工",
       formatManagementMetric(baseline.manual_makespan, 1),
     ],
     [
-      "闭环无异常完工",
+      "闭环初始计划完工",
       formatManagementMetric(baseline.closed_loop_makespan, 1),
     ],
     [
-      "平均异常注入窗口",
-      formatManagementMetric(result.anomaly_horizon, 1),
+      "长故障触发时间",
+      formatManagementMetric(result.anomaly_trigger_time, 1),
+    ],
+    [
+      "设备恢复时间",
+      formatManagementMetric(result.recovery_time, 1),
     ],
     ["随机种子", result.anomaly_seed ?? "--"],
     ...(
       result.test_mode === "cached_anomaly_replay"
-        ? [[
-            "缓存异常事件",
-            String(
-              result.anomaly_cache_summary?.alarm_count ?? 0
-            ),
-          ]]
+        ? [
+            [
+              "缓存异常事件",
+              String(
+                result.anomaly_cache_summary?.alarm_count ?? 0
+              ),
+            ],
+            [
+              "随机长故障设备",
+              `M${Number(
+                result.anomaly_cache_summary?.machine_id ?? 0
+              ) + 1}`,
+            ],
+            [
+              "故障触发时间",
+              formatManagementMetric(
+                result.anomaly_cache_summary?.fault_time,
+                3,
+              ),
+            ],
+            [
+              "故障持续时间",
+              formatManagementMetric(
+                result.anomaly_cache_summary?.duration,
+                1,
+              ),
+            ],
+          ]
         : []
     ),
   ];
@@ -4964,6 +4986,25 @@ function renderManagementCallDetails(result) {
       lines.push(
         `  初始调度：${mode.initial_scheduling_method || "--"}`,
       );
+      const initialRecalculation =
+        mode.initial_transport_recalculation;
+      if (initialRecalculation?.transport_considered) {
+        lines.push(
+          `  初始计划运输修正完工：${formatManagementMetric(
+            initialRecalculation.projected_makespan,
+            2,
+          )}`,
+        );
+        for (const operation of initialRecalculation.operations || []) {
+          lines.push(
+            `    J${Number(operation.job_id) + 1} `
+            + `OP${Number(operation.operation_id) + 1} `
+            + `M${Number(operation.machine_id) + 1} `
+            + `${formatManagementMetric(operation.start_time, 2)}`
+            + ` → ${formatManagementMetric(operation.end_time, 2)}`,
+          );
+        }
+      }
       const timeline = mode.event_timeline || [];
       const triggered = timeline.filter(
         (event) => event.triggered_reoptimization,
@@ -4984,6 +5025,39 @@ function renderManagementCallDetails(result) {
             + `${managementTimelineEventLabel(item, event)} `
             + `→ 重调度 ${methods.join(" / ") || "--"}`,
           );
+          for (const call of event.reoptimization_calls || []) {
+            const recalculation =
+              call.transport_recalculation;
+            if (!recalculation?.transport_considered) {
+              continue;
+            }
+            lines.push(
+              "    "
+              + `运输重算：${recalculation.recalculated_operation_count} 道工序，`
+              + `运输时间 ${formatManagementMetric(
+                recalculation.transport_time,
+                2,
+              )}，`
+              + `预计完工 ${formatManagementMetric(
+                recalculation.projected_makespan,
+                2,
+              )}`,
+            );
+            for (const operation of recalculation.operations || []) {
+              lines.push(
+                `      J${Number(operation.job_id) + 1} `
+                + `OP${Number(operation.operation_id) + 1} `
+                + `M${Number(operation.machine_id) + 1} `
+                + `${formatManagementMetric(
+                  operation.start_time,
+                  2,
+                )} → ${formatManagementMetric(
+                  operation.end_time,
+                  2,
+                )}`,
+              );
+            }
+          }
         }
       }
       const notTriggered = timeline.filter(
