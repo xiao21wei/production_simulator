@@ -1315,6 +1315,117 @@ class DetectionMachineIdValidationTest(unittest.TestCase):
                 self.assertEqual(check["skipped_alarm_count"], 1)
 
 
+class DetectionFaultDedupTest(unittest.TestCase):
+    def _alarm(self, machine_id=0, **extra):
+        return {
+            "machine_id": machine_id, "is_alarm": True,
+            "anomaly_type": "short_failure", "recommended_duration": 10,
+            "disposal_method": "wait", **extra,
+        }
+
+    def test_cached_anomaly_dedup_across_polls_preserves_first_valid_time(self):
+        processes = DetectionMachineIdValidationTest.PROCESSES
+        by_time = {
+            5: [self._alarm(-1, fault_event_id="same")],
+            10: [self._alarm(fault_event_id=" same ")],
+            15: [self._alarm(fault_event_id="same"),
+                 self._alarm(1, fault_event_id="same"),
+                 self._alarm(fault_event_id="other"),
+                 self._alarm(fault_event_id=None), self._alarm(),
+                 self._alarm(fault_event_id=" ")],
+        }
+        manager = SimpleNamespace(
+            datasets_by_id={"dedup": {"processes": processes}},
+            detection_data_for_process=lambda pid: SimpleNamespace(
+                predict=lambda t, **kwargs: {"predictions": (
+                    by_time[t] if pid == 1 else
+                    [self._alarm(fault_event_id="same")] if pid == 2 else []
+                )},
+            ),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        with patch("web_app.SimulationManager", return_value=manager):
+            events, _ = runner._collect_cached_anomaly_events(
+                default_comparison_config("dedup"), horizon=20,
+            )
+            again, _ = runner._collect_cached_anomaly_events(
+                default_comparison_config("dedup"), horizon=20,
+            )
+        self.assertEqual(events, again)
+        self.assertEqual(len(events), 7)
+        self.assertEqual(
+            [(ev["process_id"], ev["machine_id"], ev["time"])
+             for ev in events if str(ev["fault_event_id"]).strip() == "same"],
+            [(2, 6, 5.0), (1, 0, 10.0), (1, 1, 15.0)],
+        )
+
+    def test_manual_detection_dedup_survives_recovery_and_scopes_fault_identity(self):
+        simulator = SimpleNamespace(
+            curr_time=5, process_definitions=DetectionMachineIdValidationTest.PROCESSES,
+            machines=[SimpleNamespace(anomaly_type=None, machine_status="idle")
+                      for _ in range(14)],
+            manual_control_workflow=Mock(), newEventId=Mock(side_effect=range(100)),
+            handleEvent=Mock(),
+        )
+        provider = Mock()
+        manager = SimpleNamespace(
+            simulator=simulator,
+            detection_data_for_process=Mock(return_value=provider),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        state = {"equipment_model_checks": []}
+
+        def poll(now, alarms, process_id=1):
+            simulator.curr_time = now
+            provider.predict.return_value = {"predictions": alarms}
+            runner._inject_event(manager, default_comparison_config(), state, [], {
+                "type": "equipment_detection", "process_id": process_id,
+            })
+            return state["equipment_model_checks"][-1]["injected_machine_ids"]
+
+        with patch.object(runner, "_recalculate_unfinished_times", return_value={}):
+            self.assertEqual(poll(5, [self._alarm(-1, fault_event_id="same")]), [])
+            simulator.machines[0].anomaly_type = "short_failure"
+            self.assertEqual(poll(5, [self._alarm(fault_event_id="same")]), [])
+            simulator.machines[0].anomaly_type = None
+            self.assertEqual(poll(10, [self._alarm(fault_event_id=" same ")]), [0])
+            simulator.machines[0].machine_status = "repairing"
+            self.assertEqual(poll(15, [self._alarm(fault_event_id="same")]), [])
+            simulator.machines[0].machine_status = "idle"
+            self.assertEqual(poll(25, [self._alarm(fault_event_id="same")]), [])
+            self.assertEqual(poll(30, [self._alarm(1, fault_event_id="same")]), [1])
+            self.assertEqual(poll(30, [self._alarm(fault_event_id="same")], 2), [6])
+            self.assertEqual(poll(35, [self._alarm(fault_event_id="other")]), [0])
+            for now, extra in ((40, {}), (45, {"fault_event_id": None}),
+                               (50, {"fault_event_id": " "}), (55, {})):
+                self.assertEqual(poll(now, [self._alarm(**extra)]), [0])
+            state = {"equipment_model_checks": []}
+            self.assertEqual(poll(5, [self._alarm(fault_event_id="same")]), [0])
+        self.assertEqual(simulator.handleEvent.call_count, 9)
+
+    def test_manual_detection_dedup_state_starts_empty_for_each_run(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        observed = []
+
+        def scenario(manager, config, state, *args, **kwargs):
+            observed.append(set(state["handled_fault_event_ids"]))
+            state["handled_fault_event_ids"].add((1, 0, "same"))
+            return {"completed": True}
+
+        with (
+            patch.object(runner, "_apply_initial_schedule", return_value=([], 0)),
+            patch.object(Simulator, "updateEventQueue"),
+            patch.object(runner, "_run_scenario", side_effect=scenario),
+        ):
+            for _ in range(2):
+                runner._run_mode(
+                    default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3"),
+                    "manual", {"initial_scheduling_method": "Greedy"}, "Greedy",
+                    use_manual_workflow=True,
+                )
+        self.assertEqual(observed, [set(), set()])
+
+
 class CompletionGuardTest(unittest.TestCase):
     def _runner(self):
         return ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)

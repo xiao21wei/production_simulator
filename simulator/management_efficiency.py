@@ -1497,6 +1497,7 @@ class ManagementEfficiencyRunner:
             "inserted_order_ids": [],
             "inserted_order_specs": [],
             "equipment_model_checks": [],
+            "handled_fault_event_ids": set(),
             "cached_anomaly_applications": [],
             "event_counts": event_counts,
             "event_timeline": event_timeline,
@@ -1660,6 +1661,7 @@ class ManagementEfficiencyRunner:
         )
         events = []
         process_checks = []
+        seen_fault_event_ids = set()
         processes = source.get("processes", [])
         total_machine_count = max(
             (
@@ -1704,6 +1706,12 @@ class ManagementEfficiencyRunner:
                     if invalid_reason is not None:
                         skipped_alarms += 1
                         continue
+                    raw_fault_id = item.get("fault_event_id")
+                    if raw_fault_id is not None and str(raw_fault_id).strip():
+                        fault_key = (process_id, machine_id, str(raw_fault_id).strip())
+                        if fault_key in seen_fault_event_ids:
+                            continue
+                        seen_fault_event_ids.add(fault_key)
                     raw_anomaly_type = item.get("anomaly_type")
                     try:
                         anomaly = MachineAnomalyType.normalize(
@@ -3171,6 +3179,7 @@ class ManagementEfficiencyRunner:
                 injected_machine_ids = []
                 injected_events = []
                 handled_local_ids = set()
+                handled_fault_event_ids = state.setdefault("handled_fault_event_ids", set())
                 skipped_alarms = 0
                 for item in predictions:
                     if not isinstance(item, dict) or not item.get("is_alarm"):
@@ -3184,6 +3193,12 @@ class ManagementEfficiencyRunner:
                     if invalid_reason is not None:
                         skipped_alarms += 1
                         continue
+                    raw_fault_id = item.get("fault_event_id")
+                    fault_key = None
+                    if raw_fault_id is not None and str(raw_fault_id).strip():
+                        fault_key = (process_id, machine_id, str(raw_fault_id).strip())
+                        if fault_key in handled_fault_event_ids:
+                            continue
                     if local_id in handled_local_ids:
                         continue
                     mach = simulator.machines[machine_id]
@@ -3230,6 +3245,8 @@ class ManagementEfficiencyRunner:
                         insert_source="detection",
                     )
                     simulator.handleEvent(anom_event)
+                    if fault_key is not None:
+                        handled_fault_event_ids.add(fault_key)
                     res = dict(anom_event.result or {})
                     res["trigger_event_id"] = int(anom_event.id)
                     res["trigger_timestamp"] = now
