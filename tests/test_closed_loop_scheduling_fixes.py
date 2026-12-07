@@ -504,6 +504,60 @@ class ClosedLoopSchedulingFixesTest(unittest.TestCase):
         self.assertAlmostEqual(op1.transport_end, 10.0 + pt0 + t02)
         self.assertAlmostEqual(op1.planned_start, 10.0 + pt0 + t02)
 
+    def test_reoptimization_preserves_completed_transport_waiting_gap(self):
+        sim = self._build_default_simulator()
+        job = sim.jobs[0]
+        op0, op1 = job.tasks[:2]
+        for other in sim.jobs[1:]:
+            other.ready_time = 2000.0
+        op0.status = "completed"
+        op0.assigned_machine = 4
+        op0.actual_start = op0.planned_start = 0.0
+        op0.actual_end = op0.planned_end = 5.0
+        op1.status = "scheduled"
+        op1.assigned_machine = 2
+        op1.source_machine = 4
+        op1.current_location_machine = 2
+        op1.planned_start = 20.0
+        op1.planned_end = 20.0 + op1.processing_times[2]
+        op1.transport_start, op1.transport_end = 5.0, 6.0
+        op1.transport_time = 1.0
+        op1.transport_energy = sim.transport_energy[4][2]
+        op1.transport_completed = True
+        op1.transport_segments = [{
+            "source_machine": 4, "target_machine": 2,
+            "transport_start": 5.0, "transport_end": 6.0,
+            "transport_time": 1.0, "transport_energy": sim.transport_energy[4][2],
+            "completed": True,
+        }]
+        assignments = sim._greedyUnfinishedAssignments()
+        assignments[(0, 1)] = 3
+        expected_energy = sim.transport_energy[4][2] + sim.transport_energy[2][3]
+        for now in (11.0, 11.0, 12.0, 14.0):
+            with self.subTest(now=now):
+                sim.curr_time = now
+                sim.reoptimizeUnfinishedOperations(assignments, current_time=now)
+                self.assertEqual([
+                    (seg["source_machine"], seg["target_machine"],
+                     seg["transport_start"], seg["transport_end"])
+                    for seg in op1.transport_segments
+                ], [(4, 2, 5.0, 6.0), (2, 3, 11.0, 14.0)])
+                self.assertEqual(op1.transport_completed, now >= 14.0)
+                self.assertEqual(op1.current_location_machine, 3 if now >= 14.0 else 2)
+                self.assertEqual(
+                    op1.total_transport_energy,
+                    expected_energy if now >= 14.0 else sim.transport_energy[4][2],
+                )
+                self.assertEqual(op1.committed_transport_energy, 0.0)
+                self.assertGreaterEqual(op1.planned_start, 14.0)
+
+        overlapping = [dict(seg) for seg in op1.transport_segments]
+        overlapping[1].update(transport_start=5.5, transport_end=8.5)
+        self.assertFalse(sim._transportChainMatchesPredecessor(0, overlapping, op0))
+        disconnected = [dict(seg) for seg in op1.transport_segments]
+        disconnected[1]["source_machine"] = 4
+        self.assertFalse(sim._transportChainMatchesPredecessor(0, disconnected, op0))
+
     def test_reoptimization_preserves_truly_in_progress_transport_segment(self):
         """A transport already underway at now (start <= now < end) must still chain."""
         sim = self._build_default_simulator()

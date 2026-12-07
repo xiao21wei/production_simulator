@@ -5657,12 +5657,7 @@ class Simulator:
                 previous = segments[index - 1]
                 if (
                     source != previous["target_machine"]
-                    or not math.isclose(
-                        segment["transport_start"],
-                        previous["transport_end"],
-                        rel_tol=0,
-                        abs_tol=1e-9,
-                    )
+                    or segment["transport_start"] < previous["transport_end"] - 1e-9
                 ):
                     return False
         return True
