@@ -810,6 +810,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             stage_ids=None,
         )
         job = simulator.jobs[0]
+        assignments = simulator._greedyUnfinishedAssignments()
         task = next(
             item
             for item in job.tasks
@@ -830,19 +831,64 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ),
         )
 
-        result = ManagementEfficiencyRunner._recalculate_unfinished_times(
-            manager,
-            current_time=10.0,
-            injected_events=[],
+        ManagementEfficiencyRunner._apply_all_process_assignments(
+            manager, assignments, current_time=10.0,
         )
-
-        self.assertTrue(result["applied"])
         self.assertTrue(
             simulator._isDeferredTask(
                 (job.job_id, task.operation_id)
             )
         )
         self.assertEqual(task.ready_not_before, 30.0)
+
+    def test_wait_recalculation_retains_concurrent_fault_and_new_task_assignments(self):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.init()
+        ManagementEfficiencyRunner._unblock_all_stages(simulator)
+        simulator.reoptimizeUnfinishedOperations(
+            simulator._greedyUnfinishedAssignments(), current_time=0,
+        )
+        concurrent = simulator.jobs[2].tasks[0]
+        concurrent.assigned_machine = 2
+        concurrent.ready_not_before = 60.0
+        new_task = simulator.jobs[8].tasks[0]
+        self.assertEqual(new_task.eligible_machines, (0,))
+        new_task.assigned_machine = None
+        new_task.status = "pending"
+        for machine_id, recovery_time in ((0, 30.0), (2, 45.0)):
+            machine = simulator.machines[machine_id]
+            machine.machine_status = "repairing"
+            machine.recovery_time = recovery_time
+        manager = SimpleNamespace(simulator=simulator, state=SimpleNamespace(
+            lock=threading.RLock(), plan=[], plan_revision=0, status="running",
+            _update_simulator=lambda value: None,
+        ))
+        with (
+            patch.object(simulator, "deferUnavailableTasks", wraps=simulator.deferUnavailableTasks) as defer,
+            patch.object(simulator, "reoptimizeUnfinishedOperations", wraps=simulator.reoptimizeUnfinishedOperations) as reopt,
+        ):
+            result = ManagementEfficiencyRunner._recalculate_unfinished_times(
+                manager, current_time=10.0, injected_events=[{
+                    "machine_id": 0, "disposal_method": "wait", "recovery_time": 20.0,
+                }],
+            )
+        self.assertTrue(result["applied"])
+        defer.assert_not_called()
+        self.assertFalse(reopt.call_args.kwargs["defer_unavailable"])
+        self.assertTrue(reopt.call_args.kwargs["preserve_unavailable_assignments"])
+        self.assertEqual(concurrent.assigned_machine, 2)
+        self.assertEqual(concurrent.ready_not_before, 60.0)
+        self.assertEqual(new_task.assigned_machine, 0)
+        self.assertEqual(new_task.ready_not_before, 30.0)
+        self.assertFalse(simulator.deferred_anomaly_tasks)
+        self.assertFalse(simulator.deferred_process_stage_tasks)
+        for job in simulator.jobs:
+            for task in job.tasks:
+                if task.status == "scheduled" and task.assigned_machine in {0, 2}:
+                    recovery_time = simulator.machines[task.assigned_machine].recovery_time
+                    self.assertGreaterEqual(task.ready_not_before, recovery_time)
+                    self.assertGreaterEqual(task.planned_start, recovery_time)
 
     def test_invalid_model_machine_is_replaced_with_eligible_machine(self):
         simulator = Simulator(realtime=False)
@@ -1675,7 +1721,7 @@ class CompletionGuardTest(unittest.TestCase):
                 self.assertEqual(result["comparison"], {})
                 compare.assert_not_called()
 
-    def test_mk01_single_short_failure_deadlock_is_rejected(self):
+    def test_mk01_single_short_failure_wait_completes_both_modes(self):
         runner = self._runner()
         plan = [{
             "type": "cached_equipment_anomaly", "time": 5.0,
@@ -1685,15 +1731,14 @@ class CompletionGuardTest(unittest.TestCase):
         }]
         with patch.object(runner, "_build_random_event_plan", return_value=plan):
             result = runner.run(self._config())
-        self.assertFalse(result["success"])
-        self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
-        self.assertEqual(result["comparison"], {})
+        self.assertTrue(result["success"])
         self.assertEqual(result["anomaly_plan"], plan)
-        self.assertIn("incomplete_count=", result["error"])
         for mode in ("manual", "closed_loop"):
-            self.assertFalse(result[mode]["completed"])
-            self.assertGreater(result[mode]["incomplete_count"], 0)
-            self.assertTrue(result[mode]["incomplete_operations"])
+            self.assertTrue(result[mode]["completed"])
+            self.assertEqual(result[mode]["finished_jobs"], 10)
+            self.assertEqual(result[mode]["total_jobs"], 10)
+            self.assertEqual(result[mode]["incomplete_count"], 0)
+            self.assertEqual(result[mode]["incomplete_operations"], [])
 
     def test_aggregate_excludes_explicit_and_legacy_incomplete_pairs(self):
         legacy = self._comparison()

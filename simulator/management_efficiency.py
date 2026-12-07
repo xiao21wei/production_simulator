@@ -2283,31 +2283,45 @@ class ManagementEfficiencyRunner:
     ):
         """Apply type-specific downtime constraints without changing methods."""
         simulator = manager.simulator
-        simulator.deferUnavailableTasks(current_time=current_time)
+        unavailable_recovery_times = {}
+        for machine in simulator.machines:
+            recovery_time = getattr(machine, "recovery_time", None)
+            unavailable = (
+                machine.machine_status in {"failed", "repairing"}
+                or recovery_time is not None
+                and float(recovery_time) > float(current_time) + 1e-9
+            )
+            if unavailable and recovery_time is not None:
+                unavailable_recovery_times[machine.machine_id] = float(recovery_time)
         for event in injected_events:
             recovery_time = event.get("recovery_time")
             machine_id = event.get("machine_id")
-            if recovery_time is None or machine_id is None:
+            if (
+                recovery_time is not None
+                and machine_id is not None
+                and event.get("disposal_method") in {"wait", "migrate"}
+            ):
+                machine_id = int(machine_id)
+                unavailable_recovery_times[machine_id] = max(
+                    float(recovery_time),
+                    unavailable_recovery_times.get(machine_id, 0.0),
+                )
+
+        for job in simulator.jobs:
+            if job.is_canceled or job.job_id in getattr(
+                simulator, "pending_manual_order_jobs", ()
+            ):
                 continue
-            if event.get("disposal_method") not in {
-                "wait",
-                "migrate",
-            }:
-                continue
-            for job in simulator.jobs:
-                if job.is_canceled:
-                    continue
-                for task in job.tasks:
-                    if (
-                        task.status in {"pending", "scheduled"}
-                        and task.assigned_machine == int(machine_id)
-                        and not simulator._isDeferredTask(
-                            (job.job_id, task.operation_id)
-                        )
-                    ):
+            for task in job.tasks:
+                if (
+                    task.status in {"pending", "scheduled"}
+                    and not simulator._isDeferredTask((job.job_id, task.operation_id))
+                ):
+                    machine_id = task.assigned_machine
+                    recovery_time = unavailable_recovery_times.get(machine_id)
+                    if recovery_time is not None:
                         task.ready_not_before = max(
-                            float(recovery_time),
-                            float(task.ready_not_before or 0.0),
+                            float(task.ready_not_before or 0.0), recovery_time,
                         )
 
         cls._unblock_all_stages(simulator)
@@ -2353,6 +2367,13 @@ class ManagementEfficiencyRunner:
                         machine_id,
                     ),
                 )
+        for (job_id, operation_id), machine_id in assignments.items():
+            task = simulator.jobs[job_id].tasks[operation_id]
+            recovery_time = unavailable_recovery_times.get(machine_id)
+            if recovery_time is not None:
+                task.ready_not_before = max(
+                    float(task.ready_not_before or 0.0), recovery_time,
+                )
         if not assignments:
             return {"applied": False, "assignment_count": 0}
         result = simulator.reoptimizeUnfinishedOperations(
@@ -2361,7 +2382,7 @@ class ManagementEfficiencyRunner:
             stage_ids=None,
             preserve_unavailable_assignments=True,
             respect_ready_not_before=True,
-            defer_unavailable=True,
+            defer_unavailable=False,
             clamp_new_transport_to_now=clamp_new_transport_to_now,
         )
         with manager.state.lock:
