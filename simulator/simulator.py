@@ -1831,7 +1831,10 @@ class Simulator:
         }
         deferred = []
         for job in self.jobs:
-            if job.is_canceled:
+            if (
+                job.is_canceled
+                or job.job_id in self.pending_manual_order_jobs
+            ):
                 continue
             for task in job.tasks:
                 key = (job.job_id, task.operation_id)
@@ -2258,7 +2261,7 @@ class Simulator:
         if should_rebuild and not callback_applied:
             self._rebuildRecoveryPlan(event.timestamp)
         elif not should_rebuild:
-            released_tasks = [
+            ready_tasks = [
                 task
                 for job in self.jobs
                 for task in job.tasks
@@ -2268,11 +2271,11 @@ class Simulator:
                     and task.ready_not_before <= event.timestamp + 1e-9
                 )
             ]
-            for task in released_tasks:
+            for task in ready_tasks:
                 task.ready_not_before = None
             for machine_id in {
                 task.assigned_machine
-                for task in released_tasks
+                for task in ready_tasks
                 if task.assigned_machine is not None
             } | {event.machine_id}:
                 self._startReadyOperationIfPossible(machine_id, event.timestamp)
@@ -4651,6 +4654,18 @@ class Simulator:
         self.job_queue = remaining_queue
         for job_id in target_ids:
             self.pending_manual_order_jobs.discard(job_id)
+        for key in [
+            deferred_key
+            for deferred_key in self.deferred_anomaly_tasks
+            if deferred_key[0] in target_ids
+        ]:
+            del self.deferred_anomaly_tasks[key]
+        for key in [
+            deferred_key
+            for deferred_key in self.deferred_process_stage_tasks
+            if deferred_key[0] in target_ids
+        ]:
+            del self.deferred_process_stage_tasks[key]
         return released
 
     def migrateInterruptedTasksSPT(

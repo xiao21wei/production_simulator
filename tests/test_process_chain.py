@@ -464,6 +464,42 @@ class ProcessChainSimulatorTest(unittest.TestCase):
         self.assertIn((5, 0), sim.deferred_anomaly_tasks)
         self.assertIn((6, 10), sim.deferred_process_stage_tasks)
 
+    def test_defer_unavailable_skips_pending_manual_orders_and_release_clears_stale(self):
+        sim = self.simulator
+        staged = sim.stageOrderInsertForManualApproval(
+            current_time=10.0,
+            seed=42,
+            order_source="manual",
+            job_count=1,
+        )
+        job_id = staged["job_ids"][0]
+        job = sim.jobs[job_id]
+        single_machine_task = next(
+            task
+            for task in job.tasks
+            if task.stage_id == 1 and len(task.eligible_machines) == 1
+        )
+        machine_id = single_machine_task.eligible_machines[0]
+        sim.machines[machine_id].machine_status = "failed"
+        sim.machines[machine_id].recovery_time = 25.0
+
+        deferred = sim.deferUnavailableTasks(current_time=12.0)
+
+        self.assertNotIn((job_id, single_machine_task.operation_id), deferred)
+        self.assertNotIn(
+            (job_id, single_machine_task.operation_id),
+            sim.deferred_anomaly_tasks,
+        )
+
+        # Even if a stale deferral existed on a held job, releasing the order purges it.
+        sim.deferred_anomaly_tasks[(job_id, single_machine_task.operation_id)] = machine_id
+        sim.releasePendingManualOrderJobs([job_id], current_time=30.0)
+        self.assertNotIn(job_id, sim.pending_manual_order_jobs)
+        self.assertNotIn(
+            (job_id, single_machine_task.operation_id),
+            sim.deferred_anomaly_tasks,
+        )
+
     def test_material_inventory_and_consumption_are_loaded(self):
         for process in self.source["processes"]:
             process_id = process["id"]
