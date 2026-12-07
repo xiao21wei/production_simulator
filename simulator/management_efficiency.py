@@ -734,6 +734,26 @@ def _process_machine_range(simulator, process_id):
     raise ValueError(f"Unknown process_id: {process_id}.")
 
 
+def _resolve_process_machine_id(
+    raw_machine_id, machine_offset, machine_count, total_machine_count=None,
+):
+    """Validate a process-local integer ID before mapping it globally."""
+    if isinstance(raw_machine_id, bool) or not isinstance(raw_machine_id, (int, str)):
+        return None, None, "invalid_machine_id"
+    try:
+        local_id = int(raw_machine_id)
+    except (TypeError, ValueError):
+        return None, None, "invalid_machine_id"
+    if not 0 <= local_id < machine_count:
+        return local_id, None, "out_of_range_local_machine_id"
+    machine_id = machine_offset + local_id
+    if machine_id < 0 or (
+        total_machine_count is not None and machine_id >= total_machine_count
+    ):
+        return local_id, None, "out_of_range_machine_id"
+    return local_id, machine_id, None
+
+
 def _job_state_progress(simulator):
     """Count each active Job once by wait, processing process, or finish."""
     definitions = sorted(
@@ -1640,7 +1660,16 @@ class ManagementEfficiencyRunner:
         )
         events = []
         process_checks = []
-        for process in source.get("processes", []):
+        processes = source.get("processes", [])
+        total_machine_count = max(
+            (
+                int(process.get("machine_offset", 0))
+                + int(process.get("machine_count", process.get("num_machines", 1)))
+                for process in processes
+            ),
+            default=0,
+        )
+        for process in processes:
             process_id = int(process["id"])
             machine_offset = int(process.get("machine_offset", 0))
             machine_count = int(
@@ -1652,6 +1681,7 @@ class ManagementEfficiencyRunner:
             provider = manager.detection_data_for_process(process_id)
             checks = 0
             alarms = 0
+            skipped_alarms = 0
             detection_time = prediction_interval
             while detection_time < float(horizon) - 1e-9:
                 prediction = provider.predict(
@@ -1665,8 +1695,15 @@ class ManagementEfficiencyRunner:
                         or not item.get("is_alarm")
                     ):
                         continue
-                    local_machine_id = int(item["machine_id"])
-                    machine_id = machine_offset + local_machine_id
+                    _, machine_id, invalid_reason = _resolve_process_machine_id(
+                        item.get("machine_id"),
+                        machine_offset,
+                        machine_count,
+                        total_machine_count,
+                    )
+                    if invalid_reason is not None:
+                        skipped_alarms += 1
+                        continue
                     raw_anomaly_type = item.get("anomaly_type")
                     try:
                         anomaly = MachineAnomalyType.normalize(
@@ -1736,6 +1773,7 @@ class ManagementEfficiencyRunner:
                     "process_id": process_id,
                     "check_count": checks,
                     "alarm_count": alarms,
+                    "skipped_alarm_count": skipped_alarms,
                 }
             )
         events.sort(
@@ -1754,6 +1792,9 @@ class ManagementEfficiencyRunner:
                 item["check_count"] for item in process_checks
             ),
             "alarm_count": len(events),
+            "skipped_alarm_count": sum(
+                item["skipped_alarm_count"] for item in process_checks
+            ),
         }
 
     def _build_random_event_plan(self, config, horizon):
@@ -3130,17 +3171,20 @@ class ManagementEfficiencyRunner:
                 injected_machine_ids = []
                 injected_events = []
                 handled_local_ids = set()
+                skipped_alarms = 0
                 for item in predictions:
                     if not isinstance(item, dict) or not item.get("is_alarm"):
                         continue
-                    try:
-                        local_id = int(item.get("machine_id"))
-                    except (TypeError, ValueError):
+                    local_id, machine_id, invalid_reason = _resolve_process_machine_id(
+                        item.get("machine_id"),
+                        machine_offset,
+                        machine_count,
+                        total_machine_count=len(simulator.machines),
+                    )
+                    if invalid_reason is not None:
+                        skipped_alarms += 1
                         continue
                     if local_id in handled_local_ids:
-                        continue
-                    machine_id = machine_offset + local_id
-                    if not 0 <= machine_id < len(simulator.machines):
                         continue
                     mach = simulator.machines[machine_id]
                     if (
@@ -3226,6 +3270,7 @@ class ManagementEfficiencyRunner:
                             for item in predictions
                             if isinstance(item, dict)
                         ),
+                        "skipped_alarm_count": skipped_alarms,
                         "injected_machine_ids": injected_machine_ids,
                         "reoptimization_triggered": False,
                         "time_recalculated": time_recalculated,

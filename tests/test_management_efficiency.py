@@ -1169,6 +1169,152 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     )
 
 
+class DetectionMachineIdValidationTest(unittest.TestCase):
+    PROCESSES = [
+        {"id": 1, "machine_offset": 0, "machine_count": 6},
+        {"id": 2, "machine_offset": 6, "machine_count": 5},
+        {"id": 3, "machine_offset": 11, "machine_count": 3},
+    ]
+
+    def _invalid_alarms(self, machine_count):
+        return [
+            {"is_alarm": True},
+            *[
+                {"is_alarm": True, "machine_id": raw_id}
+                for raw_id in (
+                    -1, machine_count, True, False, None, "bad", "1.5",
+                    1.5, 1.0, float("inf"), [], {}, object(),
+                )
+            ],
+        ]
+
+    def _scan(self, predictions_by_process, processes=None):
+        config = default_comparison_config("machine-id-test")
+        manager = SimpleNamespace(
+            datasets_by_id={
+                "machine-id-test": {
+                    "processes": self.PROCESSES if processes is None else processes,
+                },
+            },
+            detection_data_for_process=lambda process_id: SimpleNamespace(
+                predict=lambda *args, **kwargs: {
+                    "predictions": predictions_by_process.get(process_id, []),
+                },
+            ),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        with patch("web_app.SimulationManager", return_value=manager):
+            return runner._collect_cached_anomaly_events(config, horizon=10)
+
+    def _inject(self, predictions, process_id=2, processes=None, total_count=14):
+        workflow = Mock()
+        simulator = SimpleNamespace(
+            curr_time=5,
+            process_definitions=self.PROCESSES if processes is None else processes,
+            machines=[
+                SimpleNamespace(anomaly_type=None, machine_status="idle")
+                for _ in range(total_count)
+            ],
+            manual_control_workflow=workflow,
+            newEventId=Mock(side_effect=range(1, 100)),
+            handleEvent=Mock(),
+        )
+        manager = SimpleNamespace(
+            simulator=simulator,
+            detection_data_for_process=Mock(return_value=SimpleNamespace(
+                predict=Mock(return_value={"t": 5, "predictions": predictions}),
+            )),
+        )
+        state = {"equipment_model_checks": []}
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        with patch.object(
+            runner, "_recalculate_unfinished_times", return_value={"applied": False},
+        ):
+            runner._inject_event(
+                manager, default_comparison_config(), state, [],
+                {"type": "equipment_detection", "process_id": process_id},
+            )
+        return simulator, state["equipment_model_checks"][0]
+
+    def test_cached_scan_rejects_invalid_local_machine_ids(self):
+        for process in self.PROCESSES[:2]:
+            for alarm in self._invalid_alarms(process["machine_count"]):
+                with self.subTest(process_id=process["id"], alarm=alarm):
+                    events, summary = self._scan({process["id"]: [alarm]})
+                    self.assertEqual(events, [])
+                    self.assertEqual(summary["check_count"], 3)
+                    self.assertEqual(summary["alarm_count"], 0)
+                    self.assertEqual(summary["skipped_alarm_count"], 1)
+                    process_check = next(
+                        item for item in summary["process_checks"]
+                        if item["process_id"] == process["id"]
+                    )
+                    self.assertEqual(process_check["check_count"], 1)
+                    self.assertEqual(process_check["alarm_count"], 0)
+                    self.assertEqual(process_check["skipped_alarm_count"], 1)
+
+    def test_cached_scan_preserves_valid_local_machine_mapping(self):
+        events, summary = self._scan({
+            2: [
+                {"is_alarm": True, "machine_id": raw_id}
+                for raw_id in (0, "2", " 3 ", 4)
+            ] + self._invalid_alarms(5),
+        })
+        self.assertEqual([event["machine_id"] for event in events], [6, 8, 9, 10])
+        self.assertEqual([event["process_id"] for event in events], [2] * 4)
+        self.assertEqual(summary["check_count"], 3)
+        self.assertEqual(summary["alarm_count"], 4)
+        self.assertEqual(summary["skipped_alarm_count"], len(self._invalid_alarms(5)))
+
+    def test_cached_scan_supports_single_process_machine_count_fallback(self):
+        events, summary = self._scan(
+            {1: [{"is_alarm": True, "machine_id": raw_id} for raw_id in (0, "2", 4)]},
+            processes=[{"id": 1, "num_machines": 5}],
+        )
+        self.assertEqual([event["machine_id"] for event in events], [0, 2, 4])
+        self.assertEqual(summary["check_count"], 1)
+        self.assertEqual(summary["alarm_count"], 3)
+        self.assertEqual(summary["skipped_alarm_count"], 0)
+
+    def test_manual_detection_rejects_invalid_local_machine_ids(self):
+        for process in self.PROCESSES[:2]:
+            for alarm in self._invalid_alarms(process["machine_count"]):
+                with self.subTest(process_id=process["id"], alarm=alarm):
+                    simulator, check = self._inject([alarm], process_id=process["id"])
+                    simulator.handleEvent.assert_not_called()
+                    simulator.manual_control_workflow.on_machine_anomaly.assert_not_called()
+                    self.assertEqual(check["injected_machine_ids"], [])
+                    self.assertEqual(check["prediction_count"], 1)
+                    self.assertEqual(check["alarm_count"], 1)
+                    self.assertEqual(check["skipped_alarm_count"], 1)
+
+    def test_manual_detection_preserves_valid_local_machine_mapping(self):
+        predictions = self._invalid_alarms(5) + [
+            {"is_alarm": True, "machine_id": raw_id}
+            for raw_id in (0, "2", " 3 ", 4)
+        ]
+        simulator, check = self._inject(predictions)
+        self.assertEqual(check["injected_machine_ids"], [6, 8, 9, 10])
+        self.assertEqual(
+            [call.args[0].machine_id for call in simulator.handleEvent.call_args_list],
+            [6, 8, 9, 10],
+        )
+        self.assertEqual(simulator.manual_control_workflow.on_machine_anomaly.call_count, 4)
+        self.assertEqual(check["alarm_count"], len(predictions))
+        self.assertEqual(check["skipped_alarm_count"], len(self._invalid_alarms(5)))
+
+    def test_manual_detection_rejects_global_machine_ids_outside_simulator(self):
+        for machine_offset in (-1, 14):
+            with self.subTest(machine_offset=machine_offset):
+                simulator, check = self._inject(
+                    [{"is_alarm": True, "machine_id": 0}],
+                    processes=[{"id": 2, "machine_offset": machine_offset, "machine_count": 5}],
+                )
+                simulator.handleEvent.assert_not_called()
+                self.assertEqual(check["injected_machine_ids"], [])
+                self.assertEqual(check["skipped_alarm_count"], 1)
+
+
 class CompletionGuardTest(unittest.TestCase):
     def _runner(self):
         return ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
