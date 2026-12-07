@@ -41,6 +41,7 @@ from simulator.kg_client import DEFAULT_KG_API_URL, KnowledgeGraphClient
 from simulator.management_efficiency import (
     DEFAULT_BRANDIMARTE_INSTANCES,
     ManagementEfficiencyRunner,
+    _is_valid_completed_comparison,
     aggregate_comparison_results,
     default_comparison_config,
 )
@@ -2737,6 +2738,8 @@ class SimulationManager:
                     task,
                     progress_callback=report_progress,
                 )
+                if not isinstance(result, dict):
+                    raise TypeError("comparison runner returned a non-object result")
             except Exception as exc:
                 self._update_management_efficiency_progress(
                     dataset_id,
@@ -2746,7 +2749,7 @@ class SimulationManager:
                     error=str(exc),
                 )
                 raise
-            if result.get("success"):
+            if _is_valid_completed_comparison(result):
                 self._update_management_efficiency_progress(
                     dataset_id,
                     status="completed",
@@ -2755,12 +2758,27 @@ class SimulationManager:
                     error=None,
                 )
             else:
+                result["success"] = False
+                diagnostics = []
+                for mode in ("manual", "closed_loop"):
+                    mode_result = result.get(mode)
+                    if not isinstance(mode_result, dict) or not mode_result:
+                        diagnostics.append(f"{mode}: missing or invalid mode result")
+                        continue
+                    diagnostics.append(
+                        f"{mode}: completed={mode_result.get('completed')}, "
+                        f"termination_reason={mode_result.get('termination_reason')}, "
+                        f"incomplete_count={mode_result.get('incomplete_count')}"
+                    )
+                result["error"] = result.get("error") or (
+                    "Incomplete comparison: " + "; ".join(diagnostics)
+                )
                 self._update_management_efficiency_progress(
                     dataset_id,
                     status="failed",
                     stage="运行失败",
                     progress=100.0,
-                    error=result.get("error") or "运行失败",
+                    error=result["error"],
                 )
             return result
 
@@ -2780,11 +2798,11 @@ class SimulationManager:
             self.management_efficiency_progress["active"] = False
             self.management_efficiency_progress["updated_at"] = time.time()
         aggregate = aggregate_comparison_results(results)
-        completed = int(execution.get("completed_jobs", 0))
-        failed = int(execution.get("failed_jobs", 0))
+        completed = sum(_is_valid_completed_comparison(result) for result in results)
+        failed = len(normalized_dataset_ids) - completed
         return {
             **aggregate,
-            "success": completed > 0,
+            "success": completed > 0 and bool(aggregate.get("success")),
             "partial_failure": completed > 0 and failed > 0,
             "dataset_ids": normalized_dataset_ids,
             "requested_datasets": len(normalized_dataset_ids),

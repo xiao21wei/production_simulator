@@ -379,11 +379,49 @@ def validate_comparison_config(config):
     return config
 
 
+def _is_valid_completed_comparison(result):
+    """Accept complete pairs, including legacy results with job totals."""
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return False
+    for name in ("manual", "closed_loop"):
+        mode = result.get(name)
+        if not isinstance(mode, dict) or not mode:
+            return False
+        if "completed" in mode and mode["completed"] is not True:
+            return False
+        if "termination_reason" in mode and mode["termination_reason"] != "completed":
+            return False
+        if "incomplete_count" in mode and mode["incomplete_count"] != 0:
+            return False
+        if mode.get("incomplete_operations") or mode.get("pending_manual_order_jobs"):
+            return False
+        if all(key in mode for key in ("finished_jobs", "total_jobs", "canceled_jobs")):
+            try:
+                if mode["finished_jobs"] + mode["canceled_jobs"] < mode["total_jobs"]:
+                    return False
+            except TypeError:
+                return False
+    return True
+
+
+def _incomplete_mode_error(result):
+    preview = ", ".join(
+        f"{item['job_id']}-{item['operation_id']}({item['status']})"
+        for item in result.get("incomplete_operations", [])[:12]
+    )
+    return (
+        "Simulation did not complete: "
+        f"termination_reason={result.get('termination_reason')}, "
+        f"incomplete_count={result.get('incomplete_count', 0)}, "
+        f"operations={preview}, "
+        f"pending_manual_order_jobs={result.get('pending_manual_order_jobs', [])}."
+    )
+
+
 def aggregate_comparison_results(results):
     successful = [
         result for result in results
-        if result.get("success") and result.get("manual")
-        and result.get("closed_loop")
+        if _is_valid_completed_comparison(result)
     ]
     if not successful:
         return {
@@ -818,27 +856,39 @@ class ManagementEfficiencyRunner:
         baseline_config["scenario"]["equipment_anomaly"][
             "enabled"
         ] = False
-        baseline_manual = self._run_mode(
-            baseline_config,
-            "manual",
-            manual_methods,
-            "Greedy",
-            include_schedule=False,
-            progress_callback=report,
-            progress_range=(5, 20),
-            progress_stage="运行无异常人工管控基线",
-        )
-        report("无异常人工基线完成", 20)
-        baseline_closed_loop = self._run_mode(
-            baseline_config,
-            "closed_loop",
-            closed_methods,
-            closed_methods["equipment_long_failure_method"],
-            include_schedule=False,
-            progress_callback=report,
-            progress_range=(20, 40),
-            progress_stage="运行无异常闭环管控基线",
-        )
+        baseline = {}
+        for mode, methods, progress_range, stage in (
+            ("manual", manual_methods, (5, 20), "运行无异常人工管控基线"),
+            ("closed_loop", closed_methods, (20, 40), "运行无异常闭环管控基线"),
+        ):
+            mode_result = self._run_mode(
+                baseline_config,
+                mode,
+                methods,
+                methods["equipment_long_failure_method"],
+                include_schedule=False,
+                progress_callback=report,
+                progress_range=progress_range,
+                progress_stage=stage,
+            )
+            baseline[mode] = mode_result
+            baseline[f"{mode}_makespan"] = mode_result.get("makespan")
+            if (
+                mode_result.get("completed") is not True
+                or mode_result.get("termination_reason") != "completed"
+            ):
+                return {
+                    "success": False,
+                    "error": f"baseline_{mode}: {_incomplete_mode_error(mode_result)}",
+                    "termination_reason": mode_result.get("termination_reason"),
+                    "baseline": baseline,
+                    "manual": {},
+                    "closed_loop": {},
+                    "comparison": {},
+                }
+            report(f"{stage}完成", progress_range[1])
+        baseline_manual = baseline["manual"]
+        baseline_closed_loop = baseline["closed_loop"]
         completion_times = [
             float(result["makespan"])
             for result in (baseline_manual, baseline_closed_loop)
@@ -922,8 +972,25 @@ class ManagementEfficiencyRunner:
             progress_mode="closed_loop",
         )
         report("正在汇总对比结果", 98)
+        failed_modes = [
+            (mode, result)
+            for mode, result in (("manual", manual), ("closed_loop", closed_loop))
+            if result.get("completed") is not True
+            or result.get("termination_reason") != "completed"
+        ]
         return {
-            "success": True,
+            "success": not failed_modes,
+            "error": (
+                "; ".join(
+                    f"{mode}: {_incomplete_mode_error(result)}"
+                    for mode, result in failed_modes
+                )
+                if failed_modes else None
+            ),
+            "termination_reason": (
+                failed_modes[0][1].get("termination_reason")
+                if failed_modes else "completed"
+            ),
             "scenario": config["scenario"],
             "test_mode": config["test_mode"],
             "manual_control": config.get("manual_control", {}),
@@ -935,13 +1002,14 @@ class ManagementEfficiencyRunner:
             "cached_anomaly_events": cached_anomaly_events,
             "anomaly_cache_summary": anomaly_cache_summary,
             "baseline": {
+                **baseline,
                 "makespan": anomaly_horizon,
                 "manual_makespan": baseline_manual["makespan"],
                 "closed_loop_makespan": baseline_closed_loop["makespan"],
             },
             "manual": manual,
             "closed_loop": closed_loop,
-            "comparison": self._compare(manual, closed_loop),
+            "comparison": {} if failed_modes else self._compare(manual, closed_loop),
         }
 
     def _run_mode(
@@ -1413,7 +1481,7 @@ class ManagementEfficiencyRunner:
             "event_counts": event_counts,
             "event_timeline": event_timeline,
         }
-        self._run_scenario(
+        termination = self._run_scenario(
             manager,
             config,
             state,
@@ -1454,6 +1522,11 @@ class ManagementEfficiencyRunner:
 
         return {
             "mode": mode,
+            **termination,
+            "error": (
+                None if termination["completed"]
+                else _incomplete_mode_error(termination)
+            ),
             "dataset_id": source["id"],
             "initial_scheduling_method": methods[
                 "initial_scheduling_method"
@@ -2662,6 +2735,7 @@ class ManagementEfficiencyRunner:
         )
         simulator.updateEventQueue()
         steps = 0
+        termination_reason = None
 
         def handle_simulator_event(event):
             nonlocal steps
@@ -2704,12 +2778,16 @@ class ManagementEfficiencyRunner:
                     }
                 )
 
-        while (
-            simulator.event_queue
-            or pending_index < len(pending)
-        ) and steps < MAX_SIMULATION_EVENTS:
+        while True:
+            simulator._discardStaleTransportEvents()
             current_time = float(simulator.curr_time)
             if max_time is not None and current_time > max_time:
+                termination_reason = "max_time_exceeded"
+                break
+            if not simulator.event_queue and pending_index >= len(pending):
+                break
+            if steps >= MAX_SIMULATION_EVENTS:
+                termination_reason = "max_events_exceeded"
                 break
 
             next_scenario_time = (
@@ -2717,11 +2795,19 @@ class ManagementEfficiencyRunner:
                 if pending_index < len(pending)
                 else float("inf")
             )
-            if (
+            dispatch_simulator_event = (
                 simulator.event_queue
                 and float(simulator.event_queue[0].timestamp)
                 <= next_scenario_time + 1e-9
-            ):
+            )
+            next_event_time = (
+                float(simulator.event_queue[0].timestamp)
+                if dispatch_simulator_event else next_scenario_time
+            )
+            if max_time is not None and next_event_time > max_time:
+                termination_reason = "max_time_exceeded"
+                break
+            if dispatch_simulator_event:
                 handle_simulator_event(simulator.event_queue.pop(0))
                 continue
 
@@ -2729,8 +2815,6 @@ class ManagementEfficiencyRunner:
                 break
             scheduled_event = pending[pending_index]
             event_time = float(scheduled_event["time"])
-            if max_time is not None and event_time > max_time:
-                break
             if event_time + 1e-9 < simulator.curr_time:
                 pending_index += 1
                 continue
@@ -2776,6 +2860,28 @@ class ManagementEfficiencyRunner:
                         ),
                     }
                 )
+
+        simulator._discardStaleTransportEvents()
+        diagnostics = simulator.collectCompletionDiagnostics()
+        incomplete = bool(
+            diagnostics["incomplete_count"]
+            or diagnostics["pending_manual_order_jobs"]
+        )
+        if termination_reason is None:
+            if steps >= MAX_SIMULATION_EVENTS and (
+                simulator.event_queue or pending_index < len(pending) or incomplete
+            ):
+                termination_reason = "max_events_exceeded"
+            elif incomplete:
+                termination_reason = "incomplete_queue_exhausted"
+            else:
+                termination_reason = "completed"
+        return {
+            "completed": termination_reason == "completed",
+            "termination_reason": termination_reason,
+            **diagnostics,
+            "terminated_at": float(simulator.curr_time),
+        }
 
     def _inject_event(
         self,

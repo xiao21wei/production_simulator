@@ -1,15 +1,17 @@
 import copy
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import threading
 import time
 
 from simulator.config import DEFAULT_CONFIG_PATH
+from simulator.event import BaseEvent, TransportFinishEvent
 from simulator.model_test_controller import ModelTestParallelController
 from simulator.management_efficiency import (
     DEFAULT_BRANDIMARTE_INSTANCES,
     ManagementEfficiencyRunner,
+    aggregate_comparison_results,
     default_comparison_config,
     validate_comparison_config,
 )
@@ -224,11 +226,13 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 makespan = 150 if mode == "manual" else 140
             return {
                 "mode": mode,
+                "completed": True,
+                "termination_reason": "completed",
                 "makespan": makespan,
                 "energy": 200,
                 "penalty": 50,
                 "finished_jobs": 10,
-                "total_jobs": 12,
+                "total_jobs": 10,
                 "canceled_jobs": 0,
                 "reoptimization_count": 3,
                 "runtime_seconds": 0.1,
@@ -1163,6 +1167,356 @@ class ManagementEfficiencyTest(unittest.TestCase):
                         initial_calls[0]["config"]["seed"],
                         42,
                     )
+
+
+class CompletionGuardTest(unittest.TestCase):
+    def _runner(self):
+        return ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+
+    def _config(self):
+        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["enabled"] = False
+        config["closed_loop"] = {
+            key: "Greedy" for key in config["closed_loop"]
+        }
+        return config
+
+    def _simulator(self, status="scheduled"):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.jobs = [SimpleNamespace(
+            job_id=0,
+            is_canceled=False,
+            tasks=[SimpleNamespace(
+                operation_id=0, status=status, assigned_machine=0,
+            )],
+        )]
+        simulator.updateEventQueue = Mock()
+        simulator.handleEvent = Mock()
+        return simulator
+
+    def _mode_result(self, completed=True):
+        return {
+            "completed": completed,
+            "termination_reason": (
+                "completed" if completed else "incomplete_queue_exhausted"
+            ),
+            "incomplete_count": 0 if completed else 1,
+            "incomplete_operations": [] if completed else [{
+                "job_id": 0, "operation_id": 0, "status": "blocked",
+                "machine_id": 0,
+            }],
+            "pending_manual_order_jobs": [],
+            "terminated_at": 100.0,
+            "makespan": 100,
+            "energy": 200,
+            "penalty": 50,
+            "finished_jobs": 10 if completed else 9,
+            "total_jobs": 10,
+            "canceled_jobs": 0,
+            "reoptimization_count": 0,
+            "runtime_seconds": 0,
+        }
+
+    def _comparison(self):
+        return {
+            "success": True,
+            "manual": self._mode_result(),
+            "closed_loop": self._mode_result(),
+            "comparison": {},
+        }
+
+    def test_max_time_rejects_next_simulator_and_scenario_events_before_dispatch(self):
+        for scenario_event in (False, True):
+            with self.subTest(scenario_event=scenario_event):
+                runner = self._runner()
+                simulator = self._simulator()
+                event = BaseEvent(1, 101)
+                simulator.event_queue = [] if scenario_event else [event]
+                plan = [{"type": "order_insert", "time": 101}] if scenario_event else []
+                with patch.object(runner, "_inject_event") as inject:
+                    result = runner._run_scenario(
+                        SimpleNamespace(simulator=simulator),
+                        {"max_simulation_time": 100}, {}, [], event_plan=plan,
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "max_time_exceeded")
+                self.assertEqual(result["terminated_at"], 0.0)
+                simulator.handleEvent.assert_not_called()
+                inject.assert_not_called()
+                self.assertEqual(simulator.event_queue, [] if scenario_event else [event])
+
+    def test_max_time_allows_boundary_and_discards_stale_transport(self):
+        simulator = self._simulator(status="completed")
+        boundary = BaseEvent(1, 100)
+        stale = TransportFinishEvent(2, 101, 999, 0, 0)
+        simulator.event_queue = [boundary, stale]
+        result = self._runner()._run_scenario(
+            SimpleNamespace(simulator=simulator),
+            {"max_simulation_time": 100}, {}, [],
+        )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["termination_reason"], "completed")
+        self.assertEqual(result["terminated_at"], 100.0)
+        simulator.handleEvent.assert_called_once_with(boundary)
+        self.assertEqual(simulator.event_queue, [])
+
+    def test_current_time_past_limit_is_rejected_even_without_events(self):
+        simulator = self._simulator(status="completed")
+        simulator.curr_time = 101
+        result = self._runner()._run_scenario(
+            SimpleNamespace(simulator=simulator),
+            {"max_simulation_time": 100}, {}, [],
+        )
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["termination_reason"], "max_time_exceeded")
+
+    def test_event_limit_rejects_remaining_events_injections_or_operations(self):
+        for remaining in ("simulator", "scenario", "operations"):
+            with self.subTest(remaining=remaining):
+                runner = self._runner()
+                simulator = self._simulator(
+                    status="scheduled" if remaining == "operations" else "completed"
+                )
+                simulator.event_queue = [BaseEvent(1, 1)]
+                if remaining == "simulator":
+                    simulator.event_queue.append(BaseEvent(2, 2))
+                plan = [{"type": "order_insert", "time": 2}] if remaining == "scenario" else []
+                with (
+                    patch("simulator.management_efficiency.MAX_SIMULATION_EVENTS", 1),
+                    patch.object(runner, "_inject_event") as inject,
+                ):
+                    result = runner._run_scenario(
+                        SimpleNamespace(simulator=simulator),
+                        {"max_simulation_time": 100}, {}, [], event_plan=plan,
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "max_events_exceeded")
+                self.assertEqual(simulator.handleEvent.call_count, 1)
+                inject.assert_not_called()
+
+    def test_event_limit_allows_completed_run_with_only_stale_transport_left(self):
+        simulator = self._simulator(status="completed")
+        simulator.event_queue = [
+            BaseEvent(1, 1), TransportFinishEvent(2, 101, 999, 0, 0),
+        ]
+        with patch("simulator.management_efficiency.MAX_SIMULATION_EVENTS", 1):
+            result = self._runner()._run_scenario(
+                SimpleNamespace(simulator=simulator), {}, {}, [],
+            )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["terminated_at"], 1.0)
+
+    def test_validation_rejects_blocked_and_unreleased_jobs_but_exempts_canceled(self):
+        simulator = self._simulator(status="blocked")
+        with self.assertRaisesRegex(RuntimeError, r"count=1.*0-0\(blocked\)"):
+            simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.jobs[0].tasks[0].status, "blocked")
+        simulator.jobs[0].tasks[0].status = "completed"
+        simulator.pending_manual_order_jobs.add(999)
+        with self.assertRaisesRegex(RuntimeError, r"pending_manual_order_jobs=\[999\]"):
+            simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.pending_manual_order_jobs, {999})
+        simulator.pending_manual_order_jobs = {0}
+        simulator.jobs[0].is_canceled = True
+        simulator.jobs[0].tasks[0].status = "processing"
+        simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.collectCompletionDiagnostics(), {
+            "incomplete_count": 0, "incomplete_operations": [],
+            "pending_manual_order_jobs": [],
+        })
+
+    def test_run_mode_reports_all_queue_exhaustion_cases(self):
+        for status in ("pending", "scheduled", "processing", "blocked", "pending_approval", "missing_job"):
+            with self.subTest(status=status):
+                runner = self._runner()
+                original_run_scenario = runner._run_scenario
+                observed = {}
+
+                def empty_queue(manager, *args, **kwargs):
+                    simulator = manager.simulator
+                    simulator.event_queue.clear()
+                    for job in simulator.jobs:
+                        for task in job.tasks:
+                            task.status = status if status not in {"pending_approval", "missing_job"} else "completed"
+                    if status == "pending_approval":
+                        simulator.pending_manual_order_jobs.add(0)
+                        for task in simulator.jobs[0].tasks:
+                            task.status = "pending"
+                    elif status == "missing_job":
+                        simulator.pending_manual_order_jobs.add(999)
+                    observed.update(simulator.collectCompletionDiagnostics())
+                    return original_run_scenario(manager, *args, **kwargs)
+
+                with (
+                    patch.object(runner, "_apply_initial_schedule", return_value=([], 0)),
+                    patch.object(Simulator, "updateEventQueue"),
+                    patch.object(runner, "_run_scenario", side_effect=empty_queue),
+                ):
+                    result = runner._run_mode(
+                        self._config(), "manual", {"initial_scheduling_method": "Greedy"}, "Greedy",
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertIn("incomplete_queue_exhausted", result["error"])
+                for key, value in observed.items():
+                    self.assertEqual(result[key], value)
+                if status in {"pending_approval", "missing_job"}:
+                    self.assertEqual(result["pending_manual_order_jobs"], [0 if status == "pending_approval" else 999])
+                else:
+                    self.assertGreater(result["incomplete_count"], 0)
+                    self.assertEqual({item["status"] for item in result["incomplete_operations"]}, {status})
+
+    def test_baseline_failure_stops_before_scan_plan_and_anomaly_runs(self):
+        for failed_baseline in ("manual", "closed_loop"):
+            with self.subTest(failed_baseline=failed_baseline):
+                runner = self._runner()
+                config = self._config()
+                config["test_mode"] = "cached_anomaly_replay"
+                results = [self._mode_result(False)]
+                if failed_baseline == "closed_loop":
+                    results.insert(0, self._mode_result())
+                with (
+                    patch.object(runner, "_run_mode", side_effect=results) as run_mode,
+                    patch.object(runner, "_collect_cached_anomaly_events") as scan,
+                    patch.object(runner, "_build_random_event_plan") as plan,
+                    patch.object(runner, "_compare") as compare,
+                ):
+                    result = runner.run(config)
+                self.assertFalse(result["success"])
+                self.assertIn(f"baseline_{failed_baseline}", result["error"])
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertFalse(result["baseline"][failed_baseline]["completed"])
+                self.assertEqual(run_mode.call_count, len(results))
+                self.assertNotIn("anomaly_horizon", result)
+                self.assertEqual(result["comparison"], {})
+                scan.assert_not_called()
+                plan.assert_not_called()
+                compare.assert_not_called()
+
+    def test_anomaly_failure_keeps_both_diagnostics_and_rejects_comparison(self):
+        for manual_ok, closed_ok in ((False, True), (True, False), (False, False)):
+            with self.subTest(manual_ok=manual_ok, closed_ok=closed_ok):
+                runner = self._runner()
+                results = [self._mode_result(), self._mode_result(),
+                           self._mode_result(manual_ok), self._mode_result(closed_ok)]
+                plan = [{"time": 5, "type": "test_event"}]
+                with (
+                    patch.object(runner, "_run_mode", side_effect=results),
+                    patch.object(runner, "_build_random_event_plan", return_value=plan),
+                    patch.object(runner, "_compare") as compare,
+                ):
+                    result = runner.run(self._config())
+                self.assertFalse(result["success"])
+                self.assertEqual(result["manual"]["completed"], manual_ok)
+                self.assertEqual(result["closed_loop"]["completed"], closed_ok)
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertIn("blocked", result["error"])
+                self.assertEqual(result["anomaly_plan"], plan)
+                self.assertTrue(result["baseline"]["manual"]["completed"])
+                self.assertEqual(result["comparison"], {})
+                compare.assert_not_called()
+
+    def test_mk01_single_short_failure_deadlock_is_rejected(self):
+        runner = self._runner()
+        plan = [{
+            "type": "cached_equipment_anomaly", "time": 5.0,
+            "process_id": 1, "machine_id": 0,
+            "anomaly_type": "short_failure", "duration": 10,
+            "disposal_method": "wait",
+        }]
+        with patch.object(runner, "_build_random_event_plan", return_value=plan):
+            result = runner.run(self._config())
+        self.assertFalse(result["success"])
+        self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+        self.assertEqual(result["comparison"], {})
+        self.assertEqual(result["anomaly_plan"], plan)
+        self.assertIn("incomplete_count=", result["error"])
+        for mode in ("manual", "closed_loop"):
+            self.assertFalse(result[mode]["completed"])
+            self.assertGreater(result[mode]["incomplete_count"], 0)
+            self.assertTrue(result[mode]["incomplete_operations"])
+
+    def test_aggregate_excludes_explicit_and_legacy_incomplete_pairs(self):
+        legacy = self._comparison()
+        for mode in ("manual", "closed_loop"):
+            for key in ("completed", "termination_reason", "incomplete_count", "incomplete_operations", "pending_manual_order_jobs"):
+                legacy[mode].pop(key)
+        for mode in ("manual", "closed_loop"):
+            for field, value in (
+                ("completed", False), ("termination_reason", "max_time_exceeded"),
+                ("incomplete_count", 1), ("finished_jobs", 9),
+                ("pending_manual_order_jobs", [999]),
+            ):
+                with self.subTest(mode=mode, field=field):
+                    invalid = self._comparison()
+                    invalid[mode][field] = value
+                    invalid[mode]["makespan"] = 9999
+                    failed = aggregate_comparison_results([invalid, {"success": False}])
+                    self.assertFalse(failed["success"])
+                    for key in ("manual", "closed_loop", "comparison"):
+                        self.assertEqual(failed[key], {})
+                    partial = aggregate_comparison_results([invalid, legacy])
+                    self.assertTrue(partial["success"])
+                    self.assertEqual(partial["dataset_count"], 1)
+                    self.assertEqual(partial["manual"]["makespan"], 100)
+                    self.assertEqual(partial["closed_loop"]["makespan"], 100)
+
+    def test_batch_counts_returned_and_raised_failures_and_progress_consistently(self):
+        for failure in (
+            "returned", "raised", "incomplete", "truncated",
+            "missing_mode", "invalid_mode", "non_object",
+        ):
+            for partial in (False, True):
+                with self.subTest(failure=failure, partial=partial):
+                    manager = object.__new__(SimulationManager)
+                    manager.default_dataset_id = "d1"
+                    manager.datasets_by_id = {"d1": {}, "d2": {}}
+                    manager.management_efficiency_progress_lock = threading.RLock()
+                    manager.management_efficiency_progress = {"active": False}
+                    manager.model_test_controller = ModelTestParallelController(max_workers=2)
+
+                    def run(request, progress_callback=None):
+                        if partial and request["dataset_id"] == "d1":
+                            return self._comparison()
+                        if failure == "raised":
+                            raise RuntimeError("test failure")
+                        if failure == "returned":
+                            return {"success": False, "error": "test failure"}
+                        if failure == "non_object":
+                            return None
+                        result = self._comparison()
+                        result["closed_loop"]["makespan"] = 9999
+                        if failure == "incomplete":
+                            result["closed_loop"]["completed"] = False
+                        elif failure == "truncated":
+                            result["closed_loop"]["termination_reason"] = "max_events_exceeded"
+                        elif failure == "missing_mode":
+                            result["closed_loop"] = {}
+                        else:
+                            result["closed_loop"] = ["invalid mode result"]
+                        return result
+
+                    manager.management_efficiency_runner = SimpleNamespace(run=run)
+                    result = manager.run_management_efficiency_comparison({"dataset_ids": ["d1", "d2"]})
+                    self.assertEqual(result["success"], partial)
+                    self.assertEqual(result["partial_failure"], partial)
+                    self.assertEqual(result["completed_datasets"], 1 if partial else 0)
+                    self.assertEqual(result["failed_datasets"], 1 if partial else 2)
+                    self.assertEqual(result["progress"]["completed"], result["completed_datasets"])
+                    self.assertEqual(result["progress"]["failed"], result["failed_datasets"])
+                    self.assertTrue(all(
+                        item["error"] for item in result["progress"]["datasets"]
+                        if item["status"] == "failed"
+                    ))
+                    if partial:
+                        self.assertEqual(result["manual"]["makespan"], 100)
+                        self.assertEqual(result["closed_loop"]["makespan"], 100)
+                        self.assertEqual(result["dataset_count"], 1)
+                    else:
+                        for key in ("manual", "closed_loop", "comparison"):
+                            self.assertEqual(result[key], {})
 
 
 if __name__ == "__main__":

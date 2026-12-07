@@ -874,7 +874,8 @@ class Simulator:
         )
         return bool(self.event_queue)
 
-    def _validateSimulationCompletion(self):
+    def collectCompletionDiagnostics(self):
+        """Inspect unfinished work without changing jobs, queues or schedules."""
         unfinished = [
             {
                 "job_id": job.job_id,
@@ -883,10 +884,28 @@ class Simulator:
                 "machine_id": task.assigned_machine,
             }
             for job in self.jobs
+            if not job.is_canceled
             for task in job.tasks
-            if task.status in {"pending", "scheduled", "processing"}
+            if task.status not in {"completed", "finished", "canceled"}
         ]
-        if not unfinished:
+        canceled_job_ids = {
+            job.job_id for job in self.jobs if job.is_canceled
+        }
+        pending_manual_order_jobs = sorted(
+            job_id for job_id in self.pending_manual_order_jobs
+            if job_id not in canceled_job_ids
+        )
+        return {
+            "incomplete_operations": unfinished,
+            "incomplete_count": len(unfinished),
+            "pending_manual_order_jobs": pending_manual_order_jobs,
+        }
+
+    def _validateSimulationCompletion(self):
+        diagnostics = self.collectCompletionDiagnostics()
+        unfinished = diagnostics["incomplete_operations"]
+        pending_manual_order_jobs = diagnostics["pending_manual_order_jobs"]
+        if not unfinished and not pending_manual_order_jobs:
             return
         preview = ", ".join(
             f"{item['job_id']}-{item['operation_id']}"
@@ -895,7 +914,8 @@ class Simulator:
         )
         raise RuntimeError(
             "Simulation event queue is empty but unfinished operations "
-            f"remain: count={len(unfinished)}, operations={preview}."
+            f"remain: count={len(unfinished)}, operations={preview}, "
+            f"pending_manual_order_jobs={pending_manual_order_jobs}."
         )
 
     def printEvent(self, event):
