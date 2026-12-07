@@ -1,6 +1,7 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from simulator.config import DEFAULT_CONFIG_PATH, load_simulator_config
 from simulator.dataset import list_dataset_sources
@@ -12,6 +13,7 @@ from simulator.event import (
     TransportFinishEvent,
 )
 from simulator.simulator import Simulator
+from simulator.human_control import ManualControlWorkflow
 from web_app import SimulationManager
 
 
@@ -137,9 +139,13 @@ class ProcessChainSimulatorTest(unittest.TestCase):
         job_id = 7
         job = self.simulator.jobs[job_id]
         predecessor = job.tasks[21]
-        predecessor.status = "completed"
-        predecessor.actual_end = 555.0
-        predecessor.assigned_machine = 18
+        for operation_id, task in enumerate(job.tasks[:22]):
+            task.status = "completed"
+            task.assigned_machine = task.eligible_machines[0]
+            task.actual_start = task.planned_start = 500.0 + operation_id
+            task.actual_end = task.planned_end = 501.0 + operation_id
+        predecessor.actual_end = predecessor.planned_end = 555.0
+        predecessor.actual_start = predecessor.planned_start = 554.0
         for task in job.tasks:
             if task.stage_id == 4:
                 task.status = "blocked"
@@ -200,25 +206,19 @@ class ProcessChainSimulatorTest(unittest.TestCase):
         self.simulator.curr_time = recovery_event.timestamp
         self.assertTrue(self.simulator.handleEvent(recovery_event))
 
-        batch_event = next(
-            event
-            for event in self.simulator.event_queue
-            if (
-                isinstance(event, ProcessStageBatchScheduleEvent)
-                and event.stage_id == 4
-                and event.timestamp == 577.0
-                and job_id in event.job_ids
-            )
-        )
-        self.simulator.event_queue.remove(batch_event)
-        self.assertTrue(self.simulator.handleEvent(batch_event))
-
         self.assertEqual(task.status, "scheduled")
         self.assertEqual(task.assigned_machine, 23)
         self.assertNotIn(
             (job_id, 28),
             self.simulator.deferred_process_stage_tasks,
         )
+        self.assertEqual(job.tasks[29].status, "scheduled")
+        self.assertLess(task.planned_start, job.tasks[29].planned_start)
+        self.assertFalse(any(
+            isinstance(event, ProcessStageBatchScheduleEvent)
+            and event.stage_id == 4 and job_id in event.job_ids
+            for event in self.simulator.event_queue
+        ))
 
     def test_global_reoptimization_defers_stage_task_without_machine(self):
         job = self.simulator.jobs[0]
@@ -260,6 +260,209 @@ class ProcessChainSimulatorTest(unittest.TestCase):
             key,
             self.simulator.deferred_process_stage_tasks,
         )
+
+    def test_recovery_callback_sees_released_stages_and_rebuilds_once(self):
+        for stage_id in (2, 3, 4):
+            with self.subTest(stage_id=stage_id):
+                self.setUp()
+                sim = self.simulator
+                job = sim.jobs[0]
+                stage_tasks = [t for t in job.tasks if t.stage_id == stage_id]
+                task = stage_tasks[0]
+                machine_id = task.eligible_machines[0]
+                key = (job.job_id, task.operation_id)
+                for earlier in job.tasks[:task.operation_id]:
+                    earlier.status = "completed"
+                    earlier.actual_start = earlier.planned_start = 0.0
+                    earlier.actual_end = earlier.planned_end = 1.0
+                    earlier.assigned_machine = earlier.eligible_machines[0]
+                task.status = "blocked"
+                task.current_location_machine = job.tasks[task.operation_id - 1].assigned_machine
+                location_before = task.current_location_machine
+                sim.deferred_process_stage_tasks[key] = {
+                    "target_machine": machine_id, "stage_id": stage_id,
+                    "recovery_time": 20.0, "ready_time": 1.0,
+                }
+                sim.machines[machine_id].machine_status = "failed"
+                sim.machines[machine_id].recovery_time = 20.0
+
+                def reoptimize(recovered_machine, now):
+                    self.assertEqual(recovered_machine, machine_id)
+                    self.assertNotIn(key, sim.deferred_process_stage_tasks)
+                    self.assertTrue(all(t.status == "pending" for t in stage_tasks))
+                    self.assertEqual(task.current_location_machine, location_before)
+                    return {"applied": True, **sim.reoptimizeUnfinishedOperations(
+                        sim._greedyUnfinishedAssignments(stage_ids={stage_id}),
+                        current_time=now, stage_ids={stage_id},
+                    )}
+
+                sim.machine_recovery_reoptimizer = reoptimize
+                event = MachineRecoveryEvent(sim.newEventId(), 20.0, machine_id, "long_failure")
+                sim.curr_time = 20.0
+                with patch.object(sim, "reoptimizeUnfinishedOperations", wraps=sim.reoptimizeUnfinishedOperations) as rebuild:
+                    self.assertTrue(sim.handleEvent(event))
+                self.assertEqual(rebuild.call_count, 1)
+                self.assertTrue(all(t.status == "scheduled" for t in stage_tasks))
+                self.assertTrue(all(a.planned_end <= b.planned_start for a, b in zip(stage_tasks, stage_tasks[1:])))
+                self.assertEqual(
+                    sum(op.job_id == job.job_id and op.stage_id == stage_id for op in sim.planned_operations),
+                    len(stage_tasks),
+                )
+
+                stale = ProcessStageBatchScheduleEvent(sim.newEventId(), 21.0, stage_id, 0.0)
+                stale.add_job(job.job_id, 1.0)
+                before = [(t.status, t.assigned_machine, t.planned_start, t.planned_end, list(t.transport_segments)) for t in stage_tasks]
+                queued = list(sim.event_queue)
+                with patch.object(sim, "scheduleProcessStageBatch", wraps=sim.scheduleProcessStageBatch) as batch:
+                    self.assertTrue(sim.handleEvent(stale))
+                batch.assert_not_called()
+                self.assertTrue(stale.result["stale"])
+                self.assertEqual(queued, sim.event_queue)
+                self.assertEqual(before, [(t.status, t.assigned_machine, t.planned_start, t.planned_end, list(t.transport_segments)) for t in stage_tasks])
+
+    def _prepare_inverted_recovery(self):
+        sim = self.simulator
+        # The recovered successor must follow its predecessor on the same machine.
+        sim.jobs = sim.jobs[:1]
+        sim.event_queue.clear()
+        sim.planned_operations = [op for op in sim.planned_operations if op.job_id == 0]
+        job = sim.jobs[0]
+        for task in job.tasks[2:]:
+            task.status = "blocked"
+        predecessor, successor = job.tasks[:2]
+        predecessor.assigned_machine = successor.assigned_machine = 3
+        predecessor.status = "scheduled"
+        successor.status = "pending"
+        successor.current_location_machine = 2
+        successor.transport_completed = False
+        successor.transport_segments = []
+        successor.transport_start = successor.transport_end = None
+        successor.planned_start = 0.0
+        sim.deferred_anomaly_tasks[(0, 1)] = 3
+        sim.machines[3].machine_status = "failed"
+        sim.machines[3].recovery_time = 20.0
+        sim.curr_time = 20.0
+        return sim, predecessor, successor, MachineRecoveryEvent(sim.newEventId(), 20.0, 3, "long_failure")
+
+    def _assert_recovered_pair_completes(self, sim, predecessor, successor):
+        self.assertLessEqual(predecessor.planned_end, successor.planned_start)
+        if successor.transport_start is not None:
+            self.assertGreaterEqual(successor.transport_start, predecessor.planned_end)
+        for _ in range(200):
+            if not sim.event_queue or successor.status == "completed":
+                break
+            event = sim.event_queue.pop(0)
+            sim.curr_time = event.timestamp
+            sim.handleEvent(event)
+            sim.updateEventQueue()
+        self.assertEqual(predecessor.status, "completed")
+        self.assertEqual(successor.status, "completed")
+
+    def test_recovery_unapplied_callback_falls_back_without_wait_cycle(self):
+        for result in (None, {"applied": False}, {"reoptimization": {"applied": False}}):
+            with self.subTest(result=result):
+                self.setUp()
+                sim, predecessor, successor, event = self._prepare_inverted_recovery()
+
+                def unapplied_callback(machine_id, now):
+                    self.assertNotIn((0, 1), sim.deferred_anomaly_tasks)
+                    self.assertEqual(successor.current_location_machine, 2)
+                    self.assertEqual(successor.planned_start, 0.0)
+                    return result
+
+                sim.machine_recovery_reoptimizer = Mock(side_effect=unapplied_callback)
+                with patch.object(sim, "reoptimizeUnfinishedOperations", wraps=sim.reoptimizeUnfinishedOperations) as rebuild:
+                    self.assertTrue(sim.handleEvent(event))
+                self.assertEqual(rebuild.call_count, 1)
+                self.assertGreater(successor.planned_start, event.timestamp)
+                self._assert_recovered_pair_completes(sim, predecessor, successor)
+
+    def test_manual_recovery_rebuilds_fixed_assignments_before_delayed_approval(self):
+        sim, predecessor, successor, event = self._prepare_inverted_recovery()
+        executor = Mock(return_value={"applied": True})
+        workflow = ManualControlWorkflow(action_executor=executor)
+        sim.manual_control_workflow = workflow
+        sim.machine_recovery_reoptimizer = Mock()
+        with patch.object(sim, "reoptimizeUnfinishedOperations", wraps=sim.reoptimizeUnfinishedOperations) as rebuild:
+            self.assertTrue(sim.handleEvent(event))
+        self.assertEqual(rebuild.call_count, 1)
+        self.assertEqual(predecessor.assigned_machine, 3)
+        self.assertEqual(successor.assigned_machine, 3)
+        sim.machine_recovery_reoptimizer.assert_not_called()
+        executor.assert_not_called()
+        episode = workflow.episodes[workflow.episode_order[0]]
+        self.assertIsNone(episode.t_apply)
+        self._assert_recovered_pair_completes(sim, predecessor, successor)
+        while sim.event_queue and sim.event_queue[0].timestamp <= 37.0:
+            queued = sim.event_queue.pop(0)
+            sim.curr_time = queued.timestamp
+            sim.handleEvent(queued)
+            sim.updateEventQueue()
+        self.assertEqual(episode.t_apply, 34.0)
+        self.assertEqual(episode.t_closed, 37.0)
+        self.assertEqual(set(episode.phases), {"verify", "assess", "coordinate", "decide_release", "feedback"})
+        executor.assert_called_once()
+
+    def test_manual_recovery_without_deferrals_keeps_plan_until_approval(self):
+        sim = self.simulator
+        sim.manual_control_workflow = ManualControlWorkflow()
+        sim.machine_recovery_reoptimizer = Mock()
+        event = MachineRecoveryEvent(sim.newEventId(), 20.0, 3, "long_failure")
+        with patch.object(sim, "_rebuildRecoveryPlan", wraps=sim._rebuildRecoveryPlan) as rebuild:
+            self.assertTrue(sim.handleEvent(event))
+        rebuild.assert_not_called()
+        sim.machine_recovery_reoptimizer.assert_not_called()
+
+    def test_release_deferrals_preserves_locations_other_faults_and_held_jobs(self):
+        sim = self.simulator
+        recovered, other_machine = 3, 2
+        first = sim.jobs[0].tasks[1]
+        first.current_location_machine = 2
+        first.planned_start = 99.0
+        first.status = "pending"
+        sim.deferred_anomaly_tasks[(0, 1)] = recovered
+        stage_task = sim.jobs[1].tasks[10]
+        stage_task.current_location_machine = 1
+        stage_task.planned_start = 101.0
+        stage_task.status = "blocked"
+        sim.deferred_process_stage_tasks[(1, 10)] = {
+            "target_machine": recovered, "stage_id": 2,
+        }
+        other_task = sim.jobs[1].tasks[11]
+        other_task.status = "blocked"
+        sim.deferred_process_stage_tasks[(1, 11)] = {
+            "target_machine": other_machine, "stage_id": 2,
+        }
+        sim.deferred_anomaly_tasks[(2, 0)] = other_machine
+        sim.jobs[3].canceled_at = 10.0
+        sim.jobs[3].tasks[0].status = "canceled"
+        sim.deferred_anomaly_tasks[(3, 0)] = recovered
+        sim.jobs[4].canceled_at = 10.0
+        sim.jobs[4].tasks[10].status = "canceled"
+        sim.deferred_process_stage_tasks[(4, 10)] = {
+            "target_machine": recovered, "stage_id": 2,
+        }
+        sim.pending_manual_order_jobs.update({5, 6})
+        sim.jobs[5].tasks[0].status = sim.jobs[6].tasks[10].status = "blocked"
+        sim.deferred_anomaly_tasks[(5, 0)] = recovered
+        sim.deferred_process_stage_tasks[(6, 10)] = {
+            "target_machine": recovered, "stage_id": 2,
+        }
+        released = sim._releaseDeferredTasksForMachine(recovered, 20.0)
+        self.assertEqual(released, [first, stage_task])
+        self.assertEqual((first.current_location_machine, first.planned_start), (2, 99.0))
+        self.assertEqual((stage_task.current_location_machine, stage_task.planned_start), (1, 101.0))
+        self.assertEqual(first.ready_not_before, 20.0)
+        self.assertEqual(stage_task.status, "pending")
+        self.assertEqual(other_task.status, "blocked")
+        self.assertEqual(sim.deferred_anomaly_tasks[(2, 0)], other_machine)
+        self.assertEqual(sim.deferred_process_stage_tasks[(1, 11)]["target_machine"], other_machine)
+        self.assertEqual(sim.jobs[3].tasks[0].status, "canceled")
+        self.assertEqual(sim.jobs[4].tasks[10].status, "canceled")
+        self.assertEqual(sim.jobs[5].tasks[0].status, "blocked")
+        self.assertEqual(sim.jobs[6].tasks[10].status, "blocked")
+        self.assertIn((5, 0), sim.deferred_anomaly_tasks)
+        self.assertIn((6, 10), sim.deferred_process_stage_tasks)
 
     def test_material_inventory_and_consumption_are_loaded(self):
         for process in self.source["processes"]:

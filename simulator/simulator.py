@@ -2207,44 +2207,9 @@ class Simulator:
         machine.anomaly_started_at = None
         machine.recovery_time = None
         machine.performance_factor = 1.0
-        self._enqueueDeferredAnomalyTasks(
-            event.machine_id,
-            event.timestamp,
+        released_tasks = self._releaseDeferredTasksForMachine(
+            event.machine_id, event.timestamp,
         )
-
-        released_tasks = [
-            task
-            for job in self.jobs
-            for task in job.tasks
-            if (
-                task.status == "scheduled"
-                and task.ready_not_before is not None
-                and task.ready_not_before <= event.timestamp + 1e-9
-            )
-        ]
-        for task in released_tasks:
-            task.ready_not_before = None
-        for machine_id in {
-            task.assigned_machine
-            for task in released_tasks
-            if task.assigned_machine is not None
-        } | {event.machine_id}:
-            self._startReadyOperationIfPossible(
-                machine_id,
-                event.timestamp,
-            )
-        if any(
-            task.status == "processing"
-            and task.actual_end is None
-            and task.assigned_machine == event.machine_id
-            for job in self.jobs
-            for task in job.tasks
-        ):
-            machine.machine_status = "busy"
-        elif machine.pending_operations:
-            machine.machine_status = "scheduled"
-        else:
-            machine.machine_status = "idle"
         recovery_reoptimization = None
         event_disposal = getattr(event, "disposal_method", None)
         should_reoptimize = (
@@ -2269,12 +2234,61 @@ class Simulator:
                 event.machine_id,
                 event.timestamp,
             )
-        deferred_stage_events = (
-            self._queueDeferredProcessStageSchedules(
-                event.machine_id,
-                event.timestamp,
+        callback_applied = (
+            recovery_reoptimization is not None
+            and not (
+                isinstance(recovery_reoptimization, dict)
+                and recovery_reoptimization.get("applied") is False
+            )
+            and not (
+                isinstance(recovery_reoptimization, dict)
+                and isinstance(recovery_reoptimization.get("reoptimization"), dict)
+                and recovery_reoptimization["reoptimization"].get("applied") is False
             )
         )
+        should_rebuild = (
+            callback_applied
+            or (
+                self.manual_control_workflow is None
+                and should_reoptimize
+                and self.machine_recovery_reoptimizer is not None
+            )
+            or bool(released_tasks)
+        )
+        if should_rebuild and not callback_applied:
+            self._rebuildRecoveryPlan(event.timestamp)
+        elif not should_rebuild:
+            released_tasks = [
+                task
+                for job in self.jobs
+                for task in job.tasks
+                if (
+                    task.status == "scheduled"
+                    and task.ready_not_before is not None
+                    and task.ready_not_before <= event.timestamp + 1e-9
+                )
+            ]
+            for task in released_tasks:
+                task.ready_not_before = None
+            for machine_id in {
+                task.assigned_machine
+                for task in released_tasks
+                if task.assigned_machine is not None
+            } | {event.machine_id}:
+                self._startReadyOperationIfPossible(machine_id, event.timestamp)
+
+        if any(
+            task.status == "processing"
+            and task.actual_end is None
+            and task.assigned_machine == event.machine_id
+            for job in self.jobs
+            for task in job.tasks
+        ):
+            machine.machine_status = "busy"
+        elif machine.pending_operations:
+            machine.machine_status = "scheduled"
+        else:
+            machine.machine_status = "idle"
         self.refreshRealtimeObjectives()
         recovery_reschedule_method = None
         if (
@@ -2295,11 +2309,84 @@ class Simulator:
             "recovered_at": event.timestamp,
             "reschedule_method": recovery_reschedule_method,
             "reoptimization": recovery_reoptimization,
-            "deferred_process_stage_event_ids": [
-                scheduled.id for scheduled in deferred_stage_events
-            ],
+            "released_deferred_task_count": len(released_tasks),
         }
         return True
+
+    def _releaseDeferredTasksForMachine(self, machine_id, recovery_time):
+        """Release only recovery-owned deferrals before rebuilding topology."""
+        released = []
+        for key, target_machine in list(self.deferred_anomaly_tasks.items()):
+            if target_machine != machine_id:
+                continue
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            if job.job_id in self.pending_manual_order_jobs:
+                continue
+            del self.deferred_anomaly_tasks[key]
+            task = job.tasks[operation_id]
+            if job.is_canceled:
+                continue
+            task.assigned_machine = machine_id
+            task.status = "pending"
+            task.ready_not_before = max(
+                float(task.ready_not_before or 0.0), float(recovery_time),
+            )
+            released.append(task)
+
+        for key, data in list(self.deferred_process_stage_tasks.items()):
+            if data["target_machine"] != machine_id:
+                continue
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            if job.job_id in self.pending_manual_order_jobs:
+                continue
+            del self.deferred_process_stage_tasks[key]
+            task = job.tasks[operation_id]
+            if job.is_canceled:
+                continue
+            task.assigned_machine = machine_id
+            task.status = "pending"
+            task.ready_not_before = max(
+                float(task.ready_not_before or 0.0), float(recovery_time),
+            )
+            for stage_task in job.tasks:
+                if (
+                    stage_task.stage_id == data["stage_id"]
+                    and stage_task.status == "blocked"
+                    and not self._isDeferredTask((job_id, stage_task.operation_id))
+                ):
+                    stage_task.status = "pending"
+            released.append(task)
+        return released
+
+    def _rebuildRecoveryPlan(self, recovery_time):
+        """Rebuild pending machine queues once while preserving assignments."""
+        self.deferUnavailableTasks(current_time=recovery_time)
+        assignments = {
+            (job.job_id, task.operation_id): task.assigned_machine
+            for job in self.jobs
+            if not job.is_canceled
+            and job.job_id not in self.pending_manual_order_jobs
+            for task in job.tasks
+            if (
+                task.status in {"pending", "scheduled"}
+                and task.assigned_machine is not None
+                and not self._isDeferredTask((job.job_id, task.operation_id))
+            )
+        }
+        for key, machine_id in self._greedyUnfinishedAssignments().items():
+            assignments.setdefault(key, machine_id)
+        self.reoptimizeUnfinishedOperations(
+            assignments,
+            current_time=recovery_time,
+            stage_ids=None,
+            preserve_unavailable_assignments=True,
+            respect_ready_not_before=True,
+            defer_unavailable=False,
+        )
+        self.refreshRealtimeObjectives()
+        return assignments
 
     def _generate_process_chain_job(
         self,
@@ -6518,8 +6605,29 @@ class Simulator:
             if (
                 0 <= job_id < len(self.jobs)
                 and not self.jobs[job_id].is_canceled
+                and all(
+                    task.status == "completed"
+                    for task in self.jobs[job_id].tasks
+                    if task.stage_id < event.stage_id
+                )
+                and not any(
+                    task.status in {"scheduled", "processing", "completed"}
+                    for task in self.jobs[job_id].tasks
+                    if task.stage_id == event.stage_id
+                )
             )
         }
+        if not job_ready_times:
+            event.result = {
+                "stage_id": event.stage_id,
+                "job_ids": [],
+                "job_count": 0,
+                "planned_operation_count": 0,
+                "deferred_operation_count": 0,
+                "stale": True,
+                "scheduled_at": event.timestamp,
+            }
+            return True
         deferred_operations = []
         planned_operations = self.scheduleProcessStageBatch(
             job_ready_times,
