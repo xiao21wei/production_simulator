@@ -3494,20 +3494,49 @@ class Simulator:
                     if previous_transport_valid
                     else []
                 )
+                completed_segments = []
+                for segment in previous_segments:
+                    seg_copy = dict(segment)
+                    seg_start = seg_copy.get("transport_start")
+                    seg_end = seg_copy.get("transport_end")
+                    if seg_copy.get("completed"):
+                        completed_segments.append(seg_copy)
+                    elif (
+                        seg_start is not None
+                        and seg_end is not None
+                        and float(seg_start) <= now + 1e-9
+                        and float(seg_end) <= now + 1e-9
+                    ):
+                        seg_copy["completed"] = True
+                        completed_segments.append(seg_copy)
                 active_segment = next(
                     (
                         segment
                         for segment in previous_segments
-                        if not segment["completed"]
+                        if (
+                            not segment.get("completed")
+                            and segment.get("transport_start") is not None
+                            and segment.get("transport_end") is not None
+                            and float(segment["transport_start"])
+                            <= now + 1e-9
+                            and float(segment["transport_end"])
+                            > now + 1e-9
+                        )
                     ),
                     None,
                 )
                 legacy_in_progress = (
                     previous_transport_valid
+                    and not previous_segments
                     and
                     not previous_transport["transport_completed"]
                     and previous_transport["transport_start"] is not None
                     and previous_transport["transport_end"] is not None
+                    and (
+                        predecessor_end is None
+                        or float(previous_transport["transport_start"])
+                        >= float(predecessor_end) - 1e-9
+                    )
                     and previous_transport["transport_start"]
                     <= now + 1e-9
                     and previous_transport["transport_end"]
@@ -3537,11 +3566,6 @@ class Simulator:
                     }
 
                 if active_segment is not None:
-                    completed_segments = [
-                        dict(segment)
-                        for segment in previous_segments
-                        if segment["completed"]
-                    ]
                     current_segment = dict(active_segment)
                     transport_segments = [
                         *completed_segments,
@@ -3599,6 +3623,61 @@ class Simulator:
                         added_transport_time = second_transport_time
                         added_transport_energy = second_transport_energy
                     transport_completed = False
+                elif completed_segments:
+                    last_completed = completed_segments[-1]
+                    source_machine = last_completed["target_machine"]
+                    transport_segments = list(completed_segments)
+                    last_end = float(last_completed["transport_end"])
+                    if source_machine == machine_id:
+                        inbound_transport = last_completed["transport_time"]
+                        inbound_energy = last_completed["transport_energy"]
+                        transport_start = last_completed["transport_start"]
+                        transport_end = last_end
+                        release_time = max(release_time, last_end)
+                        current_location = machine_id
+                        transport_completed = True
+                    else:
+                        transport_available_time = max(now, release_time, last_end)
+                        inbound_transport = self._jobTransportTime(
+                            job_id,
+                            source_machine,
+                            machine_id,
+                        )
+                        inbound_energy = self._jobTransportEnergy(
+                            job_id,
+                            source_machine,
+                            machine_id,
+                        )
+                        transport_start = transport_available_time
+                        transport_end = (
+                            transport_start + inbound_transport
+                        )
+                        release_time = transport_end
+                        current_location = source_machine
+                        transport_segment = {
+                            "source_machine": source_machine,
+                            "target_machine": machine_id,
+                            "transport_start": transport_start,
+                            "transport_end": transport_end,
+                            "transport_time": inbound_transport,
+                            "transport_energy": inbound_energy,
+                            "completed": False,
+                        }
+                        if transport_end <= now + 1e-9:
+                            transport_segment["completed"] = True
+                            transport_completed = True
+                            current_location = machine_id
+                        else:
+                            transport_completed = (
+                                self._inboundTransportCompleted(
+                                    job_id,
+                                    operation_id,
+                                    inbound_transport,
+                                )
+                            )
+                        transport_segments.append(transport_segment)
+                        added_transport_time = inbound_transport
+                        added_transport_energy = inbound_energy
                 else:
                     if (
                         previous_transport_valid
@@ -3607,14 +3686,11 @@ class Simulator:
                         source_machine = previous_transport[
                             "current_location_machine"
                         ]
-                        if previous_segments:
-                            transport_segments = previous_segments
-                        else:
-                            task.committed_transport_energy += (
-                                previous_transport[
-                                    "transport_energy"
-                                ]
-                            )
+                        task.committed_transport_energy += (
+                            previous_transport[
+                                "transport_energy"
+                            ]
+                        )
                     else:
                         source_machine = predecessor.assigned_machine
 

@@ -422,6 +422,163 @@ class ClosedLoopSchedulingFixesTest(unittest.TestCase):
         self.assertEqual(empty_res["assignment_count"], 0)
         self.assertEqual(len(captured_requests), 1)
 
+    def test_reoptimization_does_not_ratchet_future_unstarted_transport_segments(self):
+        """Future unstarted transport segments must not lock release_time upward."""
+        sim = self._build_default_simulator()
+        picked = next(
+            (
+                (job, job.tasks[0], job.tasks[1], m0, alts)
+                for job in sim.jobs
+                for m0 in job.tasks[0].eligible_machines
+                for alts in [
+                    [
+                        m
+                        for m in job.tasks[1].eligible_machines
+                        if m != m0 and sim.transport_time[m0][m] > 0
+                    ]
+                ]
+                if len(alts) >= 2
+            ),
+            None,
+        )
+        self.assertIsNotNone(picked)
+        target_job, op0, op1, m0, alt_op1 = picked
+        jid = target_job.job_id
+        # Push other jobs far into the future so target_job has clean machine ready times.
+        for other in sim.jobs:
+            if other.job_id != jid:
+                other.ready_time = 2000.0
+        m1, m2 = alt_op1[0], alt_op1[1]
+        pt0 = op0.processing_times[m0]
+        t01 = sim.transport_time[m0][m1]
+        t02 = sim.transport_time[m0][m2]
+
+        assignments = sim._greedyUnfinishedAssignments()
+        assignments[(jid, 0)] = m0
+        assignments[(jid, 1)] = m1
+
+        # Simulate a stale future planned transport segment (500 -> 500+t01) at now=10
+        # while predecessor op0 is still unstarted and will finish at t=10+pt0.
+        sim.curr_time = 10.0
+        target_job.ready_time = 0.0
+        op0.status = "scheduled"
+        op0.assigned_machine = m0
+        op0.planned_start = 10.0
+        op0.planned_end = 10.0 + pt0
+        op1.status = "scheduled"
+        op1.assigned_machine = m1
+        op1.source_machine = m0
+        op1.planned_start = 500.0 + t01
+        op1.planned_end = 500.0 + t01 + op1.processing_times[m1]
+        op1.transport_start = 500.0
+        op1.transport_end = 500.0 + t01
+        op1.transport_time = t01
+        op1.transport_energy = sim.transport_energy[m0][m1]
+        op1.transport_completed = False
+        op1.transport_segments = [
+            {
+                "source_machine": m0,
+                "target_machine": m1,
+                "transport_start": 500.0,
+                "transport_end": 500.0 + t01,
+                "transport_time": t01,
+                "transport_energy": sim.transport_energy[m0][m1],
+                "completed": False,
+            }
+        ]
+
+        # Reoptimize keeping op1 on m1: must pull back to (10+pt0) -> (10+pt0+t01).
+        sim.reoptimizeUnfinishedOperations(assignments, current_time=10.0)
+        self.assertEqual(len(op1.transport_segments), 1)
+        self.assertAlmostEqual(op1.transport_start, 10.0 + pt0)
+        self.assertAlmostEqual(op1.transport_end, 10.0 + pt0 + t01)
+        self.assertAlmostEqual(op1.planned_start, 10.0 + pt0 + t01)
+
+        # Reoptimize moving unstarted op1 from m1 to m2: must NOT chain a second hop.
+        assignments[(jid, 1)] = m2
+        sim.reoptimizeUnfinishedOperations(assignments, current_time=10.0)
+        self.assertEqual(len(op1.transport_segments), 1)
+        self.assertEqual(op1.transport_segments[0]["source_machine"], m0)
+        self.assertEqual(op1.transport_segments[0]["target_machine"], m2)
+        self.assertAlmostEqual(op1.transport_start, 10.0 + pt0)
+        self.assertAlmostEqual(op1.transport_end, 10.0 + pt0 + t02)
+        self.assertAlmostEqual(op1.planned_start, 10.0 + pt0 + t02)
+
+    def test_reoptimization_preserves_truly_in_progress_transport_segment(self):
+        """A transport already underway at now (start <= now < end) must still chain."""
+        sim = self._build_default_simulator()
+        picked = next(
+            (
+                (job, job.tasks[0], job.tasks[1], m0, alts)
+                for job in sim.jobs
+                for m0 in job.tasks[0].eligible_machines
+                for alts in [
+                    [
+                        m
+                        for m in job.tasks[1].eligible_machines
+                        if m != m0 and sim.transport_time[m0][m] > 1.0
+                    ]
+                ]
+                if len(alts) >= 2
+            ),
+            None,
+        )
+        self.assertIsNotNone(picked)
+        target_job, op0, op1, m0, alt_op1 = picked
+        jid = target_job.job_id
+        for other in sim.jobs:
+            if other.job_id != jid:
+                other.ready_time = 2000.0
+        m1, m2 = alt_op1[0], alt_op1[1]
+        t01 = sim.transport_time[m0][m1]
+        t12 = sim.transport_time[m1][m2]
+
+        now = 5.0 + t01 * 0.5
+        sim.curr_time = now
+        op0.status = "completed"
+        op0.assigned_machine = m0
+        op0.actual_start = 0.0
+        op0.actual_end = 5.0
+        op0.planned_start = 0.0
+        op0.planned_end = 5.0
+
+        op1.status = "scheduled"
+        op1.assigned_machine = m1
+        op1.source_machine = m0
+        op1.planned_start = 5.0 + t01
+        op1.planned_end = 5.0 + t01 + op1.processing_times[m1]
+        op1.transport_start = 5.0
+        op1.transport_end = 5.0 + t01
+        op1.transport_time = t01
+        op1.transport_energy = sim.transport_energy[m0][m1]
+        op1.transport_completed = False
+        op1.transport_segments = [
+            {
+                "source_machine": m0,
+                "target_machine": m1,
+                "transport_start": 5.0,
+                "transport_end": 5.0 + t01,
+                "transport_time": t01,
+                "transport_energy": sim.transport_energy[m0][m1],
+                "completed": False,
+            }
+        ]
+
+        assignments = sim._greedyUnfinishedAssignments()
+        assignments[(jid, 1)] = m2
+
+        sim.reoptimizeUnfinishedOperations(assignments, current_time=now)
+        self.assertEqual(len(op1.transport_segments), 2)
+        self.assertEqual(op1.transport_segments[0]["target_machine"], m1)
+        self.assertAlmostEqual(op1.transport_segments[0]["transport_end"], 5.0 + t01)
+        self.assertEqual(op1.transport_segments[1]["source_machine"], m1)
+        self.assertEqual(op1.transport_segments[1]["target_machine"], m2)
+        self.assertAlmostEqual(op1.transport_segments[1]["transport_start"], 5.0 + t01)
+        self.assertAlmostEqual(
+            op1.transport_segments[1]["transport_end"], 5.0 + t01 + t12
+        )
+        self.assertAlmostEqual(op1.planned_start, 5.0 + t01 + t12)
+
 
 if __name__ == "__main__":
     unittest.main()
