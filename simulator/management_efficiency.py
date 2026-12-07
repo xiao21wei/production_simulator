@@ -1872,10 +1872,7 @@ class ManagementEfficiencyRunner:
         seed,
         reoptimization_calls,
     ):
-        from simulator.reoptimization import (
-            _apply_assignments,
-            _current_event_timestamp,
-        )
+        from simulator.reoptimization import _current_event_timestamp
 
         method_name, method_config = (
             manager._reoptimization_request_for_method(
@@ -1937,35 +1934,68 @@ class ManagementEfficiencyRunner:
                     "config": dict(method_config),
                     "process_id": process_id,
                     "phase": "initial",
+                    "global_applied": True,
                 }
             )
-        if method_name in {"HLS", "LNS"}:
-            combined_assignments = {}
-            for process_id in process_ids:
-                combined_assignments.update(results[process_id])
-            manager.simulator.preferred_machine_assignments.update(
-                combined_assignments
-            )
-            self._unblock_all_stages(manager.simulator)
-            manager.simulator.reoptimizeUnfinishedOperations(
-                combined_assignments,
-                current_time=_current_event_timestamp(manager),
-                stage_ids=None,
-            )
-            with manager.state.lock:
-                manager.state.plan = [
-                    asdict(operation)
-                    for operation in manager.simulator.planned_operations
-                ]
-                manager.state.plan_revision += 1
-                manager.state._update_simulator(manager.simulator)
-        else:
-            for process_id in process_ids:
-                _apply_assignments(
-                    manager,
-                    results[process_id],
-                    process_id,
-                )
+        combined_assignments = {}
+        for process_id in process_ids:
+            combined_assignments.update(results.get(process_id) or {})
+
+        simulator = manager.simulator
+        self._unblock_all_stages(simulator)
+        unavailable_machines = {
+            machine.machine_id
+            for machine in simulator.machines
+            if machine.machine_status in {"failed", "repairing"}
+        }
+        is_deferred = getattr(simulator, "_isDeferredTask", None)
+        pending_manual = getattr(simulator, "pending_manual_order_jobs", ())
+        sanitized_assignments = {}
+        for job in simulator.jobs:
+            if job.is_canceled or job.job_id in pending_manual:
+                continue
+            for task in job.tasks:
+                key = (job.job_id, task.operation_id)
+                if task.status not in {"pending", "scheduled"}:
+                    continue
+                if callable(is_deferred) and is_deferred(key):
+                    continue
+                chosen = combined_assignments.get(key)
+                if (
+                    chosen not in task.eligible_machines
+                    or chosen in unavailable_machines
+                ):
+                    candidates = [
+                        candidate
+                        for candidate in task.eligible_machines
+                        if candidate is not None
+                        and candidate not in unavailable_machines
+                    ]
+                    if not candidates:
+                        candidates = [
+                            candidate
+                            for candidate in task.eligible_machines
+                            if candidate is not None
+                        ]
+                    if not candidates:
+                        raise ValueError(
+                            f"No eligible machine for task {task.task_id}."
+                        )
+                    chosen = min(
+                        candidates,
+                        key=lambda candidate: (
+                            task.processing_times[candidate],
+                            candidate,
+                        ),
+                    )
+                sanitized_assignments[key] = int(chosen)
+
+        simulator.preferred_machine_assignments.update(sanitized_assignments)
+        self._apply_all_process_assignments(
+            manager,
+            sanitized_assignments,
+            current_time=_current_event_timestamp(manager),
+        )
         elapsed = round(time.monotonic() - started_at, 3)
         return process_ids, elapsed
 

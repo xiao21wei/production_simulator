@@ -1820,6 +1820,155 @@ class CompletionGuardTest(unittest.TestCase):
                         for key in ("manual", "closed_loop", "comparison"):
                             self.assertEqual(result[key], {})
 
+    def _prepare_manager_for_initial_schedule(self, dataset_id="fjsp.brandimarte.Mk01.m6j10c3"):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=10,
+            realtime=False,
+        )
+        source = manager.datasets_by_id[dataset_id]
+        manager.selected_source = source
+        manager.state.prepare(manager.speed)
+        manager.management_initial_schedule_strategy = "merged"
+        manager.management_method_options = default_comparison_config()["method_options"]
+        simulator = Simulator(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=manager.speed,
+            realtime=False,
+        )
+        simulator.log_tag = False
+        simulator.init(
+            file_path=source["raw_file"],
+            additional_file_path=source["additional_file"],
+            process_sources=source.get("processes"),
+            process_chain=True,
+        )
+        manager.simulator = simulator
+        manager.state.selected_dataset = {
+            "id": source["id"],
+            "name": source["name"],
+            "label": source["label"],
+        }
+        manager.state.set_running(simulator)
+        return manager
+
+    def test_greedy_initial_schedule_unblocks_and_plans_all_four_processes(self):
+        manager = self._prepare_manager_for_initial_schedule()
+
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        reoptimization_calls = []
+        revision_before = manager.state.plan_revision
+        with patch.object(
+            manager.simulator,
+            "reoptimizeUnfinishedOperations",
+            wraps=manager.simulator.reoptimizeUnfinishedOperations,
+        ) as reopt_spy:
+            process_ids, _ = runner._apply_initial_schedule(
+                manager,
+                "Greedy",
+                42,
+                reoptimization_calls,
+            )
+
+        self.assertEqual(process_ids, [1, 2, 3, 4])
+        self.assertEqual(reopt_spy.call_count, 1)
+        # _apply_all_process_assignments increments once directly plus once on plan structure signature change.
+        self.assertEqual(manager.state.plan_revision, revision_before + 2)
+        self.assertTrue(all(call.get("global_applied") for call in reoptimization_calls))
+        all_tasks = [
+            task for job in manager.simulator.jobs if not job.is_canceled for task in job.tasks
+        ]
+        self.assertTrue(all(task.status in {"scheduled", "completed"} for task in all_tasks))
+        self.assertEqual(
+            {task.stage_id for task in all_tasks if task.status == "scheduled"},
+            {1, 2, 3, 4},
+        )
+        self.assertEqual(
+            len(manager.simulator.preferred_machine_assignments),
+            len(all_tasks),
+        )
+
+    def test_initial_global_schedule_fills_missing_drl_and_iac_assignments_safely(self):
+        for method_name in ("DRL", "IAC"):
+            with self.subTest(method=method_name):
+                manager = self._prepare_manager_for_initial_schedule()
+
+                # Add one held dynamic order that must remain isolated during initial scheduling
+                staged = manager.simulator.stageOrderInsertForManualApproval(
+                    current_time=0.0,
+                    seed=99,
+                    order_source="manual",
+                    job_count=1,
+                )
+                held_job_ids = set(staged["job_ids"])
+
+                runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+                reoptimization_calls = []
+
+                def incomplete_assignments(*args, **kwargs):
+                    return {}
+
+                with patch.object(
+                    runner,
+                    "_compute_initial_process_assignments",
+                    side_effect=incomplete_assignments,
+                ):
+                    runner._apply_initial_schedule(
+                        manager,
+                        method_name,
+                        42,
+                        reoptimization_calls,
+                    )
+
+                for job in manager.simulator.jobs:
+                    if job.job_id in held_job_ids:
+                        self.assertIn(job.job_id, manager.simulator.pending_manual_order_jobs)
+                        self.assertTrue(
+                            any(task.status == "blocked" for task in job.tasks)
+                        )
+                    else:
+                        self.assertTrue(
+                            all(
+                                task.status == "scheduled"
+                                and task.assigned_machine in task.eligible_machines
+                                for task in job.tasks
+                            )
+                        )
+
+    def test_mk08_zero_anomaly_manual_baseline_schedules_all_stages_at_t0(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        cfg = default_comparison_config("fjsp.brandimarte.Mk08.m10j20c2")
+        cfg["seed"] = 42
+        cfg["anomaly_seed"] = 42
+        cfg["scenario"]["order_anomaly"]["insert_enabled"] = False
+        cfg["scenario"]["equipment_anomaly"]["enabled"] = False
+        cfg["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "Greedy",
+        }
+        manual_methods = {
+            field: "Greedy"
+            for field in (
+                "initial_scheduling_method",
+                "manual_job_insertion_method",
+                "auto_job_insertion_method",
+                "job_cancellation_method",
+                "order_cancellation_method",
+                "equipment_long_failure_method",
+            )
+        }
+        result = runner._run_mode(
+            cfg,
+            "manual",
+            manual_methods,
+            "Greedy",
+            include_schedule=False,
+        )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["termination_reason"], "completed")
+        self.assertLess(result["makespan"], 1200.0)
+
 
 if __name__ == "__main__":
     unittest.main()

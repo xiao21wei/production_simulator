@@ -474,9 +474,11 @@ class ManualControlWorkflowTest(unittest.TestCase):
             result["closed_loop"]["inserted_orders"],
         )
         wf = result["manual"]["manual_workflow"]
-        self.assertEqual(len(wf["episodes"]), 1)
-        ep_ord = wf["episodes"][0]
-        self.assertEqual(ep_ord["action_type"], "order_insert")
+        order_eps = [
+            ep for ep in wf["episodes"] if ep["action_type"] == "order_insert"
+        ]
+        self.assertEqual(len(order_eps), 1)
+        ep_ord = order_eps[0]
         self.assertAlmostEqual(ep_ord["t_apply"] - ep_ord["t_occ"], 14.0, places=5)
 
     def test_material_shortage_delays_replenishment_until_t_apply(self):
