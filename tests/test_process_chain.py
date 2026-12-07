@@ -14,6 +14,7 @@ from simulator.event import (
 )
 from simulator.simulator import Simulator
 from simulator.human_control import ManualControlWorkflow
+from system.schedule import PlannedOperation
 from web_app import SimulationManager
 
 
@@ -1122,6 +1123,169 @@ class ProcessChainSimulatorTest(unittest.TestCase):
         self.assertGreater(
             manager.state.plan_revision,
             initial_revision,
+        )
+
+    def test_stale_high_ready_time_drops_and_does_not_bias_batch_machine_choice(self):
+        sim = self.simulator
+        task = sim.jobs[0].tasks[0]
+        m0, m1 = task.eligible_machines[0], task.eligible_machines[1]
+        # Force deterministic processing advantage on m0 and clear queues
+        task.processing_times[m0] = 5
+        task.processing_times[m1] = 6
+        sim.jobs[0].operation_times[0][m0] = 5
+        sim.jobs[0].operation_times[0][m1] = 6
+        for m in (sim.machines[m0], sim.machines[m1]):
+            m.clearPendingOperations()
+        sim.machines[m0].ready_time = 1000.0
+        sim.machines[m1].ready_time = 0.0
+
+        selected = sim._estimateBatchMachine(0, 0, fallback_time=0.0, not_before=0.0)
+        self.assertEqual(selected, m0)
+
+        # Also verify _startReadyOperationIfPossible lets stale ready_time drop
+        sim.curr_time = 10.0
+        sim.machines[m0].machine_status = "scheduled"
+        sim.jobs[0].ready_time = 0.0
+        op = PlannedOperation(
+            job_id=0, operation_id=0, machine_id=m0, start_time=50.0, end_time=55.0
+        )
+        task.status = "scheduled"
+        task.actual_start = None
+        task.actual_end = None
+        task.ready_not_before = None
+        task.assigned_machine = m0
+        task.transport_completed = True
+        sim.machines[m0].enqueueOperation(op)
+        sim.machines[m0].ready_time = 1000.0
+        self.assertTrue(sim._startReadyOperationIfPossible(m0, current_time=10.0))
+        self.assertEqual(sim.machines[m0].ready_time, 15.0)
+
+    def test_runtime_backlog_propagates_delayed_processing_and_respects_degraded(self):
+        sim = self.simulator
+        m_id = sim.jobs[0].tasks[0].eligible_machines[0]
+        sim.machines[m_id].clearPendingOperations()
+        for j in sim.jobs:
+            for t in j.tasks:
+                t.status = "pending"
+                t.actual_start = None
+                t.actual_end = None
+                t.assigned_machine = None
+
+        # Op (0,0) is currently processing on m_id and delayed until t=100
+        active_task = sim.jobs[0].tasks[0]
+        active_task.status = "processing"
+        active_task.assigned_machine = m_id
+        active_task.actual_start = 0.0
+        active_task.planned_end = 100.0
+
+        # Op (1,0) is queued behind it with stale plan [10, 20] and dur=10
+        queued_task = sim.jobs[1].tasks[0]
+        queued_task.processing_times[m_id] = 10
+        queued_task.status = "scheduled"
+        queued_task.assigned_machine = m_id
+        sim.machines[m_id].enqueueOperation(
+            PlannedOperation(
+                job_id=1, operation_id=0, machine_id=m_id, start_time=10.0, end_time=20.0
+            )
+        )
+        sim.machines[m_id].ready_time = 20.0
+
+        backlog = sim._machineRuntimeBacklogTime(m_id, current_time=50.0)
+        self.assertEqual(backlog, 110.0)
+
+        # Degraded machine does not stall until recovery_time; scales active duration before recovery
+        sim.machines[m_id].clearPendingOperations()
+        active_task.status = "pending"
+        active_task.actual_start = None
+        active_task.planned_end = None
+        sim.machines[m_id].machine_status = "degraded"
+        sim.machines[m_id].recovery_time = 200.0
+        queued_task.status = "scheduled"
+        sim.machines[m_id].enqueueOperation(
+            PlannedOperation(
+                job_id=1, operation_id=0, machine_id=m_id, start_time=50.0, end_time=60.0
+            )
+        )
+        degraded_backlog = sim._machineRuntimeBacklogTime(m_id, current_time=50.0)
+        self.assertGreater(degraded_backlog, 60.0)
+        self.assertLess(degraded_backlog, 200.0)
+
+    def test_cross_batch_stage_scheduling_maintains_monotonic_fifo_and_schedule_operation_consistency(self):
+        sim = self.simulator
+        for job in sim.jobs[:4]:
+            for t in job.tasks:
+                if t.stage_id == 1:
+                    t.status = "completed"
+                    t.actual_start = 0.0
+                    t.actual_end = 10.0
+                    t.assigned_machine = t.eligible_machines[0]
+                elif t.stage_id == 2:
+                    t.status = "blocked"
+        # First batch at t=20 schedules job 0 & 1 into stage 2
+        sim.scheduleProcessStageBatch({0: 20.0, 1: 20.0}, stage_id=2, timestamp=20.0)
+        # Start heads at their planned start times (previously overwrote ready_time!)
+        for m in sim.machines:
+            if m.stage_id == 2 and len(m.pending_operations) >= 1:
+                head = m.pending_operations[0]
+                t_head = sim.jobs[head.job_id].tasks[head.operation_id]
+                t_head.transport_completed = True
+                sim._startReadyOperationIfPossible(
+                    m.machine_id, current_time=max(20.0, float(head.start_time))
+                )
+        # Second batch at t=30 schedules job 2 & 3 into stage 2
+        sim.scheduleProcessStageBatch({2: 30.0, 3: 30.0}, stage_id=2, timestamp=30.0)
+
+        for m in sim.machines:
+            if m.stage_id != 2:
+                continue
+            starts = [op.start_time for op in m.pending_operations]
+            self.assertEqual(starts, sorted(starts))
+            for prev_op, next_op in zip(m.pending_operations, m.pending_operations[1:]):
+                self.assertGreaterEqual(next_op.start_time + 1e-9, prev_op.end_time)
+            self.assertEqual(
+                [[op.job_id, op.operation_id] for op in m.pending_operations],
+                list(sim.scheduled_operations[m.machine_id]),
+            )
+
+        # Even if head starts late (overlapping its stale follower), next batch appends past propagated tail
+        delayed_machine = next(
+            m for m in sim.machines if m.stage_id == 2 and len(m.pending_operations) >= 2
+        )
+        delayed_head = delayed_machine.pending_operations[0]
+        delayed_tail = delayed_machine.pending_operations[-1]
+        late_start = float(delayed_tail.start_time) + 5.0
+        delayed_head.start_time = late_start
+        delayed_head.end_time = late_start + (
+            sim.jobs[delayed_head.job_id].tasks[delayed_head.operation_id].processing_times[delayed_machine.machine_id]
+        )
+        backlog_after_delay = sim._machineRuntimeBacklogTime(
+            delayed_machine.machine_id, current_time=late_start
+        )
+        self.assertGreater(backlog_after_delay, delayed_tail.end_time)
+
+        # Direct scheduleOperation also obeys live FIFO backlog even if ready_time is stale low
+        target_task = sim.jobs[4].tasks[0]
+        m_id = target_task.eligible_machines[0]
+        for other_m in target_task.eligible_machines:
+            sim.jobs[4].operation_times[0][other_m] = 100
+        sim.jobs[4].operation_times[0][m_id] = 7
+        sim.machines[m_id].clearPendingOperations()
+        sim.scheduled_operations[m_id] = []
+        queued = sim.jobs[5].tasks[0]
+        queued.status = "scheduled"
+        queued.assigned_machine = m_id
+        queued.ready_not_before = 50.0
+        queued.processing_times[m_id] = 15
+        sim.machines[m_id].enqueueOperation(
+            PlannedOperation(job_id=5, operation_id=0, machine_id=m_id, start_time=50.0, end_time=65.0)
+        )
+        sim.scheduled_operations[m_id].append([5, 0])
+        sim.machines[m_id].ready_time = 10.0  # stale low!
+        sim.scheduleOperation(4, 0, timestamp=5.0)
+        self.assertGreaterEqual(target_task.planned_start, 65.0 - 1e-9)
+        self.assertEqual(
+            [[op.job_id, op.operation_id] for op in sim.machines[m_id].pending_operations],
+            [[5, 0], [4, 0]],
         )
 
 

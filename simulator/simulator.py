@@ -5201,7 +5201,10 @@ class Simulator:
                 )
             ),
         )
-        machine.ready_time = end_time
+        self._refreshMachineReadyTime(
+            operation.machine_id,
+            current_time=start_time,
+        )
 
         self.event_queue = [
             queued_event
@@ -5277,6 +5280,100 @@ class Simulator:
         recovery_time, _, machine_id = min(recoverable)
         return machine_id, recovery_time
 
+    def _machineRuntimeBacklogTime(self, machine_id, current_time=None):
+        """Derive a machine's FIFO queue-tail availability from live state."""
+        now = float(self.curr_time if current_time is None else current_time)
+        machine = self.machines[machine_id]
+        cursor = now
+        if (
+            machine.machine_status in {"failed", "repairing"}
+            and machine.recovery_time is not None
+        ):
+            cursor = max(cursor, float(machine.recovery_time))
+
+        for job in self.jobs:
+            for task in job.tasks:
+                if (
+                    task.status == "processing"
+                    and task.actual_end is None
+                    and task.assigned_machine == machine_id
+                ):
+                    effective_end = self._taskEffectiveEnd(task)
+                    if effective_end is not None:
+                        cursor = max(cursor, float(effective_end))
+
+        pending_manual = getattr(self, "pending_manual_order_jobs", ())
+        simulated_ends = {}
+        for operation in machine.pending_operations:
+            job_id = int(operation.job_id)
+            operation_id = int(operation.operation_id)
+            if not (0 <= job_id < len(self.jobs)):
+                continue
+            job = self.jobs[job_id]
+            if (
+                job.is_canceled
+                or job_id in pending_manual
+                or not (0 <= operation_id < len(job.tasks))
+            ):
+                continue
+            task = job.tasks[operation_id]
+            key = (job_id, operation_id)
+            if (
+                task.status not in {"pending", "scheduled"}
+                or task.actual_start is not None
+                or task.assigned_machine != machine_id
+                or self._isDeferredTask(key)
+            ):
+                continue
+
+            op_start = cursor
+            if task.ready_not_before is not None:
+                op_start = max(op_start, float(task.ready_not_before))
+            if operation_id == 0:
+                op_start = max(op_start, float(job.ready_time))
+            else:
+                predecessor = job.tasks[operation_id - 1]
+                pred_key = (job_id, operation_id - 1)
+                if pred_key in simulated_ends:
+                    pred_end = simulated_ends[pred_key]
+                elif predecessor.actual_end is not None:
+                    pred_end = predecessor.actual_end
+                else:
+                    pred_end = self._taskEffectiveEnd(predecessor)
+                if pred_end is not None:
+                    op_start = max(op_start, float(pred_end))
+            if task.transport_end is not None:
+                op_start = max(op_start, float(task.transport_end))
+
+            fallback_duration = max(
+                0.0, float(operation.end_time) - float(operation.start_time)
+            )
+            base_duration = float(
+                task.processing_times.get(machine_id, fallback_duration)
+            )
+            if (
+                machine.machine_status == "degraded"
+                and machine.recovery_time is not None
+                and op_start < float(machine.recovery_time)
+            ):
+                duration = float(
+                    math.floor(base_duration * DEGRADED_PROCESSING_FACTOR)
+                )
+            else:
+                duration = base_duration
+            op_end = op_start + duration
+            simulated_ends[key] = op_end
+            cursor = op_end
+        return cursor
+
+    def _refreshMachineReadyTime(self, machine_id, current_time=None):
+        ready_time = self._machineRuntimeBacklogTime(
+            machine_id,
+            current_time=current_time,
+        )
+        self.machines[machine_id].ready_time = ready_time
+        return ready_time
+
     def _estimateBatchMachine(
         self,
         job_id,
@@ -5317,7 +5414,10 @@ class Simulator:
             )
             start_time = max(
                 release_time,
-                machine.ready_time,
+                self._machineRuntimeBacklogTime(
+                    machine_id,
+                    current_time=not_before,
+                ),
                 not_before,
             )
             end_time = (
@@ -5476,7 +5576,10 @@ class Simulator:
             machine = self.machines[machine_id]
             start_time = max(
                 release_time,
-                machine.ready_time,
+                self._machineRuntimeBacklogTime(
+                    machine_id,
+                    current_time=batch_time,
+                ),
                 batch_time,
             )
             end_time = (
@@ -5634,7 +5737,10 @@ class Simulator:
         )
         start_time = max(
             release_time,
-            self.machines[machine_id].ready_time,
+            self._machineRuntimeBacklogTime(
+                machine_id,
+                current_time=timestamp,
+            ),
         )
         finish_time = start_time + self.jobs[job_id].operation_times[operation_id][machine_id]
         planned_operation = PlannedOperation(
