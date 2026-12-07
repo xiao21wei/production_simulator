@@ -1,5 +1,6 @@
 import copy
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,12 +31,23 @@ def _single_process_dataset():
     return {
         src["id"]: src
         for src in list_dataset_sources(
-            r"C:\Users\zhangll\Desktop\重点研发威海开发\模拟器\production_simulator\datasets"
+            str(Path(__file__).resolve().parents[1] / "datasets")
         )
     }
 
 
 class ManualControlWorkflowTest(unittest.TestCase):
+    def test_dataset_sources_resolve_from_current_checkout(self):
+        relocated_file = Path(__file__).resolve().parents[1] / "relocated-checkout" / "tests" / Path(__file__).name
+        for source_file in (Path(__file__).resolve(), relocated_file):
+            with self.subTest(source_file=str(source_file)):
+                with (
+                    patch.dict(_single_process_dataset.__globals__, {"__file__": str(source_file)}),
+                    patch("simulator.dataset.list_dataset_sources", return_value=[{"id": "fixture"}]) as sources,
+                ):
+                    self.assertEqual(_single_process_dataset(), {"fixture": {"id": "fixture"}})
+                sources.assert_called_once_with(str(source_file.parents[1] / "datasets"))
+
     def _build_chain_sim(self, dataset_id="fjsp.brandimarte.Mk01.m6j10c3"):
         sources = _single_process_dataset()
         source = sources[dataset_id]
