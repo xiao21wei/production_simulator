@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from simulator.config import DEFAULT_CONFIG_PATH
-from simulator.event import MaterialRecoveryEvent, MaterialReplenishmentEvent
+from simulator.event import (
+    ManualCommandApplyEvent,
+    ManualFeedbackFinishEvent,
+    MaterialRecoveryEvent,
+    MaterialReplenishmentEvent,
+)
 from simulator.human_control import (
     DEFAULT_MANUAL_PHASE_DURATIONS,
     ManualControlWorkflow,
@@ -43,6 +48,67 @@ class ManualControlWorkflowTest(unittest.TestCase):
             process_chain=True,
         )
         return sim
+
+    def test_old_material_feedback_keeps_new_episode_open_for_merging(self):
+        sim = self._build_chain_sim()
+        workflow = ManualControlWorkflow()
+        task, machine = sim.jobs[0].tasks[0], sim.machines[0]
+        first = workflow.on_material_shortage(sim, task, machine, {"M1": 5}, {"M1": 5}, 0.0)
+        self.assertEqual(first.episode_id, "EP-0001")
+        applied = ManualCommandApplyEvent(sim.newEventId(), 14.0, first.episode_id, first.action_type)
+        self.assertTrue(workflow.handle_event(sim, applied))
+        second = workflow.on_material_shortage(sim, task, machine, {"M1": 5}, {"M1": 5}, 15.0)
+        self.assertEqual(second.episode_id, "EP-0002")
+        feedback = ManualFeedbackFinishEvent(sim.newEventId(), 17.0, first.episode_id)
+        self.assertTrue(workflow.handle_event(sim, feedback))
+        self.assertEqual(workflow._open_causes["material:0"], second.episode_id)
+        merged = workflow.on_material_shortage(sim, task, machine, {"M1": 5}, {"M1": 5}, 18.0)
+        self.assertIs(merged, second)
+        self.assertEqual(second.merged_count, 1)
+        self.assertEqual(len(workflow.episodes), 2)
+
+    def test_old_material_command_keeps_new_episode_cause_index(self):
+        for obsolete in (False, True):
+            with self.subTest(obsolete=obsolete):
+                sim = self._build_chain_sim()
+                workflow = ManualControlWorkflow()
+                task, machine = sim.jobs[0].tasks[0], sim.machines[0]
+                first = workflow.on_material_shortage(sim, task, machine, {}, {}, 0.0)
+                if obsolete:
+                    first.obsolete_reason = "superseded"
+                else:
+                    workflow.handle_event(sim, ManualCommandApplyEvent(
+                        sim.newEventId(), 14.0, first.episode_id, first.action_type,
+                    ))
+                second = workflow.on_material_shortage(sim, task, machine, {}, {}, 15.0)
+                late_command = ManualCommandApplyEvent(sim.newEventId(), 16.0, first.episode_id, first.action_type)
+                self.assertTrue(workflow.handle_event(sim, late_command))
+                self.assertEqual(workflow._open_causes["material:0"], second.episode_id)
+                self.assertIs(workflow.on_material_shortage(sim, task, machine, {}, {}, 17.0), second)
+                self.assertEqual(len(workflow.episodes), 2)
+                self.assertEqual(late_command.result["applied"], not obsolete)
+
+    def test_machine_anomaly_does_not_merge_into_applied_or_obsolete_episode(self):
+        for retired_state in ("applied", "obsolete"):
+            with self.subTest(retired_state=retired_state):
+                sim = self._build_chain_sim()
+                workflow = ManualControlWorkflow()
+                info = {
+                    "machine_id": 0, "anomaly_type": "short_failure",
+                    "disposal_method": "wait", "anomaly_started_at": 0.0,
+                }
+                first = workflow.on_machine_anomaly(sim, info, 0.0)
+                if retired_state == "applied":
+                    first.t_apply = 9.0
+                else:
+                    first.obsolete_reason = "machine_recovered_before_decision"
+                second = workflow.on_machine_anomaly(sim, info, 10.0)
+                self.assertIsNot(second, first)
+                self.assertEqual(second.episode_id, "EP-0002")
+                self.assertEqual(first.merged_count, 0)
+                self.assertIs(workflow.on_machine_anomaly(sim, info, 11.0), second)
+                self.assertEqual(second.merged_count, 1)
+                self.assertEqual(len(workflow.episodes), 2)
 
     def test_five_stage_durations_and_conditional_coordination(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)

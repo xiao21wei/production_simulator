@@ -396,6 +396,10 @@ class ManualControlWorkflow:
             self._open_causes[ep.cause_id] = ep.episode_id
         return ep
 
+    def _release_open_cause(self, ep: ManualEpisode) -> None:
+        if self._open_causes.get(ep.cause_id) == ep.episode_id:
+            self._open_causes.pop(ep.cause_id, None)
+
     def _phase_requirements(
         self,
         ep: ManualEpisode,
@@ -464,8 +468,9 @@ class ManualControlWorkflow:
         existing_id = self._open_causes.get(cause_id)
         if existing_id is not None:
             existing = self.episodes[existing_id]
-            existing.merged_count += 1
-            return existing
+            if existing.t_apply is None and existing.obsolete_reason is None:
+                existing.merged_count += 1
+                return existing
 
         needs_coordinate = disposal in {
             MachineAnomalyDisposal.MIGRATE,
@@ -526,7 +531,7 @@ class ManualControlWorkflow:
                 and ep.t_recover is None
             ):
                 ep.t_recover = recovery_time
-                self._open_causes.pop(ep.cause_id, None)
+                self._release_open_cause(ep)
                 if ep.t_apply is None and ep.obsolete_reason is None:
                     ep.obsolete_reason = "machine_recovered_before_decision"
                     if self.pool.cancel_pending(ep.episode_id) > 0:
@@ -706,14 +711,14 @@ class ManualControlWorkflow:
             if ep.obsolete_reason is not None:
                 if ep.t_closed is None:
                     ep.t_closed = now
-                self._open_causes.pop(ep.cause_id, None)
+                self._release_open_cause(ep)
                 event.result = {
                     "applied": False,
                     "obsolete_reason": ep.obsolete_reason,
                 }
                 return True
             ep.t_apply = now
-            self._open_causes.pop(ep.cause_id, None)
+            self._release_open_cause(ep)
             if self.action_executor is not None:
                 result = self.action_executor(sim, ep, now) or {}
                 if result.get("obsolete_reason"):
@@ -728,7 +733,7 @@ class ManualControlWorkflow:
             ep = self.episodes.get(event.episode_id)
             if ep is not None:
                 ep.t_closed = now
-                self._open_causes.pop(ep.cause_id, None)
+                self._release_open_cause(ep)
             return True
 
         return False
