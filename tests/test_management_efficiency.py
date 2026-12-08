@@ -1,9 +1,12 @@
 import copy
+import json
+import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 import threading
 import time
+from pathlib import Path
 
 from simulator.config import DEFAULT_CONFIG_PATH
 from simulator.model_test_controller import ModelTestParallelController
@@ -30,7 +33,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             validated["initial_schedule_strategy"],
             "merged",
         )
-        self.assertTrue(
+        self.assertFalse(
             validated["scenario"]["order_anomaly"]["insert_enabled"]
         )
         self.assertNotIn(
@@ -52,23 +55,48 @@ class ManagementEfficiencyTest(unittest.TestCase):
             5,
         )
         self.assertEqual(
+            validated["scenario"]["equipment_anomaly"][
+                "reoptimization_cooldown"
+            ],
+            240.0,
+        )
+        self.assertEqual(
+            validated["scenario"]["equipment_anomaly"][
+                "anomaly_types"
+            ],
+            ["medium_failure", "long_failure"],
+        )
+        self.assertEqual(
             validated["random_anomaly"]["order_event_count_min"],
             1,
         )
-        self.assertTrue(
+        self.assertFalse(
             validated["scenario"]["material_anomaly"][
                 "automatic_handling"
             ]
         )
+        self.assertFalse(
+            validated["scenario"]["material_anomaly"]["enabled"]
+        )
+        self.assertEqual(
+            validated["scenario"]["material_anomaly"][
+                "replenishment_target_factor"
+            ],
+            10.0,
+        )
         self.assertEqual(
             set(validated["closed_loop"].values()),
-            {"Greedy", "HLS"},
+            {"HLS"},
         )
         self.assertEqual(
             validated["closed_loop"][
                 "initial_scheduling_method"
             ],
-            "Greedy",
+            "HLS",
+        )
+        self.assertEqual(
+            validated["closed_loop"]["order_anomaly_method"],
+            "HLS",
         )
         self.assertEqual(
             validated["closed_loop"][
@@ -116,7 +144,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_comparison_config(config)
 
-    def test_initial_strategy_is_always_merged(self):
+    def test_initial_strategy_supports_split_and_merged(self):
         config = default_comparison_config()
         config["initial_schedule_strategy"] = "split"
 
@@ -124,7 +152,44 @@ class ManagementEfficiencyTest(unittest.TestCase):
 
         self.assertEqual(
             validated["initial_schedule_strategy"],
+            "split",
+        )
+
+        config["initial_schedule_strategy"] = "merged"
+        validated = validate_comparison_config(config)
+        self.assertEqual(
+            validated["initial_schedule_strategy"],
             "merged",
+        )
+
+    def test_merged_greedy_uses_one_combined_initial_schedule(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config(
+            "fjsp.brandimarte.Mk01.m6j10c3"
+        )
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["enabled"] = False
+        config["initial_schedule_strategy"] = "merged"
+        config["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "Greedy",
+        }
+
+        result = runner.run(config)
+        calls = [
+            call
+            for call in result["closed_loop"][
+                "reoptimization_calls"
+            ]
+            if call.get("phase") == "initial"
+        ]
+
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["merged"])
+        self.assertEqual(
+            calls[0]["process_ids"],
+            [1, 2, 3, 4],
         )
 
     def test_random_plan_inserts_orders_and_schedules_model_checks_only(self):
@@ -132,6 +197,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
         config = default_comparison_config(
             "fjsp.brandimarte.Mk01.m6j10c3"
         )
+        config["scenario"]["order_anomaly"][
+            "insert_enabled"
+        ] = True
         config["anomaly_seed"] = 19
         config["random_anomaly"].update(
             {
@@ -273,6 +341,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
         config = default_comparison_config(
             "fjsp.brandimarte.Mk01.m6j10c3"
         )
+        config["scenario"]["order_anomaly"][
+            "insert_enabled"
+        ] = True
         config["anomaly_seed"] = 4
         config["random_anomaly"].update(
             {
@@ -386,6 +457,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
             "fjsp.brandimarte.Mk01.m6j10c3"
         )
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+        ]
         config["closed_loop"] = {
             "initial_scheduling_method": "Greedy",
             "order_anomaly_method": "Greedy",
@@ -456,12 +530,137 @@ class ManagementEfficiencyTest(unittest.TestCase):
             for process_ids in checks_by_time.values()
         ))
 
+    def test_non_long_anomalies_use_identical_disposals_without_rescheduling(
+        self,
+    ):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config(
+            "fjsp.brandimarte.Mk01.m6j10c3"
+        )
+        config["test_mode"] = "cached_anomaly_replay"
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+            "medium_failure",
+            "degraded",
+        ]
+        config["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "HLS",
+        }
+        anomaly_by_process = {
+            1: ("short_failure", 10),
+            2: ("medium_failure", 20),
+            3: ("degraded", 15),
+        }
+
+        class FakeDetectionProvider:
+            def __init__(self, process_id):
+                self.process_id = int(process_id)
+
+            def predict(self, t, machine_count=None):
+                anomaly_type, duration = anomaly_by_process.get(
+                    self.process_id,
+                    ("normal", 0),
+                )
+                return {
+                    "t": int(t),
+                    "predictions": [{
+                        "machine_id": 0,
+                        "is_alarm": (
+                            int(t) == 5
+                            and self.process_id in anomaly_by_process
+                        ),
+                        "anomaly_type": anomaly_type,
+                        "recommended_duration": duration,
+                        "fault_event_id": (
+                            f"non-long-{self.process_id}"
+                        ),
+                    }],
+                    "machine_count": machine_count,
+                }
+
+        with patch.object(
+            SimulationManager,
+            "detection_data_for_process",
+            new=lambda self, process_id=1:
+            FakeDetectionProvider(process_id),
+        ):
+            result = runner.run(config)
+
+        def applications(mode):
+            return result[mode]["cached_anomaly_applications"]
+
+        manual_applications = applications("manual")
+        closed_applications = applications("closed_loop")
+        self.assertEqual(
+            [
+                (
+                    item["process_id"],
+                    item["machine_id"],
+                    item["anomaly_type"],
+                    item["duration"],
+                    item["disposal_method"],
+                )
+                for item in manual_applications
+            ],
+            [
+                (
+                    item["process_id"],
+                    item["machine_id"],
+                    item["anomaly_type"],
+                    item["duration"],
+                    item["disposal_method"],
+                )
+                for item in closed_applications
+            ],
+        )
+        self.assertEqual(
+            [
+                (
+                    item["process_id"],
+                    item["anomaly_type"],
+                    item["duration"],
+                    item["disposal_method"],
+                )
+                for item in manual_applications
+            ],
+            [
+                (1, "short_failure", 10, "wait"),
+                (2, "medium_failure", 20, "migrate"),
+                (3, "degraded", 15, "degraded_continue"),
+            ],
+        )
+        self.assertTrue(all(
+            item["time_recalculated"]
+            and not item["reoptimization_triggered"]
+            for item in manual_applications + closed_applications
+        ))
+        self.assertEqual(result["manual"]["reoptimization_count"], 0)
+        self.assertEqual(
+            result["closed_loop"]["reoptimization_count"],
+            0,
+        )
+        for mode in ("manual", "closed_loop"):
+            self.assertEqual(
+                result[mode]["machine_anomaly_count"],
+                3,
+            )
+            self.assertEqual(
+                result[mode]["machine_recovery_count"],
+                3,
+            )
+
     def test_long_failure_calls_configured_hls_for_all_processes(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
             "fjsp.brandimarte.Mk01.m6j10c3"
         )
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "long_failure",
+        ]
         config["closed_loop"] = {
             "initial_scheduling_method": "Greedy",
             "order_anomaly_method": "Greedy",
@@ -542,7 +741,47 @@ class ManagementEfficiencyTest(unittest.TestCase):
             for call in result["closed_loop"]["reoptimization_calls"]
             if call.get("phase") == "anomaly"
         ]
+        manual_calls = [
+            call
+            for call in result["manual"]["reoptimization_calls"]
+            if call.get("phase") == "anomaly"
+        ]
         self.assertTrue(calls)
+        self.assertEqual(len(calls), 8)
+        self.assertTrue(manual_calls)
+        self.assertEqual(len(manual_calls), 8)
+        self.assertEqual(
+            [call["trigger"] for call in manual_calls],
+            [
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_recovery",
+                "equipment_recovery",
+                "equipment_recovery",
+                "equipment_recovery",
+            ],
+        )
+        self.assertEqual(
+            [call["trigger"] for call in calls],
+            [
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_anomaly",
+                "equipment_recovery",
+                "equipment_recovery",
+                "equipment_recovery",
+                "equipment_recovery",
+            ],
+        )
+        self.assertTrue(any(
+            call["method"] == "Greedy"
+            and call["process_ids"] == [1, 2, 3, 4]
+            and call["merged"]
+            for call in manual_calls
+        ))
         self.assertTrue(any(
             call["method"] == "HLS"
             and call["process_ids"] == [1, 2, 3, 4]
@@ -564,6 +803,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+        ]
         config["closed_loop"] = {
             "initial_scheduling_method": "Greedy",
             "order_anomaly_method": "Greedy",
@@ -577,7 +819,10 @@ class ManagementEfficiencyTest(unittest.TestCase):
 
             def predict(self, t, machine_count=None):
                 provider_calls.append((self.process_id, int(t)))
-                alarm = self.process_id == 1 and int(t) == 5
+                alarm = (
+                    self.process_id == 1
+                    and int(t) in {5, 10, 15}
+                )
                 return {
                     "t": int(t),
                     "predictions": [{
@@ -585,7 +830,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
                         "is_alarm": alarm,
                         "anomaly_type": "short_failure",
                         "recommended_duration": 10,
-                        "fault_event_id": f"cache-{self.process_id}-{t}",
+                        "fault_event_id": "cache-reused-fault",
                     }],
                     "machine_count": machine_count,
                 }
@@ -605,6 +850,16 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(
             result["anomaly_cache_summary"]["alarm_count"],
             1,
+        )
+        self.assertEqual(
+            result["anomaly_cache_summary"]["raw_alarm_count"],
+            3,
+        )
+        self.assertEqual(
+            result["anomaly_cache_summary"][
+                "duplicate_report_count"
+            ],
+            2,
         )
         self.assertEqual(
             len(result["cached_anomaly_events"]),
@@ -632,6 +887,263 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 applications[0]["reoptimization_triggered"]
             )
             self.assertTrue(applications[0]["time_recalculated"])
+
+    def test_cached_replay_respects_disabled_equipment_anomalies(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config(
+            "fjsp.brandimarte.Mk01.m6j10c3"
+        )
+        config["test_mode"] = "cached_anomaly_replay"
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["enabled"] = False
+        config["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "Greedy",
+        }
+
+        with patch.object(
+            runner,
+            "_collect_cached_anomaly_events",
+            side_effect=AssertionError("cache must not be scanned"),
+        ):
+            result = runner.run(config)
+
+        self.assertEqual(result["cached_anomaly_events"], [])
+        self.assertEqual(result["anomaly_cache_summary"], {})
+        for mode in ("manual", "closed_loop"):
+            self.assertEqual(
+                result[mode]["machine_anomaly_count"],
+                0,
+            )
+            self.assertEqual(
+                result[mode]["cached_anomaly_applications"],
+                [],
+            )
+
+    def test_cached_same_time_long_failures_use_one_reoptimization(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config(
+            "fjsp.brandimarte.Mk01.m6j10c3"
+        )
+        config["test_mode"] = "cached_anomaly_replay"
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"][
+            "reoptimization_cooldown"
+        ] = 60
+        config["scenario"]["equipment_anomaly"][
+            "reoptimize_on_recovery"
+        ] = False
+        config["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "HLS",
+        }
+        hls_calls = []
+
+        class FakeDetectionProvider:
+            def __init__(self, process_id):
+                self.process_id = int(process_id)
+
+            def predict(self, t, machine_count=None):
+                alarm = (
+                    self.process_id in {1, 2}
+                    and int(t) in {5, 40}
+                )
+                return {
+                    "t": int(t),
+                    "predictions": [{
+                        "machine_id": 0,
+                        "is_alarm": alarm,
+                        "anomaly_type": "long_failure",
+                        "recommended_duration": 30,
+                        "fault_event_id": f"batch-{self.process_id}-{t}",
+                    }],
+                    "machine_count": machine_count,
+                }
+
+        def fake_merged_schedule(
+            manager,
+            method_name,
+            seed,
+            reoptimization_calls,
+            phase,
+            method_config=None,
+        ):
+            hls_calls.append((method_name, phase))
+            runner._unblock_all_stages(manager.simulator)
+            assignments = (
+                manager.simulator._greedyUnfinishedAssignments()
+            )
+            result = runner._apply_all_process_assignments(
+                manager,
+                assignments,
+                current_time=manager._current_event_timestamp(),
+            )
+            reoptimization_calls.append(
+                {
+                    "method": method_name,
+                    "config": dict(method_config or {}),
+                    "process_id": 0,
+                    "process_ids": [1, 2, 3, 4],
+                    "merged": True,
+                    "phase": phase,
+                    "objectives": {},
+                }
+            )
+            return {
+                "success": True,
+                "reschedule_method": method_name,
+                **result,
+            }
+
+        with (
+            patch.object(
+                SimulationManager,
+                "detection_data_for_process",
+                new=lambda self, process_id=1:
+                FakeDetectionProvider(process_id),
+            ),
+            patch.object(
+                runner,
+                "_apply_merged_schedule",
+                side_effect=fake_merged_schedule,
+            ),
+        ):
+            result = runner.run(config)
+
+        self.assertEqual(
+            result["anomaly_cache_summary"]["alarm_count"],
+            4,
+        )
+        self.assertEqual(hls_calls, [("HLS", "anomaly")])
+        applications = result["closed_loop"][
+            "cached_anomaly_applications"
+        ]
+        self.assertEqual(len(applications), 4)
+        self.assertEqual(
+            sum(event["reoptimization_triggered"] for event in applications),
+            2,
+        )
+        self.assertEqual(
+            sum(
+                event["reoptimization_deferred_by_cooldown"]
+                for event in applications
+            ),
+            2,
+        )
+
+    def test_anomaly_model_candidate_selects_better_estimated_plan(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config(
+            "fjsp.brandimarte.Mk01.m6j10c3"
+        )
+        config["test_mode"] = "cached_anomaly_replay"
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "HLS",
+        }
+
+        class FakeDetectionProvider:
+            def __init__(self, process_id):
+                self.process_id = int(process_id)
+
+            def predict(self, t, machine_count=None):
+                alarm = self.process_id == 1 and int(t) == 5
+                return {
+                    "t": int(t),
+                    "predictions": [{
+                        "machine_id": 0,
+                        "is_alarm": alarm,
+                        "anomaly_type": "long_failure",
+                        "recommended_duration": 30,
+                        "fault_event_id": f"slow-{self.process_id}-{t}",
+                    }],
+                    "machine_count": machine_count,
+                }
+
+        hls_requests = []
+
+        class FakeHlsScheduler:
+            def predict(self, request):
+                hls_requests.append(copy.deepcopy(request))
+                manager = current_manager[0]
+                schedule = []
+                for job in manager.simulator.jobs:
+                    for task in job.tasks:
+                        machine_id = max(
+                            task.eligible_machines,
+                            key=lambda candidate: (
+                                task.processing_times[candidate],
+                                candidate,
+                            ),
+                        )
+                        schedule.append(
+                            {
+                                "job_id": job.job_id,
+                                "operation_index": task.operation_id,
+                                "machine_id": machine_id,
+                                "start_time": 0,
+                                "end_time": task.processing_times[
+                                    machine_id
+                                ],
+                            }
+                        )
+                return {
+                    "schedule": schedule,
+                    "objectives": {"makespan": 0},
+                }
+
+        current_manager = [None]
+        original_get_hls = SimulationManager._get_hls_scheduler
+
+        def get_fake_hls(self):
+            current_manager[0] = self
+            return FakeHlsScheduler()
+
+        with (
+            patch.object(
+                SimulationManager,
+                "detection_data_for_process",
+                new=lambda self, process_id=1:
+                FakeDetectionProvider(process_id),
+            ),
+            patch.object(
+                SimulationManager,
+                "_get_hls_scheduler",
+                new=get_fake_hls,
+            ),
+        ):
+            result = runner.run(config)
+
+        anomaly_calls = [
+            call
+            for call in result["closed_loop"]["reoptimization_calls"]
+            if call.get("phase") == "anomaly"
+        ]
+        self.assertTrue(anomaly_calls)
+        selection = anomaly_calls[0].get("candidate_selection")
+        self.assertIsNotNone(selection)
+        self.assertEqual(selection["selected"], "model")
+        self.assertEqual(
+            selection["selection_metric"],
+            "configured_model",
+        )
+        self.assertIsNone(selection["greedy_estimate"])
+        self.assertEqual(
+            selection["selected_estimate"],
+            selection["model_estimate"],
+        )
+        self.assertTrue(hls_requests)
+        request_text = json.dumps(
+            hls_requests[0],
+            ensure_ascii=False,
+        ).lower()
+        self.assertNotIn("anomaly", request_text)
+        self.assertNotIn("fault_event", request_text)
+        self.assertNotIn("disposal_method", request_text)
 
     def test_merged_instance_contains_all_process_operations(self):
         task = SimpleNamespace(
@@ -665,6 +1177,52 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(raw_text.splitlines()[0], "1 2 0")
         self.assertIn("1 2 1 4 2 6", raw_text)
         self.assertIn("1 2 1 2 2 3", additional_text)
+        self.assertIn("1 0 21 1 2", delivery_text)
+
+    def test_merged_reoptimization_instance_excludes_completed_operations(
+        self,
+    ):
+        completed = SimpleNamespace(
+            eligible_machines=(0,),
+            processing_times={0: 3},
+            processing_energies={0: 2},
+            operation_id=0,
+        )
+        pending = SimpleNamespace(
+            eligible_machines=(0, 1),
+            processing_times={0: 4, 1: 6},
+            processing_energies={0: 2, 1: 3},
+            operation_id=1,
+        )
+        job = SimpleNamespace(
+            operation_count=2,
+            tasks=[completed, pending],
+            is_canceled=False,
+            priority=1,
+            ready_time=0.4,
+            due_time=20.6,
+            earliness_cost=1.2,
+            tardiness_cost=2.4,
+        )
+        manager = SimpleNamespace(
+            simulator=SimpleNamespace(
+                jobs=[job],
+                machines=[object(), object()],
+                transport_time=[[0, 1], [1, 0]],
+                transport_energy=[[0, 2], [2, 0]],
+            )
+        )
+
+        raw_text, _, delivery_text = (
+            ManagementEfficiencyRunner._build_merged_instance(
+                manager,
+                schedule_jobs=[(job, [pending])],
+            )
+        )
+
+        self.assertEqual(raw_text.splitlines()[0], "1 2 0")
+        self.assertIn("1 2 1 4 2 6", raw_text)
+        self.assertNotIn("1 3", raw_text)
         self.assertIn("1 0 21 1 2", delivery_text)
 
     def test_preferred_initial_machine_is_used_by_stage_batch_scheduling(self):
@@ -951,6 +1509,8 @@ class ManagementEfficiencyTest(unittest.TestCase):
         manager.datasets_by_id = {"d1": {}, "d2": {}}
         manager.management_efficiency_runner = FakeRunner()
         manager.management_efficiency_progress_lock = threading.RLock()
+        manager.management_efficiency_artifact_lock = threading.RLock()
+        manager._management_efficiency_progress_last_write = 0.0
         manager.management_efficiency_progress = {
             "active": False,
             "started_at": None,
@@ -964,13 +1524,32 @@ class ManagementEfficiencyTest(unittest.TestCase):
             max_workers=2
         )
 
-        result = manager.run_management_efficiency_comparison(
-            {
-                "dataset_ids": ["d1", "d2"],
-                "scenario": {},
-                "closed_loop": {},
-            }
-        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager.management_efficiency_history_root = Path(temp_dir)
+            result = manager.run_management_efficiency_comparison(
+                {
+                    "dataset_ids": ["d1", "d2"],
+                    "scenario": {},
+                    "closed_loop": {},
+                }
+            )
+            artifact = result["artifact"]
+            latest_dir = Path(artifact["latest_dir"])
+            archive_dir = Path(artifact["archive_dir"])
+            self.assertTrue((latest_dir / "request.json").is_file())
+            self.assertTrue((latest_dir / "progress.json").is_file())
+            self.assertTrue((latest_dir / "result.json").is_file())
+            self.assertTrue((latest_dir / "summary.json").is_file())
+            self.assertTrue((archive_dir / "result.json").is_file())
+            persisted = json.loads(
+                (latest_dir / "result.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(
+                persisted["artifact"]["run_id"],
+                artifact["run_id"],
+            )
 
         self.assertTrue(result["success"])
         self.assertEqual(result["requested_datasets"], 2)
@@ -981,6 +1560,13 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(
             result["comparison"]["makespan_optimization_rate"],
             -5.0,
+        )
+        self.assertEqual(
+            result["comparison"]["makespan_optimization_target"],
+            30.0,
+        )
+        self.assertFalse(
+            result["comparison"]["makespan_target_met"],
         )
         self.assertEqual(result["progress"]["completed"], 2)
         self.assertEqual(result["progress"]["overall_progress"], 100.0)
@@ -1067,7 +1653,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             [1, 2, 3, 4],
         )
 
-    def test_hls_and_lns_use_model_test_default_options(self):
+    def test_hls_and_lns_use_management_config_options(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         for method, config_key in (
             ("HLS", "total_time_seconds"),
@@ -1148,7 +1734,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 if method == "HLS":
                     self.assertEqual(
                         initial_calls[0]["config"]["max_iter_count"],
-                        200,
+                        321,
                     )
                     self.assertEqual(
                         initial_calls[0]["config"]["seed"],
@@ -1157,7 +1743,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 else:
                     self.assertEqual(
                         initial_calls[0]["config"]["max_iters"],
-                        5000,
+                        777,
                     )
                     self.assertEqual(
                         initial_calls[0]["config"]["seed"],

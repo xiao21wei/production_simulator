@@ -12,6 +12,7 @@ import threading
 import time
 import traceback
 from dataclasses import asdict
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -109,9 +110,10 @@ LOCAL_INFERENCE_SPECS = {
         "supports_impact": False,
         "suite_parser": "hydraulic_json",
         "suite_timeout": 600,
+        "case_method": "all",
     },
     "welding": {
-        "root": PROJECT_ROOT / "焊装_本地推理",
+        "root": PROJECT_ROOT / "焊装_本地推理1",
         "label": "焊装异常检测",
         "max_case_id": 768,
         "default_case_id": 1,
@@ -121,7 +123,7 @@ LOCAL_INFERENCE_SPECS = {
         "supports_impact": True,
     },
     "coating": {
-        "root": PROJECT_ROOT / "涂装_本地推理",
+        "root": PROJECT_ROOT / "涂装_本地推理1",
         "label": "涂装异常检测",
         "max_case_id": 672,
         "default_case_id": 25,
@@ -131,7 +133,7 @@ LOCAL_INFERENCE_SPECS = {
         "supports_impact": True,
     },
     "final_assembly": {
-        "root": PROJECT_ROOT / "总装_本地推理",
+        "root": PROJECT_ROOT / "总装_本地推理1",
         "label": "总装异常检测",
         "max_case_id": 1000,
         "default_case_id": 98,
@@ -143,7 +145,11 @@ LOCAL_INFERENCE_SPECS = {
 }
 LOCAL_MODEL_METHOD_YEARS = {
     "ConvTimeNet": 2025,
+    "HDTCNet": 2025,
+    "ConvTran": 2023,
     "TabM": 2025,
+    "Trompt": 2023,
+    "FreConvNet": 2025,
     "PRISM": 2026,
 }
 
@@ -340,6 +346,8 @@ def run_local_inference_case(kind, case_id, mode="control", impact=None):
         command.extend(["--mode", normalized_mode])
     if normalized_impact is not None:
         command.extend(["--impact", normalized_impact])
+    if spec.get("case_method"):
+        command.extend(["--method", str(spec["case_method"])])
     try:
         completed = subprocess.run(
             command,
@@ -372,6 +380,11 @@ def run_local_inference_case(kind, case_id, mode="control", impact=None):
         ) from exc
     if str(kind) == "stamping":
         true_fault_types = result.get("true_fault_types") or []
+        if not result.get("true_label") and true_fault_types:
+            result["true_label"] = (
+                true_fault_types[0].get("code")
+                or true_fault_types[0].get("name")
+            )
         if not result.get("true_diagnosis"):
             result["true_diagnosis"] = "；".join(
                 item.get("name", item.get("code", ""))
@@ -1574,6 +1587,12 @@ class SimulationManager:
             if log_dir is not None
             else (self.config_path.parent / config["paths"]["log_dir"]).resolve()
         )
+        self.management_efficiency_history_root = (
+            self.log_dir / "management_efficiency"
+        )
+        self.management_efficiency_run_record = None
+        self.management_efficiency_artifact_lock = threading.RLock()
+        self._management_efficiency_progress_last_write = 0.0
         default_raw_path = (
             self.config_path.parent / config["paths"]["input_file"]
         ).resolve()
@@ -2547,6 +2566,261 @@ class SimulationManager:
             "results": results,
         }
 
+    @staticmethod
+    def _write_management_efficiency_json(path, payload):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(
+            f".{path.name}.{threading.get_ident()}.tmp"
+        )
+        temporary.write_text(
+            json.dumps(
+                payload,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+                default=str,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    def _start_management_efficiency_run(self, request, dataset_ids):
+        root = getattr(
+            self,
+            "management_efficiency_history_root",
+            None,
+        )
+        if root is None:
+            return None
+        run_id = datetime.now(timezone.utc).strftime(
+            "%Y%m%dT%H%M%S_%fZ"
+        )
+        run_dir = Path(root) / "runs" / run_id
+        latest_dir = Path(root) / "latest"
+        metadata = {
+            "run_id": run_id,
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "dataset_ids": list(dataset_ids),
+            "requested_datasets": len(dataset_ids),
+            "archive_dir": str(run_dir),
+            "latest_dir": str(latest_dir),
+        }
+        record = {
+            **metadata,
+            "run_dir": run_dir,
+            "latest_dir": latest_dir,
+            "request": dict(request),
+        }
+        self.management_efficiency_run_record = record
+        self._management_efficiency_progress_last_write = 0.0
+        self._write_management_efficiency_json(
+            run_dir / "request.json",
+            request,
+        )
+        self._write_management_efficiency_json(
+            run_dir / "run.json",
+            metadata,
+        )
+        self._write_management_efficiency_json(
+            latest_dir / "request.json",
+            request,
+        )
+        self._write_management_efficiency_json(
+            latest_dir / "run.json",
+            metadata,
+        )
+        return record
+
+    def _persist_management_efficiency_progress(self, force=False):
+        record = getattr(
+            self,
+            "management_efficiency_run_record",
+            None,
+        )
+        if record is None:
+            return
+        now = time.monotonic()
+        if (
+            not force
+            and now - self._management_efficiency_progress_last_write < 1.0
+        ):
+            return
+        progress = self.management_efficiency_progress_snapshot()
+        self._management_efficiency_progress_last_write = now
+        with getattr(
+            self,
+            "management_efficiency_artifact_lock",
+            threading.RLock(),
+        ):
+            self._write_management_efficiency_json(
+                record["run_dir"] / "progress.json",
+                progress,
+            )
+            self._write_management_efficiency_json(
+                record["latest_dir"] / "progress.json",
+                progress,
+            )
+
+    def _finish_management_efficiency_run(
+        self,
+        result=None,
+        error=None,
+    ):
+        record = getattr(
+            self,
+            "management_efficiency_run_record",
+            None,
+        )
+        if record is None:
+            return None
+        progress = self.management_efficiency_progress_snapshot()
+        finished_at = datetime.now(timezone.utc).isoformat()
+        succeeded = error is None
+        metadata = {
+            "run_id": record["run_id"],
+            "status": "completed" if succeeded else "failed",
+            "started_at": record["started_at"],
+            "finished_at": finished_at,
+            "dataset_ids": list(record["dataset_ids"]),
+            "requested_datasets": record["requested_datasets"],
+            "completed_datasets": progress.get("completed", 0),
+            "failed_datasets": progress.get("failed", 0),
+            "archive_dir": str(record["run_dir"]),
+            "latest_dir": str(record["latest_dir"]),
+            "error": error,
+        }
+        status = {
+            **metadata,
+            "progress": progress,
+        }
+        artifact = {
+            "archive_dir": str(record["run_dir"]),
+            "latest_dir": str(record["latest_dir"]),
+            "run_id": record["run_id"],
+        }
+        with getattr(
+            self,
+            "management_efficiency_artifact_lock",
+            threading.RLock(),
+        ):
+            self._write_management_efficiency_json(
+                record["run_dir"] / "progress.json",
+                progress,
+            )
+            self._write_management_efficiency_json(
+                record["run_dir"] / "run.json",
+                metadata,
+            )
+            self._write_management_efficiency_json(
+                record["latest_dir"] / "progress.json",
+                progress,
+            )
+            self._write_management_efficiency_json(
+                record["latest_dir"] / "run.json",
+                metadata,
+            )
+            self._write_management_efficiency_json(
+                record["latest_dir"] / "status.json",
+                status,
+            )
+            if result is not None:
+                persisted_result = {
+                    **result,
+                    "artifact": artifact,
+                }
+                self._write_management_efficiency_json(
+                    record["run_dir"] / "result.json",
+                    persisted_result,
+                )
+                self._write_management_efficiency_json(
+                    record["latest_dir"] / "result.json",
+                    persisted_result,
+                )
+                summary = self._management_efficiency_run_summary(
+                    persisted_result,
+                    progress,
+                    metadata,
+                )
+                self._write_management_efficiency_json(
+                    record["run_dir"] / "summary.json",
+                    summary,
+                )
+                self._write_management_efficiency_json(
+                    record["latest_dir"] / "summary.json",
+                    summary,
+                )
+        self.management_efficiency_run_record = None
+        return artifact
+
+    @staticmethod
+    def _management_efficiency_run_summary(
+        result,
+        progress,
+        metadata,
+    ):
+        dataset_summaries = []
+        for item in result.get("results", []):
+            manual = item.get("manual") or {}
+            closed = item.get("closed_loop") or {}
+            dataset_summaries.append(
+                {
+                    "dataset_id": item.get("dataset_id"),
+                    "success": item.get("success"),
+                    "error": item.get("error"),
+                    "anomaly_horizon": item.get("anomaly_horizon"),
+                    "baseline": item.get("baseline"),
+                    "manual_objectives": {
+                        key: manual.get(key)
+                        for key in (
+                            "makespan",
+                            "energy",
+                            "penalty",
+                        )
+                    },
+                    "closed_loop_objectives": {
+                        key: closed.get(key)
+                        for key in (
+                            "makespan",
+                            "energy",
+                            "penalty",
+                        )
+                    },
+                    "comparison": item.get("comparison"),
+                    "manual_reoptimization_count": manual.get(
+                        "reoptimization_count"
+                    ),
+                    "closed_loop_reoptimization_count": closed.get(
+                        "reoptimization_count"
+                    ),
+                    "manual_runtime_seconds": manual.get(
+                        "runtime_seconds"
+                    ),
+                    "closed_loop_runtime_seconds": closed.get(
+                        "runtime_seconds"
+                    ),
+                    "anomaly_cache_summary": item.get(
+                        "anomaly_cache_summary"
+                    ),
+                }
+            )
+        return {
+            **metadata,
+            "test_mode": result.get("test_mode"),
+            "comparison": result.get("comparison"),
+            "manual": result.get("manual"),
+            "closed_loop": result.get("closed_loop"),
+            "baseline": result.get("baseline"),
+            "dataset_count": result.get("dataset_count"),
+            "parallel_workers": result.get("parallel_workers"),
+            "elapsed_seconds": result.get("elapsed_seconds"),
+            "progress": progress,
+            "datasets": dataset_summaries,
+        }
+
     def _initialize_management_efficiency_progress(self, dataset_ids):
         now = time.time()
         with self.management_efficiency_progress_lock:
@@ -2583,6 +2857,7 @@ class SimulationManager:
         **updates,
     ):
         now = time.time()
+        status = updates.get("status")
         with self.management_efficiency_progress_lock:
             progress = self.management_efficiency_progress
             item = next(
@@ -2637,6 +2912,9 @@ class SimulationManager:
                 for entry in progress["datasets"]
             )
             progress["updated_at"] = now
+        self._persist_management_efficiency_progress(
+            force=status in {"completed", "failed"},
+        )
 
     def management_efficiency_progress_snapshot(self):
         with self.management_efficiency_progress_lock:
@@ -2708,6 +2986,14 @@ class SimulationManager:
         self._initialize_management_efficiency_progress(
             normalized_dataset_ids
         )
+        persisted_request = {
+            **dict(request),
+            "dataset_ids": list(normalized_dataset_ids),
+        }
+        self._start_management_efficiency_run(
+            persisted_request,
+            normalized_dataset_ids,
+        )
         tasks = [
             {
                 **dict(request),
@@ -2769,12 +3055,15 @@ class SimulationManager:
                 tasks,
                 run_instance,
             )
-        except Exception:
+        except Exception as exc:
             with self.management_efficiency_progress_lock:
                 self.management_efficiency_progress["active"] = False
                 self.management_efficiency_progress["updated_at"] = (
                     time.time()
                 )
+            self._finish_management_efficiency_run(
+                error=str(exc),
+            )
             raise
         with self.management_efficiency_progress_lock:
             self.management_efficiency_progress["active"] = False
@@ -2782,7 +3071,7 @@ class SimulationManager:
         aggregate = aggregate_comparison_results(results)
         completed = int(execution.get("completed_jobs", 0))
         failed = int(execution.get("failed_jobs", 0))
-        return {
+        response = {
             **aggregate,
             "success": completed > 0,
             "partial_failure": completed > 0 and failed > 0,
@@ -2809,6 +3098,16 @@ class SimulationManager:
             },
             "results": results,
         }
+        artifact = self._finish_management_efficiency_run(
+            result=response,
+            error=(
+                None
+                if completed > 0
+                else "No management efficiency dataset completed."
+            ),
+        )
+        response["artifact"] = artifact
+        return response
 
     def test_local_inference_model(
         self,

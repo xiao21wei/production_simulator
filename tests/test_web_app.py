@@ -30,6 +30,7 @@ from system.schedule import PlannedOperation
 from web_app import (
     DashboardState,
     SimulationManager,
+    LOCAL_INFERENCE_SPECS,
     annotate_local_model_method_years,
     create_dashboard_server,
     local_model_method_display_name,
@@ -48,12 +49,28 @@ class WebAppTest(unittest.TestCase):
             "ConvTimeNet（2025）",
         )
         self.assertEqual(
+            local_model_method_display_name("HDTCNet"),
+            "HDTCNet（2025）",
+        )
+        self.assertEqual(
             local_model_method_display_name("ConvTimeNet (2025)"),
             "ConvTimeNet（2025）",
         )
         self.assertEqual(
             local_model_method_display_name("TabM"),
             "TabM（2025）",
+        )
+        self.assertEqual(
+            local_model_method_display_name("ConvTran"),
+            "ConvTran（2023）",
+        )
+        self.assertEqual(
+            local_model_method_display_name("Trompt"),
+            "Trompt（2023）",
+        )
+        self.assertEqual(
+            local_model_method_display_name("FreConvNet"),
+            "FreConvNet（2025）",
         )
         self.assertEqual(
             local_model_method_display_name("PRISM"),
@@ -784,11 +801,11 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261207-method-year-labels",
+            "app.js?v=20261207-stamping-all-methods",
             html,
         )
         self.assertIn(
-            "styles.css?v=20261207-method-year-labels",
+            "styles.css?v=20261207-local-top5-results",
             html,
         )
         self.assertIn("冲压异常检测", html)
@@ -796,6 +813,21 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("焊装异常检测", html)
         self.assertIn("涂装异常检测", html)
         self.assertIn("总装异常检测", html)
+        self.assertIn(
+            "对比模型：ConvTimeNet（2025）/ "
+            "ConvTran（2023）/ LightGBM",
+            html,
+        )
+        self.assertIn(
+            "对比模型：TabM（2025）/ "
+            "Trompt（2023）/ Random Forest",
+            html,
+        )
+        self.assertIn(
+            "对比模型：ConvTran（2023）/ "
+            "FreConvNet（2025）/ SVM",
+            html,
+        )
         self.assertIn(
             'elements.monitorPage.classList.toggle("hidden", normalized !== "monitor");',
             javascript,
@@ -828,9 +860,10 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("nco: 2026,", javascript)
         self.assertIn("function modelTestMethodYear(method)", javascript)
         self.assertIn(
-            "function createModelTestMethodYearBadge(year)",
+            "text.textContent = year ? `${label}（${year}）` : label;",
             javascript,
         )
+        self.assertNotIn("model-method-year-badge", javascript)
         self.assertIn('"drl-lns",', javascript)
         self.assertIn("function isOurModelTestMethod(method)", javascript)
         self.assertIn(
@@ -856,6 +889,11 @@ class WebAppTest(unittest.TestCase):
             "ourMethodFlags[index]",
             javascript,
         )
+        self.assertIn("function renderLocalInferenceResult", javascript)
+        self.assertIn("topCandidates", javascript)
+        self.assertIn("local-inference-top5-list", javascript)
+        self.assertIn('"模型 Top-5 诊断结果"', javascript)
+        self.assertIn('"Top-5 命中"', javascript)
         self.assertEqual(html.count('class="our-method-badge"'), 4)
         self.assertEqual(
             html.count('class="our-method-badge">自研方法</span>'),
@@ -887,10 +925,9 @@ class WebAppTest(unittest.TestCase):
             ".model-test-readonly-field .local-model-method-name",
             stylesheet,
         )
-        self.assertIn(
-            "#model-test-page .model-method-year-badge",
-            stylesheet,
-        )
+        self.assertIn(".local-inference-top5-item", stylesheet)
+        self.assertIn(".local-inference-top5-rank", stylesheet)
+        self.assertNotIn("model-method-year-badge", stylesheet)
         self.assertIn(
             "#model-test-page .local-inference-parameters {",
             stylesheet,
@@ -912,10 +949,7 @@ class WebAppTest(unittest.TestCase):
             ".model-test-readonly-field .local-model-method-name",
             light_theme,
         )
-        self.assertIn(
-            "#model-test-page .model-method-year-badge",
-            light_theme,
-        )
+        self.assertNotIn("model-method-year-badge", light_theme)
         self.assertIn("appendModelTestSummarySection", javascript)
         self.assertIn('"测试概览"', javascript)
         self.assertIn('"模型指标"', javascript)
@@ -943,7 +977,7 @@ class WebAppTest(unittest.TestCase):
             javascript,
         )
         self.assertIn(
-            "theme-light.css?v=20261207-method-year-labels",
+            "theme-light.css?v=20261207-local-top5-results",
             html,
         )
         self.assertIn(
@@ -2340,6 +2374,17 @@ class WebAppTest(unittest.TestCase):
         self.assertIsNone(manager.simulator)
 
     def test_local_inference_case_runs_packaged_predict_script(self):
+        missing_scripts = []
+        for kind in ("motor", "screw", "stamping"):
+            spec = LOCAL_INFERENCE_SPECS[kind]
+            script = spec["root"] / spec["predict_script"]
+            if not script.is_file():
+                missing_scripts.append(str(script))
+        if missing_scripts:
+            self.skipTest(
+                "Legacy packaged model scripts are unavailable: "
+                + ", ".join(missing_scripts)
+            )
         calls = []
 
         def fake_run(command, **kwargs):
@@ -2405,6 +2450,121 @@ class WebAppTest(unittest.TestCase):
             )
         )
 
+    def test_new_local_inference_roots_are_used_for_cases_and_suites(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if "--id" in command:
+                payload = {
+                    "id": int(command[command.index("--id") + 1]),
+                    "predictions": [],
+                }
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(payload, ensure_ascii=False),
+                    stderr="",
+                )
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "MotorFusionNet: Top-1 656/768 (85.42%) | "
+                    "Top-5 737/768 (95.96%) | 两项达标"
+                ),
+                stderr="",
+            )
+
+        expected_roots = {
+            "welding": "焊装_本地推理1",
+            "coating": "涂装_本地推理1",
+            "final_assembly": "总装_本地推理1",
+        }
+        with patch("web_app.subprocess.run", side_effect=fake_run):
+            for kind in expected_roots:
+                case_result = run_local_inference_case(
+                    kind,
+                    LOCAL_INFERENCE_SPECS[kind]["default_case_id"],
+                    mode="model",
+                )
+                self.assertEqual(case_result["test_type"], kind)
+                result = run_local_inference_suite(kind)
+                self.assertEqual(result["test_type"], f"{kind}_suite")
+
+        for index, (kind, directory) in enumerate(expected_roots.items()):
+            case_command, case_kwargs = calls[index * 2]
+            suite_command, suite_kwargs = calls[index * 2 + 1]
+            self.assertTrue(
+                case_command[1].endswith(f"{directory}/run_predict.py")
+            )
+            self.assertEqual(Path(case_kwargs["cwd"]).name, directory)
+            self.assertTrue(
+                suite_command[1].endswith(f"{directory}/run_test.py")
+            )
+            self.assertEqual(Path(suite_kwargs["cwd"]).name, directory)
+
+    def test_stamping_case_runs_all_delivery_methods(self):
+        spec = LOCAL_INFERENCE_SPECS["stamping"]
+        script = spec["root"] / spec["predict_script"]
+        if not script.is_file():
+            self.skipTest("Stamping model package is unavailable")
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            top_k = [
+                {
+                    "code": "cooler_3",
+                    "name": "冷却器接近完全失效（3%）",
+                    "score": 0.9 - index * 0.1,
+                }
+                for index in range(5)
+            ]
+            payload = {
+                "true_fault_types": [{
+                    "code": "cooler_3",
+                    "name": "冷却器接近完全失效（3%）",
+                }],
+                "predictions": [
+                    {
+                        "model_name": name,
+                        "fault_type_top1": "cooler_3",
+                        "top_k": top_k,
+                    }
+                    for name in (
+                        "HPF",
+                        "Random Forest",
+                        "ConvTimeNet (2025)",
+                        "HDTCNet (2025)",
+                    )
+                ],
+            }
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(payload, ensure_ascii=False),
+                stderr="",
+            )
+
+        with patch("web_app.subprocess.run", side_effect=fake_run):
+            result = run_local_inference_case("stamping", 1)
+
+        command = calls[0][0]
+        self.assertIn("--method", command)
+        self.assertEqual(command[command.index("--method") + 1], "all")
+        self.assertEqual(result["result"]["true_label"], "cooler_3")
+        self.assertEqual(len(result["result"]["predictions"]), 4)
+        self.assertEqual(
+            [
+                item["model_display_name"]
+                for item in result["result"]["predictions"]
+            ],
+            [
+                "HPF",
+                "Random Forest",
+                "ConvTimeNet（2025）",
+                "HDTCNet（2025）",
+            ],
+        )
+
     def test_local_inference_suite_parses_full_test_metrics(self):
         completed = SimpleNamespace(
             returncode=0,
@@ -2418,10 +2578,10 @@ class WebAppTest(unittest.TestCase):
             stderr="",
         )
         with patch("web_app.subprocess.run", return_value=completed) as run:
-            result = run_local_inference_suite("motor")
+            result = run_local_inference_suite("welding")
 
         metrics = result["result"]["methods"]
-        self.assertEqual(result["test_type"], "motor_suite")
+        self.assertEqual(result["test_type"], "welding_suite")
         self.assertEqual(result["result"]["sample_count"], 768)
         self.assertEqual(len(metrics), 2)
         self.assertEqual(metrics[0]["name"], "Model-A")
@@ -2430,7 +2590,7 @@ class WebAppTest(unittest.TestCase):
         self.assertTrue(metrics[1]["passed"])
         self.assertTrue(
             run.call_args.args[0][1].endswith(
-                "电机_本地推理/app/run_test.py"
+                "焊装_本地推理1/run_test.py"
             )
         )
 

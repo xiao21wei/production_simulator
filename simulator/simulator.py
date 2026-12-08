@@ -87,6 +87,7 @@ class Simulator:
         self.resume_event.set()
         self.stop_event = threading.Event()
         self.machine_recovery_reoptimizer = None
+        self.management_ignore_material_constraints = False
         self.pending_event_timestamp = None
         self.curr_event_id = -1
         self.curr_time = 0
@@ -2595,14 +2596,6 @@ class Simulator:
                     release_time,
                 )
             )
-            if (
-                respect_ready_not_before
-                and task.ready_not_before is not None
-            ):
-                release_time = max(
-                    release_time,
-                    float(task.ready_not_before),
-                )
             start_time = max(release_time, machine.ready_time)
             end_time = (
                 start_time
@@ -2882,6 +2875,7 @@ class Simulator:
         preserve_unavailable_assignments=False,
         respect_ready_not_before=False,
         defer_unavailable=True,
+        priority_times=None,
     ):
         """
         使用外部模型给出的机器分配重建未加工工序队列。
@@ -3194,21 +3188,33 @@ class Simulator:
                     release_time,
                     float(next_task.ready_not_before),
                 )
+            release_estimate = self._reoptimizationReleaseEstimate(
+                job.job_id,
+                next_operation_id,
+                assignments[
+                    (job.job_id, next_operation_id)
+                ],
+                release_time,
+                old_transport_states[
+                    (job.job_id, next_operation_id)
+                ],
+                now,
+            )
+            queue_priority = (
+                float(
+                    priority_times.get(
+                        (job.job_id, next_operation_id),
+                        release_estimate,
+                    )
+                )
+                if priority_times is not None
+                else release_estimate
+            )
             heapq.heappush(
                 operation_queue,
                 (
-                    self._reoptimizationReleaseEstimate(
-                        job.job_id,
-                        next_operation_id,
-                        assignments[
-                            (job.job_id, next_operation_id)
-                        ],
-                        release_time,
-                        old_transport_states[
-                            (job.job_id, next_operation_id)
-                        ],
-                        now,
-                    ),
+                    queue_priority,
+                    release_estimate,
                     0,
                     job.job_id,
                     next_operation_id,
@@ -3269,6 +3275,7 @@ class Simulator:
         while operation_queue:
             (
                 _queue_release_time,
+                _queue_ready_estimate,
                 _,
                 job_id,
                 operation_id,
@@ -3695,9 +3702,20 @@ class Simulator:
                         next_release_time,
                         float(next_task.ready_not_before),
                     )
+                queue_priority = (
+                    float(
+                        priority_times.get(
+                            (job_id, next_operation_id),
+                            next_release_time,
+                        )
+                    )
+                    if priority_times is not None
+                    else next_release_time
+                )
                 heapq.heappush(
                     operation_queue,
                     (
+                        queue_priority,
                         next_release_time,
                         0,
                         job_id,
@@ -5356,6 +5374,8 @@ class Simulator:
 
     def _operationMaterialRequirements(self, job_id, operation_id):
         """Return direct material demand for one operation."""
+        if self.management_ignore_material_constraints:
+            return {}
         job = self.jobs[job_id]
         task = job.tasks[operation_id]
         if task.material_consumption:

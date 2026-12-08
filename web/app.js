@@ -80,7 +80,11 @@ const OUR_MODEL_TEST_METHOD_BADGE = "自研方法";
 
 const MODEL_METHOD_YEARS = {
   ConvTimeNet: 2025,
+  HDTCNet: 2025,
+  ConvTran: 2023,
   TabM: 2025,
+  Trompt: 2023,
+  FreConvNet: 2025,
   PRISM: 2026,
 };
 
@@ -995,8 +999,15 @@ function resetModelTestResult() {
 function createModelTestSummaryCard(item) {
   const card = document.createElement("article");
   card.className = "model-test-summary-card";
-  if (Array.isArray(item.metrics)) {
+  const hasStructuredContent = (
+    Array.isArray(item.metrics)
+    || Array.isArray(item.topCandidates)
+  );
+  if (hasStructuredContent) {
     card.classList.add("model-test-summary-card-structured");
+  }
+  if (item.className) {
+    card.classList.add(item.className);
   }
   if (item.status?.tone) {
     card.dataset.tone = item.status.tone;
@@ -1010,6 +1021,49 @@ function createModelTestSummaryCard(item) {
   card.append(label);
   if (item.badge) {
     card.append(createOurMethodBadge(item.badge));
+  }
+  if (Array.isArray(item.topCandidates)) {
+    const candidateList = document.createElement("div");
+    candidateList.className = "local-inference-top5-list";
+    for (const candidate of item.topCandidates) {
+      const row = document.createElement("div");
+      row.className = "local-inference-top5-item";
+      row.classList.toggle("is-top1", candidate.rank === 1);
+      row.classList.toggle("is-true", candidate.isTrueLabel);
+      const score = Number(candidate.score);
+      row.style.setProperty(
+        "--score",
+        `${Number.isFinite(score)
+          ? Math.max(0, Math.min(100, score * 100))
+          : 0}%`,
+      );
+      const rank = document.createElement("span");
+      rank.className = "local-inference-top5-rank";
+      rank.textContent = String(candidate.rank);
+      const copy = document.createElement("span");
+      copy.className = "local-inference-top5-copy";
+      const diagnosis = document.createElement("strong");
+      diagnosis.className = "local-inference-top5-diagnosis";
+      diagnosis.textContent = candidate.diagnosis || "--";
+      copy.append(diagnosis);
+      if (
+        candidate.label
+        && candidate.label !== candidate.diagnosis
+      ) {
+        const code = document.createElement("small");
+        code.className = "local-inference-top5-code";
+        code.textContent = candidate.label;
+        copy.append(code);
+      }
+      const probability = document.createElement("span");
+      probability.className = "local-inference-top5-score";
+      probability.textContent = Number.isFinite(score)
+        ? `${(score * 100).toFixed(2)}%`
+        : "--";
+      row.append(rank, copy, probability);
+      candidateList.append(row);
+    }
+    card.append(candidateList);
   }
   if (Array.isArray(item.metrics)) {
     const metricList = document.createElement("div");
@@ -1025,18 +1079,20 @@ function createModelTestSummaryCard(item) {
       metricList.append(row);
     }
     card.append(metricList);
-    if (item.status) {
-      const status = document.createElement("span");
-      status.className =
-        `model-test-summary-status ${item.status.tone || "neutral"}`;
-      status.textContent = item.status.text;
-      card.append(status);
-    }
   } else {
-    const value = document.createElement("strong");
-    value.className = "model-test-summary-card-value";
-    value.textContent = item.value;
-    card.append(value);
+    if (!Array.isArray(item.topCandidates)) {
+      const value = document.createElement("strong");
+      value.className = "model-test-summary-card-value";
+      value.textContent = item.value;
+      card.append(value);
+    }
+  }
+  if (item.status) {
+    const status = document.createElement("span");
+    status.className =
+      `model-test-summary-status ${item.status.tone || "neutral"}`;
+    status.textContent = item.status.text;
+    card.append(status);
   }
   return card;
 }
@@ -1060,8 +1116,15 @@ function renderModelTestSummary(items) {
   elements.modelTestSummary.replaceChildren();
   const modelItems = items.filter((item) => item.status);
   const overviewItems = items.filter((item) => !item.status);
+  const showingTopCandidates = items.some(
+    (item) => Array.isArray(item.topCandidates),
+  );
   const splitLayout = modelItems.length > 0 && overviewItems.length > 0;
   elements.modelTestSummary.classList.toggle("split-layout", splitLayout);
+  elements.modelTestSummary.classList.toggle(
+    "top5-layout",
+    showingTopCandidates,
+  );
   if (splitLayout) {
     elements.modelTestSummary.append(
       appendModelTestSummarySection(
@@ -1070,7 +1133,7 @@ function renderModelTestSummary(items) {
         "overview",
       ),
       appendModelTestSummarySection(
-        "模型指标",
+        showingTopCandidates ? "模型 Top-5 诊断结果" : "模型指标",
         modelItems,
         "model-results",
       ),
@@ -4431,7 +4494,7 @@ function renderManagementComparison(result) {
     : "";
   const items = [
     [
-      `${averagePrefix}完工时间优化率`,
+      `${averagePrefix}完工时间优化率（目标 ≥30%）`,
       comparison.makespan_optimization_rate,
       false,
       true,
@@ -5202,7 +5265,12 @@ async function runManagementEfficiencyComparison() {
     renderManagementCallDetails(result);
     setManagementEfficiencyStatus(
       `对比完成 · ${result.completed_datasets}/${result.requested_datasets}`
-        + ` · 并行 ${result.parallel_workers}`,
+        + ` · 并行 ${result.parallel_workers}`
+        + (
+          result.comparison?.makespan_target_met
+            ? " · 完工目标达成"
+            : " · 完工目标未达"
+        ),
       result.partial_failure ? "failed" : "finished",
     );
   } catch (error) {
@@ -5385,13 +5453,6 @@ function createOurMethodBadge(text = OUR_MODEL_TEST_METHOD_BADGE) {
   return badge;
 }
 
-function createModelTestMethodYearBadge(year) {
-  const badge = document.createElement("span");
-  badge.className = "model-method-year-badge";
-  badge.textContent = String(year);
-  return badge;
-}
-
 function markOurMethodElement(element, method) {
   const isOurMethod = isOurModelTestMethod(method);
   element.classList.toggle("our-method-highlight", isOurMethod);
@@ -5401,12 +5462,8 @@ function markOurMethodElement(element, method) {
 function appendModelTestMethodLabel(container, method) {
   const methodLabel = document.createElement("span");
   methodLabel.className = "model-method-label";
-  methodLabel.textContent = modelTestMethodBaseDisplayName(method);
+  methodLabel.textContent = modelTestMethodDisplayName(method);
   container.append(methodLabel);
-  const year = modelTestMethodYear(method);
-  if (year) {
-    container.append(createModelTestMethodYearBadge(year));
-  }
   markOurMethodElement(container, method);
   if (isOurModelTestMethod(method)) {
     container.append(createOurMethodBadge());
@@ -5479,14 +5536,11 @@ function renderCheckboxOptions(container, options, selectedValues = []) {
     checkbox.checked = selectedSet.has(String(value));
     const text = document.createElement("span");
     text.className = "model-method-option-label";
-    text.textContent = label;
-    const isOurMethod = isOurModelTestMethod(value);
     const year = modelTestMethodYear(value);
+    text.textContent = year ? `${label}（${year}）` : label;
+    const isOurMethod = isOurModelTestMethod(value);
     option.classList.toggle("our-method-option", isOurMethod);
     option.append(checkbox, text);
-    if (year) {
-      option.append(createModelTestMethodYearBadge(year));
-    }
     if (isOurMethod) {
       option.append(createOurMethodBadge());
     }
@@ -5782,6 +5836,11 @@ function renderLocalInferenceResult(payload) {
     : [];
   const first = predictions[0] || {};
   const control = first.control || {};
+  const trueLabel = String(
+    result.true_label
+    || first.true_label
+    || ""
+  ).trim();
   const items = [
     { label: "测试样本", value: `#${reportCaseId(payload)}` },
     {
@@ -5799,12 +5858,70 @@ function renderLocalInferenceResult(payload) {
   ];
   for (const prediction of predictions) {
     const probability = Number(prediction.score);
+    const topCandidates = (
+      Array.isArray(prediction.top_k)
+        ? prediction.top_k
+        : []
+    )
+      .slice(0, 5)
+      .map((candidate, index) => ({
+        rank: Number(candidate.rank) || index + 1,
+        label: String(
+          candidate.label
+          || candidate.code
+          || ""
+        ).trim(),
+        diagnosis: candidate.diagnosis
+          || candidate.name
+          || candidate.label
+          || "--",
+        score: Number(candidate.score),
+        isTrueLabel: (
+          trueLabel
+          && String(
+            candidate.label
+            || candidate.code
+            || ""
+          ).trim() === trueLabel
+        ),
+      }))
+      .sort((left, right) => left.rank - right.rank);
+    if (topCandidates.length === 0) {
+      topCandidates.push({
+        rank: 1,
+        label: String(prediction.label || ""),
+        diagnosis: prediction.diagnosis || prediction.label || "--",
+        score: probability,
+        isTrueLabel: trueLabel
+          && String(prediction.label || "") === trueLabel,
+      });
+    }
+    const top1Hit = Boolean(
+      trueLabel
+      && topCandidates.some(
+        (candidate) => candidate.rank === 1 && candidate.isTrueLabel,
+      )
+    );
+    const top5Hit = Boolean(
+      trueLabel
+      && topCandidates.some((candidate) => candidate.isTrueLabel)
+    );
     items.push({
       label: modelMethodDisplayName(
         prediction.model_display_name
         || prediction.model_name
         || "本地模型",
       ),
+      className: "local-inference-top5-card",
+      topCandidates,
+      ...(trueLabel ? {
+        status: {
+          text: top5Hit
+            ? (top1Hit ? "Top-1 命中" : "Top-5 命中")
+            : "Top-5 未命中",
+          tone: top5Hit ? "passed" : "failed",
+        },
+      } : {}),
       value: `${prediction.diagnosis || prediction.label || "--"} · `
         + `${Number.isFinite(probability)
           ? `${(probability * 100).toFixed(2)}%`
