@@ -442,9 +442,6 @@ const elements = {
   managementDatasetDialogCount: document.querySelector(
     "#management-dataset-dialog-count"
   ),
-  managementInitialScheduleStrategy: document.querySelector(
-    "#management-initial-schedule-strategy"
-  ),
   managementEfficiencyStatus: document.querySelector(
     "#management-efficiency-status"
   ),
@@ -4296,7 +4293,7 @@ function readManagementComparisonConfig() {
     anomaly_seed: Number(elements.managementAnomalySeed.value || 42),
     test_mode:
       elements.managementTestMode.value || "event_driven",
-    initial_schedule_strategy: "merged",
+    initial_schedule_strategy: "split",
     max_simulation_time: 5000,
     scenario: {
       order_anomaly: {
@@ -4337,19 +4334,31 @@ function readManagementComparisonConfig() {
     method_options: {
       HLS: {
         seed: 2,
-        total_time_seconds: 60,
-        search_mode: 0.75,
-        random_strategy: 0.3,
+        total_time_seconds: 30,
+        search_mode: 0.85,
+        random_strategy: 0.15,
         max_repeat_count: 100000,
-        max_iter_count: 200,
-        population_size: 96,
-        tabu_length: 60,
+        max_iter_count: 400,
+        population_size: 160,
+        tabu_length: 100,
+        processing_time_factor: 1.1,
       },
       LNS: {
         seed: 42,
-        timeout: 60,
+        timeout: 30,
         num_samples: 1,
         max_iters: 5000,
+        lns_options: {
+          weights: {
+            makespan: 100.0,
+            energy: 0.01,
+            penalty: 0.01,
+          },
+          polish: true,
+          intensification_passes: 10,
+          intensification_max_targets: 30,
+          no_improve_restart: 20,
+        },
       },
     },
   };
@@ -4371,8 +4380,6 @@ function applyManagementConfig(config) {
   const scenario = config.scenario || {};
   const order = scenario.order_anomaly || {};
   const randomAnomaly = config.random_anomaly || {};
-  elements.managementInitialScheduleStrategy.value =
-    config.initial_schedule_strategy || "merged";
   elements.managementAnomalySeed.value =
     config.anomaly_seed ?? 42;
   elements.managementTestMode.value =
@@ -4473,6 +4480,24 @@ function renderManagementKpis(container, result) {
     ["完成作业", `${result.finished_jobs} / ${result.total_jobs}`],
     ["取消作业", result.canceled_jobs],
     ["重调度次数", result.reoptimization_count],
+    ...(
+      result.manual_workflow
+        ? [
+            [
+              "人工事件单 / 作废",
+              `${result.manual_workflow.episode_count ?? 0} / ${result.manual_workflow.obsolete_count ?? 0}`,
+            ],
+            [
+              "平均决策时延",
+              `${formatManagementMetric(result.manual_workflow.avg_decision_delay, 1)} min`,
+            ],
+            [
+              "人工排队等待",
+              `${formatManagementMetric(result.manual_workflow.avg_queue_wait, 1)} min`,
+            ],
+          ]
+        : []
+    ),
   ];
   for (const [label, value] of items) {
     const card = document.createElement("div");

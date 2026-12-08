@@ -33,6 +33,9 @@ EVENT_QUEUE_PRIORITIES = {
     OrderCancelEvent: 1,
     MachineAnomalyEvent: 1,
     JobSubmitEvent: 1,
+    ManualPhaseStartEvent: 1,
+    ManualPhaseFinishEvent: 1,
+    ManualCommandApplyEvent: 1,
     JobStartEvent: 2,
     TransportFinishEvent: 3,
     MachineRecoveryEvent: 3,
@@ -43,6 +46,7 @@ EVENT_QUEUE_PRIORITIES = {
     ProcessStageFinishEvent: 6,
     ProcessStageBatchScheduleEvent: 7,
     JobFinishEvent: 8,
+    ManualFeedbackFinishEvent: 8,
 }
 PROCESS_INTERSTAGE_TIME = {
     2: 2,
@@ -108,6 +112,9 @@ class Simulator:
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
         self.pending_material_recoveries = {}
+        self.manual_control_workflow = None
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
         self.scheduled_operations = []
         self.completed_operations = set()
 
@@ -561,6 +568,8 @@ class Simulator:
         self.deferred_process_stage_tasks = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
 
     def init(
@@ -677,6 +686,8 @@ class Simulator:
         self.deferred_process_stage_tasks = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
+        self.pending_manual_order_jobs = set()
+        self.pending_manual_material_shortages = set()
 
         # 初始 ScheduleEvent 从 job_queue 获取作业，生成完整机器队列
         self.handleScheduleEvent(ScheduleEvent(self.newEventId(), 0))
@@ -830,10 +841,15 @@ class Simulator:
                 self.pending_event_timestamp = None
 
     def _recoverUnscheduledOperations(self):
+        if (
+            self.manual_control_workflow is not None
+            and self.manual_control_workflow.has_pending_commands()
+        ):
+            return False
         unfinished = [
             task
             for job in self.jobs
-            if not job.is_canceled
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
             for task in job.tasks
             if task.status in {"pending", "scheduled", "processing"}
         ]
@@ -859,7 +875,8 @@ class Simulator:
         )
         return bool(self.event_queue)
 
-    def _validateSimulationCompletion(self):
+    def collectCompletionDiagnostics(self):
+        """Inspect unfinished work without changing jobs, queues or schedules."""
         unfinished = [
             {
                 "job_id": job.job_id,
@@ -868,10 +885,28 @@ class Simulator:
                 "machine_id": task.assigned_machine,
             }
             for job in self.jobs
+            if not job.is_canceled
             for task in job.tasks
-            if task.status in {"pending", "scheduled", "processing"}
+            if task.status not in {"completed", "finished", "canceled"}
         ]
-        if not unfinished:
+        canceled_job_ids = {
+            job.job_id for job in self.jobs if job.is_canceled
+        }
+        pending_manual_order_jobs = sorted(
+            job_id for job_id in self.pending_manual_order_jobs
+            if job_id not in canceled_job_ids
+        )
+        return {
+            "incomplete_operations": unfinished,
+            "incomplete_count": len(unfinished),
+            "pending_manual_order_jobs": pending_manual_order_jobs,
+        }
+
+    def _validateSimulationCompletion(self):
+        diagnostics = self.collectCompletionDiagnostics()
+        unfinished = diagnostics["incomplete_operations"]
+        pending_manual_order_jobs = diagnostics["pending_manual_order_jobs"]
+        if not unfinished and not pending_manual_order_jobs:
             return
         preview = ", ".join(
             f"{item['job_id']}-{item['operation_id']}"
@@ -880,7 +915,8 @@ class Simulator:
         )
         raise RuntimeError(
             "Simulation event queue is empty but unfinished operations "
-            f"remain: count={len(unfinished)}, operations={preview}."
+            f"remain: count={len(unfinished)}, operations={preview}, "
+            f"pending_manual_order_jobs={pending_manual_order_jobs}."
         )
 
     def printEvent(self, event):
@@ -1651,7 +1687,8 @@ class Simulator:
             machine.anomaly_started_at = now
             machine.recovery_time = recovery_time
             machine.performance_factor = 1.0
-            self.deferUnavailableTasks(current_time=now)
+            if self.manual_control_workflow is None:
+                self.deferUnavailableTasks(current_time=now)
         else:
             machine.machine_status = "repairing"
             machine.anomaly_type = anomaly.value
@@ -1676,9 +1713,16 @@ class Simulator:
             MachineAnomalyDisposal.WAIT,
             MachineAnomalyDisposal.MIGRATE,
         }:
+            defer_manual_migrate = (
+                disposal == MachineAnomalyDisposal.MIGRATE
+                and self.manual_control_workflow is not None
+            )
             for task in current_tasks:
                 target_machine = machine_id
-                if disposal == MachineAnomalyDisposal.MIGRATE:
+                if (
+                    disposal == MachineAnomalyDisposal.MIGRATE
+                    and not defer_manual_migrate
+                ):
                     candidates = [
                         candidate
                         for candidate in task.eligible_machines
@@ -1711,15 +1755,30 @@ class Simulator:
                 affected_item.update(
                     {
                         "action": (
-                            "moved"
-                            if target_machine != machine_id
-                            else "delayed"
+                            "pending_manual_migrate"
+                            if defer_manual_migrate
+                            else (
+                                "moved"
+                                if target_machine != machine_id
+                                else "delayed"
+                            )
                         ),
                         "original_machine": machine_id,
                         "target_machine": target_machine,
                         "ready_not_before": recovery_time,
                         "delay": float(recovery_time - now),
                     }
+                )
+        elif disposal == MachineAnomalyDisposal.REOPTIMIZE and (
+            self.manual_control_workflow is not None
+        ):
+            for task in current_tasks:
+                self._requeueInterruptedTask(
+                    task,
+                    machine_id,
+                    machine_id,
+                    now,
+                    recovery_time,
                 )
 
         self.addEvent(
@@ -1750,6 +1809,9 @@ class Simulator:
                 else 1.0
             ),
             "affected_operations": affected,
+            "interrupted_task_keys": [
+                [task.job_id, task.operation_id] for task in current_tasks
+            ],
             "requires_reoptimization": (
                 disposal == MachineAnomalyDisposal.REOPTIMIZE
             ),
@@ -1770,7 +1832,10 @@ class Simulator:
         }
         deferred = []
         for job in self.jobs:
-            if job.is_canceled:
+            if (
+                job.is_canceled
+                or job.job_id in self.pending_manual_order_jobs
+            ):
                 continue
             for task in job.tasks:
                 key = (job.job_id, task.operation_id)
@@ -2146,32 +2211,76 @@ class Simulator:
         machine.anomaly_started_at = None
         machine.recovery_time = None
         machine.performance_factor = 1.0
-        self._enqueueDeferredAnomalyTasks(
-            event.machine_id,
-            event.timestamp,
+        released_tasks = self._releaseDeferredTasksForMachine(
+            event.machine_id, event.timestamp,
         )
-
-        released_tasks = [
-            task
-            for job in self.jobs
-            for task in job.tasks
-            if (
-                task.status == "scheduled"
-                and task.ready_not_before is not None
-                and task.ready_not_before <= event.timestamp + 1e-9
+        recovery_reoptimization = None
+        event_disposal = getattr(event, "disposal_method", None)
+        should_reoptimize = (
+            event_disposal == MachineAnomalyDisposal.REOPTIMIZE.value
+            or (
+                event_disposal is None
+                and event.anomaly_type
+                == MachineAnomalyType.LONG_FAILURE.value
             )
-        ]
-        for task in released_tasks:
-            task.ready_not_before = None
-        for machine_id in {
-            task.assigned_machine
-            for task in released_tasks
-            if task.assigned_machine is not None
-        } | {event.machine_id}:
-            self._startReadyOperationIfPossible(
-                machine_id,
+        )
+        if self.manual_control_workflow is not None:
+            self.manual_control_workflow.on_machine_recovery(
+                self,
+                event.machine_id,
+                event.timestamp,
+                event.anomaly_type,
+                event_disposal,
+                trigger_event_id=int(event.id),
+            )
+        elif should_reoptimize and self.machine_recovery_reoptimizer is not None:
+            recovery_reoptimization = self.machine_recovery_reoptimizer(
+                event.machine_id,
                 event.timestamp,
             )
+        callback_applied = (
+            recovery_reoptimization is not None
+            and not (
+                isinstance(recovery_reoptimization, dict)
+                and recovery_reoptimization.get("applied") is False
+            )
+            and not (
+                isinstance(recovery_reoptimization, dict)
+                and isinstance(recovery_reoptimization.get("reoptimization"), dict)
+                and recovery_reoptimization["reoptimization"].get("applied") is False
+            )
+        )
+        should_rebuild = (
+            callback_applied
+            or (
+                self.manual_control_workflow is None
+                and should_reoptimize
+                and self.machine_recovery_reoptimizer is not None
+            )
+            or bool(released_tasks)
+        )
+        if should_rebuild and not callback_applied:
+            self._rebuildRecoveryPlan(event.timestamp)
+        elif not should_rebuild:
+            ready_tasks = [
+                task
+                for job in self.jobs
+                for task in job.tasks
+                if (
+                    task.status == "scheduled"
+                    and task.ready_not_before is not None
+                    and task.ready_not_before <= event.timestamp + 1e-9
+                )
+            ]
+            for task in ready_tasks:
+                task.ready_not_before = None
+            for machine_id in {
+                task.assigned_machine
+                for task in ready_tasks
+                if task.assigned_machine is not None
+            } | {event.machine_id}:
+                self._startReadyOperationIfPossible(machine_id, event.timestamp)
+
         if any(
             task.status == "processing"
             and task.actual_end is None
@@ -2184,27 +2293,6 @@ class Simulator:
             machine.machine_status = "scheduled"
         else:
             machine.machine_status = "idle"
-        recovery_reoptimization = None
-        event_disposal = getattr(event, "disposal_method", None)
-        should_reoptimize = (
-            event_disposal == MachineAnomalyDisposal.REOPTIMIZE.value
-            or (
-                event_disposal is None
-                and event.anomaly_type
-                == MachineAnomalyType.LONG_FAILURE.value
-            )
-        )
-        if should_reoptimize and self.machine_recovery_reoptimizer is not None:
-            recovery_reoptimization = self.machine_recovery_reoptimizer(
-                event.machine_id,
-                event.timestamp,
-            )
-        deferred_stage_events = (
-            self._queueDeferredProcessStageSchedules(
-                event.machine_id,
-                event.timestamp,
-            )
-        )
         self.refreshRealtimeObjectives()
         recovery_reschedule_method = None
         if (
@@ -2225,11 +2313,84 @@ class Simulator:
             "recovered_at": event.timestamp,
             "reschedule_method": recovery_reschedule_method,
             "reoptimization": recovery_reoptimization,
-            "deferred_process_stage_event_ids": [
-                scheduled.id for scheduled in deferred_stage_events
-            ],
+            "released_deferred_task_count": len(released_tasks),
         }
         return True
+
+    def _releaseDeferredTasksForMachine(self, machine_id, recovery_time):
+        """Release only recovery-owned deferrals before rebuilding topology."""
+        released = []
+        for key, target_machine in list(self.deferred_anomaly_tasks.items()):
+            if target_machine != machine_id:
+                continue
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            if job.job_id in self.pending_manual_order_jobs:
+                continue
+            del self.deferred_anomaly_tasks[key]
+            task = job.tasks[operation_id]
+            if job.is_canceled:
+                continue
+            task.assigned_machine = machine_id
+            task.status = "pending"
+            task.ready_not_before = max(
+                float(task.ready_not_before or 0.0), float(recovery_time),
+            )
+            released.append(task)
+
+        for key, data in list(self.deferred_process_stage_tasks.items()):
+            if data["target_machine"] != machine_id:
+                continue
+            job_id, operation_id = key
+            job = self.jobs[job_id]
+            if job.job_id in self.pending_manual_order_jobs:
+                continue
+            del self.deferred_process_stage_tasks[key]
+            task = job.tasks[operation_id]
+            if job.is_canceled:
+                continue
+            task.assigned_machine = machine_id
+            task.status = "pending"
+            task.ready_not_before = max(
+                float(task.ready_not_before or 0.0), float(recovery_time),
+            )
+            for stage_task in job.tasks:
+                if (
+                    stage_task.stage_id == data["stage_id"]
+                    and stage_task.status == "blocked"
+                    and not self._isDeferredTask((job_id, stage_task.operation_id))
+                ):
+                    stage_task.status = "pending"
+            released.append(task)
+        return released
+
+    def _rebuildRecoveryPlan(self, recovery_time):
+        """Rebuild pending machine queues once while preserving assignments."""
+        self.deferUnavailableTasks(current_time=recovery_time)
+        assignments = {
+            (job.job_id, task.operation_id): task.assigned_machine
+            for job in self.jobs
+            if not job.is_canceled
+            and job.job_id not in self.pending_manual_order_jobs
+            for task in job.tasks
+            if (
+                task.status in {"pending", "scheduled"}
+                and task.assigned_machine is not None
+                and not self._isDeferredTask((job.job_id, task.operation_id))
+            )
+        }
+        for key, machine_id in self._greedyUnfinishedAssignments().items():
+            assignments.setdefault(key, machine_id)
+        self.reoptimizeUnfinishedOperations(
+            assignments,
+            current_time=recovery_time,
+            stage_ids=None,
+            preserve_unavailable_assignments=True,
+            respect_ready_not_before=True,
+            defer_unavailable=False,
+        )
+        self.refreshRealtimeObjectives()
+        return assignments
 
     def _generate_process_chain_job(
         self,
@@ -2454,7 +2615,7 @@ class Simulator:
             for operation in machine.pending_operations
         ]
 
-    def replanRemainingOperations(self):
+    def replanRemainingOperations(self, respect_ready_not_before=False):
         """取消未完成工序事件，并从当前时刻重建全部剩余机器队列。"""
         operation_event_types = (
             JobSubmitEvent,
@@ -2544,6 +2705,15 @@ class Simulator:
                 self.curr_time,
                 job.ready_time if next_operation_id == 0 else 0,
             )
+            initial_task = job.tasks[next_operation_id]
+            if (
+                respect_ready_not_before
+                and initial_task.ready_not_before is not None
+            ):
+                initial_release_time = max(
+                    initial_release_time,
+                    float(initial_task.ready_not_before),
+                )
             initial_machine_id = self.placeOperation(
                 job.job_id,
                 next_operation_id,
@@ -2577,6 +2747,7 @@ class Simulator:
                 release_time,
             ) = heapq.heappop(operation_queue)
             job = self.jobs[job_id]
+            task = job.tasks[operation_id]
             machine_id = self.placeOperation(job_id, operation_id)
             if machine_id == -1:
                 continue
@@ -2610,7 +2781,6 @@ class Simulator:
             )
             machine.enqueueOperation(planned_operation)
             machine.ready_time = end_time
-            task = job.tasks[operation_id]
             task.status = "scheduled"
             task.assigned_machine = machine_id
             task.planned_start = start_time
@@ -2650,20 +2820,30 @@ class Simulator:
                     job_id,
                     next_operation_id,
                 )
-                next_release_time = self.operationReleaseTime(
+                next_task = job.tasks[next_operation_id]
+                next_release_time = end_time
+                if (
+                    respect_ready_not_before
+                    and next_task.ready_not_before is not None
+                ):
+                    next_release_time = max(
+                        next_release_time,
+                        float(next_task.ready_not_before),
+                    )
+                next_queue_release = self.operationReleaseTime(
                     job_id,
                     next_operation_id,
                     next_machine_id,
-                    end_time,
+                    next_release_time,
                 )[0]
                 heapq.heappush(
                     operation_queue,
                     (
-                        next_release_time,
+                        next_queue_release,
                         neg_priority,
                         job_id,
                         next_operation_id,
-                        end_time,
+                        next_release_time,
                     ),
                 )
 
@@ -2812,7 +2992,7 @@ class Simulator:
         )
         assignments = {}
         for job in self.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in self.pending_manual_order_jobs:
                 continue
             for task in job.tasks:
                 key = (job.job_id, task.operation_id)
@@ -2876,6 +3056,7 @@ class Simulator:
         respect_ready_not_before=False,
         defer_unavailable=True,
         priority_times=None,
+        clamp_new_transport_to_now=False,
     ):
         """
         使用外部模型给出的机器分配重建未加工工序队列。
@@ -2975,6 +3156,28 @@ class Simulator:
             for job in self.jobs
             for task in job.tasks
         }
+        for job_id, task_list in (
+            (job.job_id, job.tasks)
+            for job in self.jobs
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
+        ):
+            for task in task_list:
+                key = (job_id, task.operation_id)
+                if key not in assignments:
+                    continue
+                new_m = assignments[key]
+                old_m = old_machines.get(key)
+                if (
+                    not respect_ready_not_before
+                    and old_m is not None
+                    and old_m in unavailable_machines
+                    and new_m not in unavailable_machines
+                ):
+                    task.ready_not_before = None
+                if old_m is not None and new_m != old_m:
+                    self.pending_manual_material_shortages.discard(
+                        (job_id, task.operation_id, old_m)
+                    )
         old_transport_states = {
             (job.job_id, task.operation_id): {
                 "assigned_machine": task.assigned_machine,
@@ -3017,7 +3220,7 @@ class Simulator:
         unfinished_tasks = [
             (job.job_id, task)
             for job in self.jobs
-            if not job.is_canceled
+            if not job.is_canceled and job.job_id not in self.pending_manual_order_jobs
             for task in job.tasks
             if task.status in {"pending", "scheduled"}
             and task.stage_id in scoped_stage_ids
@@ -3149,9 +3352,32 @@ class Simulator:
             ]
             task.waiting_time = 0
 
+        preferred_start_times = (
+            getattr(self, "preferred_start_times", None) or {}
+        )
+        use_preferred_order = (
+            priority_times is not None
+            or any(
+                (job_id, task.operation_id) in preferred_start_times
+                for job_id, task in unfinished_tasks
+            )
+        )
+
+        def _ready_priority(entry):
+            queue_priority, q_rel, _, e_job_id, e_op_id, _ = entry
+            e_machine_id = assignments[(e_job_id, e_op_id)]
+            est_start = max(q_rel, self.machines[e_machine_id].ready_time)
+            pref_start = float(
+                preferred_start_times.get(
+                    (e_job_id, e_op_id),
+                    queue_priority,
+                )
+            )
+            return (est_start, pref_start, q_rel, e_job_id, e_op_id)
+
         operation_queue = []
         for job in self.jobs:
-            if job.is_canceled:
+            if job.is_canceled or job.job_id in self.pending_manual_order_jobs:
                 continue
             next_task = next(
                 (
@@ -3188,39 +3414,40 @@ class Simulator:
                     release_time,
                     float(next_task.ready_not_before),
                 )
-            release_estimate = self._reoptimizationReleaseEstimate(
+            queue_release_time = self._reoptimizationReleaseEstimate(
                 job.job_id,
                 next_operation_id,
-                assignments[
-                    (job.job_id, next_operation_id)
-                ],
+                assignments[(job.job_id, next_operation_id)],
                 release_time,
-                old_transport_states[
-                    (job.job_id, next_operation_id)
-                ],
+                old_transport_states[(job.job_id, next_operation_id)],
                 now,
             )
-            queue_priority = (
-                float(
-                    priority_times.get(
-                        (job.job_id, next_operation_id),
-                        release_estimate,
-                    )
+            if (
+                respect_ready_not_before
+                and next_task.ready_not_before is not None
+            ):
+                queue_release_time = max(
+                    queue_release_time,
+                    float(next_task.ready_not_before),
                 )
-                if priority_times is not None
-                else release_estimate
+            queue_priority = float(
+                priority_times.get(
+                    (job.job_id, next_operation_id),
+                    queue_release_time,
+                )
+            ) if priority_times is not None else queue_release_time
+            entry = (
+                queue_priority,
+                queue_release_time,
+                0,
+                job.job_id,
+                next_operation_id,
+                release_time,
             )
-            heapq.heappush(
-                operation_queue,
-                (
-                    queue_priority,
-                    release_estimate,
-                    0,
-                    job.job_id,
-                    next_operation_id,
-                    release_time,
-                ),
-            )
+            if use_preferred_order:
+                operation_queue.append(entry)
+            else:
+                heapq.heappush(operation_queue, entry)
 
         preserved_plans = [
             operation
@@ -3273,6 +3500,14 @@ class Simulator:
                 )
 
         while operation_queue:
+            if use_preferred_order:
+                best_idx = min(
+                    range(len(operation_queue)),
+                    key=lambda idx: _ready_priority(operation_queue[idx]),
+                )
+                entry = operation_queue.pop(best_idx)
+            else:
+                entry = heapq.heappop(operation_queue)
             (
                 _queue_release_time,
                 _queue_ready_estimate,
@@ -3280,7 +3515,7 @@ class Simulator:
                 job_id,
                 operation_id,
                 release_time,
-            ) = heapq.heappop(operation_queue)
+            ) = entry
             job = self.jobs[job_id]
             task = job.tasks[operation_id]
             machine_id = assignments[(job_id, operation_id)]
@@ -3353,15 +3588,26 @@ class Simulator:
                     ],
                 }]
             previous_transport_valid = (
-                operation_id == 0
-                or self._transportChainMatchesPredecessor(
+                self._transportChainMatchesPredecessor(
                     job_id,
                     previous_chain,
                     predecessor,
                 )
             )
+            has_op0_relocation = bool(
+                previous_chain
+                or previous_transport["source_machine"] is not None
+                or (
+                    task.interrupted_at is not None
+                    and previous_transport["current_location_machine"] is not None
+                    and previous_transport["current_location_machine"]
+                    != previous_transport["assigned_machine"]
+                )
+            )
+            if operation_id == 0 and previous_transport_valid:
+                previous_segments = previous_chain
 
-            if operation_id == 0:
+            if operation_id == 0 and not has_op0_relocation:
                 source_machine = None
                 inbound_transport = 0
                 inbound_energy = 0
@@ -3386,9 +3632,10 @@ class Simulator:
                 transport_completed = True
                 transport_segments = [
                     dict(segment)
-                    for segment in previous_transport[
-                        "transport_segments"
-                    ]
+                    for segment in (
+                        previous_chain if operation_id == 0
+                        else previous_transport["transport_segments"]
+                    )
                 ]
             else:
                 previous_segments = (
@@ -3396,20 +3643,49 @@ class Simulator:
                     if previous_transport_valid
                     else []
                 )
+                completed_segments = []
+                for segment in previous_segments:
+                    seg_copy = dict(segment)
+                    seg_start = seg_copy.get("transport_start")
+                    seg_end = seg_copy.get("transport_end")
+                    if seg_copy.get("completed"):
+                        completed_segments.append(seg_copy)
+                    elif (
+                        seg_start is not None
+                        and seg_end is not None
+                        and float(seg_start) <= now + 1e-9
+                        and float(seg_end) <= now + 1e-9
+                    ):
+                        seg_copy["completed"] = True
+                        completed_segments.append(seg_copy)
                 active_segment = next(
                     (
                         segment
                         for segment in previous_segments
-                        if not segment["completed"]
+                        if (
+                            not segment.get("completed")
+                            and segment.get("transport_start") is not None
+                            and segment.get("transport_end") is not None
+                            and float(segment["transport_start"])
+                            <= now + 1e-9
+                            and float(segment["transport_end"])
+                            > now + 1e-9
+                        )
                     ),
                     None,
                 )
                 legacy_in_progress = (
                     previous_transport_valid
+                    and not previous_segments
                     and
                     not previous_transport["transport_completed"]
                     and previous_transport["transport_start"] is not None
                     and previous_transport["transport_end"] is not None
+                    and (
+                        predecessor_end is None
+                        or float(previous_transport["transport_start"])
+                        >= float(predecessor_end) - 1e-9
+                    )
                     and previous_transport["transport_start"]
                     <= now + 1e-9
                     and previous_transport["transport_end"]
@@ -3439,11 +3715,6 @@ class Simulator:
                     }
 
                 if active_segment is not None:
-                    completed_segments = [
-                        dict(segment)
-                        for segment in previous_segments
-                        if segment["completed"]
-                    ]
                     current_segment = dict(active_segment)
                     transport_segments = [
                         *completed_segments,
@@ -3501,6 +3772,61 @@ class Simulator:
                         added_transport_time = second_transport_time
                         added_transport_energy = second_transport_energy
                     transport_completed = False
+                elif completed_segments:
+                    last_completed = completed_segments[-1]
+                    source_machine = last_completed["target_machine"]
+                    transport_segments = list(completed_segments)
+                    last_end = float(last_completed["transport_end"])
+                    if source_machine == machine_id:
+                        inbound_transport = last_completed["transport_time"]
+                        inbound_energy = last_completed["transport_energy"]
+                        transport_start = last_completed["transport_start"]
+                        transport_end = last_end
+                        release_time = max(release_time, last_end)
+                        current_location = machine_id
+                        transport_completed = True
+                    else:
+                        transport_available_time = max(now, release_time, last_end)
+                        inbound_transport = self._jobTransportTime(
+                            job_id,
+                            source_machine,
+                            machine_id,
+                        )
+                        inbound_energy = self._jobTransportEnergy(
+                            job_id,
+                            source_machine,
+                            machine_id,
+                        )
+                        transport_start = transport_available_time
+                        transport_end = (
+                            transport_start + inbound_transport
+                        )
+                        release_time = transport_end
+                        current_location = source_machine
+                        transport_segment = {
+                            "source_machine": source_machine,
+                            "target_machine": machine_id,
+                            "transport_start": transport_start,
+                            "transport_end": transport_end,
+                            "transport_time": inbound_transport,
+                            "transport_energy": inbound_energy,
+                            "completed": False,
+                        }
+                        if transport_end <= now + 1e-9:
+                            transport_segment["completed"] = True
+                            transport_completed = True
+                            current_location = machine_id
+                        else:
+                            transport_completed = (
+                                self._inboundTransportCompleted(
+                                    job_id,
+                                    operation_id,
+                                    inbound_transport,
+                                )
+                            )
+                        transport_segments.append(transport_segment)
+                        added_transport_time = inbound_transport
+                        added_transport_energy = inbound_energy
                 else:
                     if (
                         previous_transport_valid
@@ -3509,16 +3835,17 @@ class Simulator:
                         source_machine = previous_transport[
                             "current_location_machine"
                         ]
-                        if previous_segments:
-                            transport_segments = previous_segments
-                        else:
-                            task.committed_transport_energy += (
-                                previous_transport[
-                                    "transport_energy"
-                                ]
-                            )
+                        task.committed_transport_energy += (
+                            previous_transport[
+                                "transport_energy"
+                            ]
+                        )
                     else:
-                        source_machine = predecessor.assigned_machine
+                        source_machine = (
+                            predecessor.assigned_machine
+                            if predecessor is not None
+                            else previous_transport["current_location_machine"]
+                        )
 
                     transport_available_time = (
                         max(now, release_time)
@@ -3534,6 +3861,11 @@ class Simulator:
                             else max(now, release_time)
                         )
                     )
+                    if clamp_new_transport_to_now:
+                        transport_available_time = max(
+                            now,
+                            transport_available_time,
+                        )
                     if (
                         source_machine is None
                         or source_machine == machine_id
@@ -3702,27 +4034,24 @@ class Simulator:
                         next_release_time,
                         float(next_task.ready_not_before),
                     )
-                queue_priority = (
-                    float(
-                        priority_times.get(
-                            (job_id, next_operation_id),
-                            next_release_time,
-                        )
-                    )
-                    if priority_times is not None
-                    else next_release_time
-                )
-                heapq.heappush(
-                    operation_queue,
-                    (
-                        queue_priority,
+                queue_priority = float(
+                    priority_times.get(
+                        (job_id, next_operation_id),
                         next_release_time,
-                        0,
-                        job_id,
-                        next_operation_id,
-                        end_time,
-                    ),
+                    )
+                ) if priority_times is not None else next_release_time
+                next_entry = (
+                    queue_priority,
+                    next_release_time,
+                    0,
+                    job_id,
+                    next_operation_id,
+                    end_time,
                 )
+                if use_preferred_order:
+                    operation_queue.append(next_entry)
+                else:
+                    heapq.heappush(operation_queue, next_entry)
 
         processing_machine_ids = {
             task.assigned_machine for task in processing_tasks
@@ -4100,7 +4429,30 @@ class Simulator:
         """Estimate when an unfinished task can enter its target machine."""
         job = self.jobs[job_id]
         if operation_id == 0:
-            return max(fallback_time, now, job.ready_time)
+            release_time = max(fallback_time, now, job.ready_time)
+            segments = previous_transport["transport_segments"]
+            if not segments and previous_transport["transport_start"] is not None:
+                segments = [{
+                    "source_machine": previous_transport["source_machine"],
+                    "target_machine": previous_transport["assigned_machine"],
+                    "transport_start": previous_transport["transport_start"],
+                    "transport_end": previous_transport["transport_end"],
+                    "transport_time": previous_transport["transport_time"],
+                }]
+            if segments and self._transportChainMatchesPredecessor(job_id, segments, None):
+                started_segments = [
+                    segment for segment in segments
+                    if segment["transport_start"] <= now + 1e-9
+                ]
+                if started_segments:
+                    last = started_segments[-1]
+                    arrival_time = last["transport_end"]
+                    if last["target_machine"] != machine_id:
+                        arrival_time = max(now, arrival_time) + self._jobTransportTime(
+                            job_id, last["target_machine"], machine_id,
+                        )
+                    release_time = max(release_time, arrival_time)
+            return release_time
 
         if previous_transport["transport_completed"]:
             previous_location = previous_transport[
@@ -4227,10 +4579,174 @@ class Simulator:
             return self.handleMaterialReplenishmentEvent(event)
         elif isinstance(event, MaterialRecoveryEvent):
             return self.handleMaterialRecoveryEvent(event)
+        elif isinstance(
+            event,
+            (
+                ManualPhaseStartEvent,
+                ManualPhaseFinishEvent,
+                ManualCommandApplyEvent,
+                ManualFeedbackFinishEvent,
+            ),
+        ):
+            if self.manual_control_workflow is None:
+                return False
+            return self.manual_control_workflow.handle_event(self, event)
         else:
             print(f"Error: Unknown event type {type(event)} with ID {event.id}.")
             return False
         return True
+
+    def stageOrderInsertForManualApproval(
+        self,
+        current_time=None,
+        seed=0,
+        order_source="manual",
+        job_count=None,
+    ):
+        """Generate dynamic jobs at ``t_occ`` and hold release for manual approval."""
+        now = self.curr_time if current_time is None else float(current_time)
+        initial_jobs = list(self.jobs[:self.initial_job_count])
+        requested_job_count = (
+            max(1, int(job_count))
+            if job_count is not None
+            else max(3, self.initial_job_count // 2)
+        )
+        new_jobs = []
+        for index in range(requested_job_count):
+            if self.process_definitions:
+                job = self._generate_process_chain_job(
+                    self.jobs,
+                    now,
+                    int(seed) + index,
+                    template_jobs=initial_jobs,
+                )
+            else:
+                job = generate_random_job(
+                    self.jobs,
+                    len(self.machines),
+                    now,
+                    int(seed) + index,
+                    template_jobs=initial_jobs,
+                )
+            self.jobs.append(job)
+            self.job_queue.append(
+                Order(job.job_id, job.priority, now)
+            )
+            self.pending_manual_order_jobs.add(job.job_id)
+            new_jobs.append(job)
+
+        order_batch = self.registerOrderBatch(
+            [job.job_id for job in new_jobs],
+            now,
+            source=order_source,
+        )
+        return {
+            "order_id": order_batch.order_id,
+            "order_source": order_batch.source,
+            "job_ids": list(order_batch.job_ids),
+            "job_count": len(new_jobs),
+            "submitted_at": now,
+        }
+
+    def releasePendingManualOrderJobs(self, job_ids, current_time):
+        """Move staged dynamic jobs into ``processing_queue`` once approved."""
+        released = []
+        target_ids = {int(job_id) for job_id in job_ids}
+        remaining_queue = []
+        processing_job_ids = {
+            existing_order.job_id
+            for existing_order in self.processing_queue
+        }
+        for order in self.job_queue:
+            if order.job_id in target_ids:
+                self.pending_manual_order_jobs.discard(order.job_id)
+                if order.job_id not in processing_job_ids:
+                    self.processing_queue.append(order)
+                    processing_job_ids.add(order.job_id)
+                released.append(order.job_id)
+            else:
+                remaining_queue.append(order)
+        self.job_queue = remaining_queue
+        for job_id in target_ids:
+            self.pending_manual_order_jobs.discard(job_id)
+        for key in [
+            deferred_key
+            for deferred_key in self.deferred_anomaly_tasks
+            if deferred_key[0] in target_ids
+        ]:
+            del self.deferred_anomaly_tasks[key]
+        for key in [
+            deferred_key
+            for deferred_key in self.deferred_process_stage_tasks
+            if deferred_key[0] in target_ids
+        ]:
+            del self.deferred_process_stage_tasks[key]
+        return released
+
+    def migrateInterruptedTasksSPT(
+        self,
+        machine_id,
+        task_keys,
+        current_time,
+        recovery_time,
+    ):
+        """Migrate interrupted tasks to shortest-processing-time available machines."""
+        now = float(current_time)
+        machine_id = int(machine_id)
+        machine = self.machines[machine_id]
+        if machine.machine_status not in {"failed", "repairing"}:
+            return {"applied": False, "obsolete_reason": "machine_recovered_before_decision", "moved": []}
+
+        moved = []
+        for job_id, operation_id in task_keys:
+            job_id = int(job_id)
+            operation_id = int(operation_id)
+            if not 0 <= job_id < len(self.jobs):
+                continue
+            job = self.jobs[job_id]
+            if job.is_canceled or not 0 <= operation_id < len(job.tasks):
+                continue
+            task = job.tasks[operation_id]
+            if task.status in {"processing", "completed", "canceled"}:
+                continue
+            if task.assigned_machine != machine_id:
+                continue
+            candidates = [
+                candidate
+                for candidate in task.eligible_machines
+                if (
+                    candidate != machine_id
+                    and self.machines[candidate].machine_status
+                    not in {"failed", "repairing"}
+                )
+            ]
+            if not candidates:
+                continue
+            target_machine = min(
+                candidates,
+                key=lambda candidate: (
+                    task.processing_times[candidate],
+                    candidate,
+                ),
+            )
+            self._requeueInterruptedTask(
+                task,
+                machine_id,
+                target_machine,
+                now,
+                float(recovery_time) if recovery_time is not None else now,
+            )
+            moved.append(
+                {
+                    "job_id": job_id,
+                    "operation_id": operation_id,
+                    "old_machine_id": machine_id,
+                    "new_machine_id": target_machine,
+                }
+            )
+        self.updateEventQueue()
+        self.refreshRealtimeObjectives()
+        return {"applied": True, "moved": moved}
 
     def handleOrderInsertEvent(self, event):
         if self.log_tag:
@@ -4642,11 +5158,17 @@ class Simulator:
             return False
         job = self.jobs[operation.job_id]
         task = job.tasks[operation.operation_id]
+        if job.job_id in self.pending_manual_order_jobs:
+            return False
         if (
             operation.job_id,
             operation.operation_id,
             machine_id,
-        ) in self.pending_material_recoveries:
+        ) in self.pending_material_recoveries or (
+            operation.job_id,
+            operation.operation_id,
+            machine_id,
+        ) in self.pending_manual_material_shortages:
             return False
         if (
             job.is_canceled
@@ -4694,7 +5216,10 @@ class Simulator:
                 )
             ),
         )
-        machine.ready_time = end_time
+        self._refreshMachineReadyTime(
+            operation.machine_id,
+            current_time=start_time,
+        )
 
         self.event_queue = [
             queued_event
@@ -4770,6 +5295,100 @@ class Simulator:
         recovery_time, _, machine_id = min(recoverable)
         return machine_id, recovery_time
 
+    def _machineRuntimeBacklogTime(self, machine_id, current_time=None):
+        """Derive a machine's FIFO queue-tail availability from live state."""
+        now = float(self.curr_time if current_time is None else current_time)
+        machine = self.machines[machine_id]
+        cursor = now
+        if (
+            machine.machine_status in {"failed", "repairing"}
+            and machine.recovery_time is not None
+        ):
+            cursor = max(cursor, float(machine.recovery_time))
+
+        for job in self.jobs:
+            for task in job.tasks:
+                if (
+                    task.status == "processing"
+                    and task.actual_end is None
+                    and task.assigned_machine == machine_id
+                ):
+                    effective_end = self._taskEffectiveEnd(task)
+                    if effective_end is not None:
+                        cursor = max(cursor, float(effective_end))
+
+        pending_manual = getattr(self, "pending_manual_order_jobs", ())
+        simulated_ends = {}
+        for operation in machine.pending_operations:
+            job_id = int(operation.job_id)
+            operation_id = int(operation.operation_id)
+            if not (0 <= job_id < len(self.jobs)):
+                continue
+            job = self.jobs[job_id]
+            if (
+                job.is_canceled
+                or job_id in pending_manual
+                or not (0 <= operation_id < len(job.tasks))
+            ):
+                continue
+            task = job.tasks[operation_id]
+            key = (job_id, operation_id)
+            if (
+                task.status not in {"pending", "scheduled"}
+                or task.actual_start is not None
+                or task.assigned_machine != machine_id
+                or self._isDeferredTask(key)
+            ):
+                continue
+
+            op_start = cursor
+            if task.ready_not_before is not None:
+                op_start = max(op_start, float(task.ready_not_before))
+            if operation_id == 0:
+                op_start = max(op_start, float(job.ready_time))
+            else:
+                predecessor = job.tasks[operation_id - 1]
+                pred_key = (job_id, operation_id - 1)
+                if pred_key in simulated_ends:
+                    pred_end = simulated_ends[pred_key]
+                elif predecessor.actual_end is not None:
+                    pred_end = predecessor.actual_end
+                else:
+                    pred_end = self._taskEffectiveEnd(predecessor)
+                if pred_end is not None:
+                    op_start = max(op_start, float(pred_end))
+            if task.transport_end is not None:
+                op_start = max(op_start, float(task.transport_end))
+
+            fallback_duration = max(
+                0.0, float(operation.end_time) - float(operation.start_time)
+            )
+            base_duration = float(
+                task.processing_times.get(machine_id, fallback_duration)
+            )
+            if (
+                machine.machine_status == "degraded"
+                and machine.recovery_time is not None
+                and op_start < float(machine.recovery_time)
+            ):
+                duration = float(
+                    math.floor(base_duration * DEGRADED_PROCESSING_FACTOR)
+                )
+            else:
+                duration = base_duration
+            op_end = op_start + duration
+            simulated_ends[key] = op_end
+            cursor = op_end
+        return cursor
+
+    def _refreshMachineReadyTime(self, machine_id, current_time=None):
+        ready_time = self._machineRuntimeBacklogTime(
+            machine_id,
+            current_time=current_time,
+        )
+        self.machines[machine_id].ready_time = ready_time
+        return ready_time
+
     def _estimateBatchMachine(
         self,
         job_id,
@@ -4810,7 +5429,10 @@ class Simulator:
             )
             start_time = max(
                 release_time,
-                machine.ready_time,
+                self._machineRuntimeBacklogTime(
+                    machine_id,
+                    current_time=not_before,
+                ),
                 not_before,
             )
             end_time = (
@@ -4969,7 +5591,10 @@ class Simulator:
             machine = self.machines[machine_id]
             start_time = max(
                 release_time,
-                machine.ready_time,
+                self._machineRuntimeBacklogTime(
+                    machine_id,
+                    current_time=batch_time,
+                ),
                 batch_time,
             )
             end_time = (
@@ -5127,7 +5752,10 @@ class Simulator:
         )
         start_time = max(
             release_time,
-            self.machines[machine_id].ready_time,
+            self._machineRuntimeBacklogTime(
+                machine_id,
+                current_time=timestamp,
+            ),
         )
         finish_time = start_time + self.jobs[job_id].operation_times[operation_id][machine_id]
         planned_operation = PlannedOperation(
@@ -5231,10 +5859,10 @@ class Simulator:
         inbound_transport,
     ):
         """Return whether zero-time inbound transport has actually completed."""
-        if operation_id == 0:
-            return True
         if inbound_transport > 0:
             return False
+        if operation_id == 0:
+            return True
         predecessor = self.jobs[job_id].tasks[operation_id - 1]
         return (
             predecessor.status == "completed"
@@ -5250,20 +5878,30 @@ class Simulator:
         """Check that an existing transport chain is still causally valid."""
         if not segments:
             return False
-        predecessor_end = (
-            predecessor.actual_end
-            if predecessor.actual_end is not None
-            else self._taskEffectiveEnd(predecessor)
+        required_fields = (
+            "source_machine", "target_machine", "transport_start",
+            "transport_end", "transport_time",
         )
-        if (
-            predecessor_end is None
-            or predecessor.assigned_machine is None
-            or segments[0]["source_machine"]
-            != predecessor.assigned_machine
-            or segments[0]["transport_start"]
-            < predecessor_end - 1e-9
+        if any(
+            segment.get(field) is None
+            for segment in segments for field in required_fields
         ):
             return False
+        if predecessor is not None:
+            predecessor_end = (
+                predecessor.actual_end
+                if predecessor.actual_end is not None
+                else self._taskEffectiveEnd(predecessor)
+            )
+            if (
+                predecessor_end is None
+                or predecessor.assigned_machine is None
+                or segments[0]["source_machine"]
+                != predecessor.assigned_machine
+                or segments[0]["transport_start"]
+                < predecessor_end - 1e-9
+            ):
+                return False
 
         time_matrix = (
             self.jobs[job_id].transport_time_matrix
@@ -5291,12 +5929,7 @@ class Simulator:
                 previous = segments[index - 1]
                 if (
                     source != previous["target_machine"]
-                    or not math.isclose(
-                        segment["transport_start"],
-                        previous["transport_end"],
-                        rel_tol=0,
-                        abs_tol=1e-9,
-                    )
+                    or segment["transport_start"] < previous["transport_end"] - 1e-9
                 ):
                     return False
         return True
@@ -5441,7 +6074,7 @@ class Simulator:
         requirements,
         current_time,
     ):
-        """Create one replenishment/recovery pair for a blocked operation."""
+        """Create one replenishment/recovery pair or defer to manual workflow."""
         if task.material_consumption_committed or not requirements:
             return None, None
         key = (task.job_id, task.operation_id, machine.machine_id)
@@ -5457,6 +6090,36 @@ class Simulator:
         shortages = self._materialShortages(machine, requirements)
         if not shortages:
             return None, None
+
+        if self.manual_control_workflow is not None:
+            self.pending_manual_material_shortages.add(key)
+            self.manual_control_workflow.on_material_shortage(
+                self,
+                task,
+                machine,
+                requirements,
+                shortages,
+                current_time,
+            )
+            return None, None
+
+        return self._createMaterialRecoveryEvents(
+            task,
+            machine,
+            requirements,
+            shortages,
+            current_time,
+        )
+
+    def _createMaterialRecoveryEvents(
+        self,
+        task,
+        machine,
+        requirements,
+        shortages,
+        current_time,
+    ):
+        key = (task.job_id, task.operation_id, machine.machine_id)
         target_materials = {
             material_id: (
                 required * self.material_replenishment_target_factor
@@ -5506,6 +6169,52 @@ class Simulator:
         self.addEvent(replenishment_event)
         self.addEvent(recovery_event)
         return replenishment_event, recovery_event
+
+    def dispatchApprovedMaterialReplenishment(
+        self,
+        job_id,
+        operation_id,
+        machine_id,
+        current_time,
+    ):
+        """Dispatch approved replenishment at ``t_apply`` after rechecking stock."""
+        job_id = int(job_id)
+        operation_id = int(operation_id)
+        machine_id = int(machine_id)
+        key = (job_id, operation_id, machine_id)
+        self.pending_manual_material_shortages.discard(key)
+        if not 0 <= job_id < len(self.jobs) or not 0 <= machine_id < len(self.machines):
+            return {"dispatched": False, "obsolete_reason": "invalid_target"}
+        job = self.jobs[job_id]
+        if job.is_canceled or not 0 <= operation_id < len(job.tasks):
+            return {"dispatched": False, "obsolete_reason": "job_canceled"}
+        task = job.tasks[operation_id]
+        if task.status in {"completed", "processing", "canceled"} or task.material_consumption_committed:
+            return {"dispatched": False, "obsolete_reason": "task_already_started_or_finished"}
+        if task.assigned_machine != machine_id:
+            return {"dispatched": False, "obsolete_reason": "task_reassigned_before_release"}
+
+        machine = self.machines[machine_id]
+        requirements = self._operationMaterialRequirements(job_id, operation_id)
+        shortages = self._materialShortages(machine, requirements) if requirements else {}
+        if not shortages:
+            self._startReadyOperationIfPossible(machine_id, float(current_time))
+            self.updateEventQueue()
+            return {"dispatched": False, "obsolete_reason": "stock_recovered_before_decision"}
+
+        replenishment_event, recovery_event = self._createMaterialRecoveryEvents(
+            task,
+            machine,
+            requirements,
+            shortages,
+            float(current_time),
+        )
+        self.updateEventQueue()
+        return {
+            "dispatched": True,
+            "replenishment_event_id": replenishment_event.id if replenishment_event else None,
+            "recovery_event_id": recovery_event.id if recovery_event else None,
+        }
 
     def handleMaterialReplenishmentEvent(self, event):
         """Dispatch the missing quantity toward the selected machine."""
@@ -6034,8 +6743,29 @@ class Simulator:
             if (
                 0 <= job_id < len(self.jobs)
                 and not self.jobs[job_id].is_canceled
+                and all(
+                    task.status == "completed"
+                    for task in self.jobs[job_id].tasks
+                    if task.stage_id < event.stage_id
+                )
+                and not any(
+                    task.status in {"scheduled", "processing", "completed"}
+                    for task in self.jobs[job_id].tasks
+                    if task.stage_id == event.stage_id
+                )
             )
         }
+        if not job_ready_times:
+            event.result = {
+                "stage_id": event.stage_id,
+                "job_ids": [],
+                "job_count": 0,
+                "planned_operation_count": 0,
+                "deferred_operation_count": 0,
+                "stale": True,
+                "scheduled_at": event.timestamp,
+            }
+            return True
         deferred_operations = []
         planned_operations = self.scheduleProcessStageBatch(
             job_ready_times,

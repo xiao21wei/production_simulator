@@ -2,17 +2,19 @@ import copy
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import threading
 import time
 from pathlib import Path
 
 from simulator.config import DEFAULT_CONFIG_PATH
+from simulator.event import BaseEvent, TransportFinishEvent
 from simulator.model_test_controller import ModelTestParallelController
 from simulator.management_efficiency import (
     DEFAULT_BRANDIMARTE_INSTANCES,
     ManagementEfficiencyRunner,
+    aggregate_comparison_results,
     default_comparison_config,
     validate_comparison_config,
 )
@@ -31,7 +33,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(validated["anomaly_seed"], 42)
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "merged",
+            "split",
         )
         self.assertFalse(
             validated["scenario"]["order_anomaly"]["insert_enabled"]
@@ -125,7 +127,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "merged",
+            "split",
         )
 
     def test_invalid_closed_loop_method_is_rejected(self):
@@ -144,7 +146,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_comparison_config(config)
 
-    def test_initial_strategy_supports_split_and_merged(self):
+    def test_initial_strategy_is_always_split(self):
         config = default_comparison_config()
         config["initial_schedule_strategy"] = "split"
 
@@ -159,10 +161,10 @@ class ManagementEfficiencyTest(unittest.TestCase):
         validated = validate_comparison_config(config)
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "merged",
+            "split",
         )
 
-    def test_merged_greedy_uses_one_combined_initial_schedule(self):
+    def test_greedy_initial_schedule_uses_four_processes_and_one_global_apply(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
             "fjsp.brandimarte.Mk01.m6j10c3"
@@ -185,8 +187,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
             if call.get("phase") == "initial"
         ]
 
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(calls[0]["merged"])
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(all(call["split_four_process"] for call in calls))
+        self.assertTrue(all(not call["merged"] for call in calls))
         self.assertEqual(
             calls[0]["process_ids"],
             [1, 2, 3, 4],
@@ -292,11 +295,13 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 makespan = 150 if mode == "manual" else 140
             return {
                 "mode": mode,
+                "completed": True,
+                "termination_reason": "completed",
                 "makespan": makespan,
                 "energy": 200,
                 "penalty": 50,
                 "finished_jobs": 10,
-                "total_jobs": 12,
+                "total_jobs": 10,
                 "canceled_jobs": 0,
                 "reoptimization_count": 3,
                 "runtime_seconds": 0.1,
@@ -414,9 +419,10 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ]
             self.assertEqual(len(order_events), 1)
             self.assertTrue(order_events[0]["triggered_reoptimization"])
-            self.assertTrue(
-                order_events[0]["reoptimization_calls"][0]["merged"]
-            )
+            order_calls = order_events[0]["reoptimization_calls"]
+            self.assertEqual(len(order_calls), 4)
+            self.assertTrue(all(call["split_four_process"] for call in order_calls))
+            self.assertTrue(all(not call["merged"] for call in order_calls))
             self.assertEqual(
                 order_events[0]["reoptimization_calls"][0][
                     "process_ids"
@@ -436,7 +442,8 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ]
             self.assertTrue(equipment_calls)
             self.assertTrue(all(
-                call.get("merged")
+                call.get("split_four_process")
+                and not call.get("merged")
                 and call.get("process_ids") == [1, 2, 3, 4]
                 for call in equipment_calls
             ))
@@ -633,10 +640,15 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ],
         )
         self.assertTrue(all(
-            item["time_recalculated"]
-            and not item["reoptimization_triggered"]
+            not item["reoptimization_triggered"]
             for item in manual_applications + closed_applications
         ))
+        self.assertTrue(
+            all(item["time_recalculated"] for item in closed_applications)
+        )
+        self.assertTrue(
+            result["manual"]["manual_workflow"]["episodes"]
+        )
         self.assertEqual(result["manual"]["reoptimization_count"], 0)
         self.assertEqual(
             result["closed_loop"]["reoptimization_count"],
@@ -685,53 +697,37 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     "machine_count": machine_count,
                 }
 
-        def fake_merged_schedule(
+        def fake_process_assignments(
             manager,
             method_name,
-            seed,
-            reoptimization_calls,
-            phase,
-            method_config=None,
+            method_config,
+            process_id,
         ):
-            runner._unblock_all_stages(manager.simulator)
-            assignments = (
-                manager.simulator._greedyUnfinishedAssignments()
-            )
-            result = runner._apply_all_process_assignments(
-                manager,
-                assignments,
-                current_time=manager._current_event_timestamp(),
-            )
-            reoptimization_calls.append(
-                {
-                    "method": method_name,
-                    "config": dict(method_config or {}),
-                    "process_id": 0,
-                    "process_ids": [1, 2, 3, 4],
-                    "merged": True,
-                    "phase": phase,
-                    "objectives": {},
-                }
-            )
             return {
-                "success": True,
-                "reschedule_method": method_name,
-                **result,
+                (job.job_id, task.operation_id): min(
+                    task.eligible_machines,
+                    key=lambda machine_id: (
+                        task.processing_times[machine_id],
+                        machine_id,
+                    ),
+                )
+                for job in manager.simulator.jobs
+                if not job.is_canceled
+                for task in job.tasks
+                if task.stage_id == int(process_id)
             }
 
         with (
             patch.object(
                 SimulationManager,
                 "detection_data_for_process",
-                side_effect=(
-                    lambda self, *args:
-                    FakeDetectionProvider(args[0] if args else 1)
-                ),
+                new=lambda self, process_id=1:
+                FakeDetectionProvider(process_id),
             ),
             patch.object(
                 runner,
-                "_apply_merged_schedule",
-                side_effect=fake_merged_schedule,
+                "_compute_initial_process_assignments",
+                side_effect=fake_process_assignments,
             ),
         ):
             result = runner.run(config)
@@ -779,13 +775,15 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertTrue(any(
             call["method"] == "Greedy"
             and call["process_ids"] == [1, 2, 3, 4]
-            and call["merged"]
+            and call["split_four_process"]
+            and not call["merged"]
             for call in manual_calls
         ))
         self.assertTrue(any(
             call["method"] == "HLS"
             and call["process_ids"] == [1, 2, 3, 4]
-            and call["merged"]
+            and call["split_four_process"]
+            and not call["merged"]
             for call in calls
         ))
         self.assertTrue(any(
@@ -886,7 +884,10 @@ class ManagementEfficiencyTest(unittest.TestCase):
             self.assertFalse(
                 applications[0]["reoptimization_triggered"]
             )
-            self.assertTrue(applications[0]["time_recalculated"])
+            self.assertEqual(
+                applications[0]["time_recalculated"],
+                mode == "closed_loop",
+            )
 
     def test_cached_replay_respects_disabled_equipment_anomalies(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
@@ -962,39 +963,26 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     "machine_count": machine_count,
                 }
 
-        def fake_merged_schedule(
+        def fake_process_assignments(
             manager,
             method_name,
-            seed,
-            reoptimization_calls,
-            phase,
-            method_config=None,
+            method_config,
+            process_id,
         ):
-            hls_calls.append((method_name, phase))
-            runner._unblock_all_stages(manager.simulator)
-            assignments = (
-                manager.simulator._greedyUnfinishedAssignments()
-            )
-            result = runner._apply_all_process_assignments(
-                manager,
-                assignments,
-                current_time=manager._current_event_timestamp(),
-            )
-            reoptimization_calls.append(
-                {
-                    "method": method_name,
-                    "config": dict(method_config or {}),
-                    "process_id": 0,
-                    "process_ids": [1, 2, 3, 4],
-                    "merged": True,
-                    "phase": phase,
-                    "objectives": {},
-                }
-            )
+            if method_name == "HLS":
+                hls_calls.append((method_name, "anomaly"))
             return {
-                "success": True,
-                "reschedule_method": method_name,
-                **result,
+                (job.job_id, task.operation_id): min(
+                    task.eligible_machines,
+                    key=lambda machine_id: (
+                        task.processing_times[machine_id],
+                        machine_id,
+                    ),
+                )
+                for job in manager.simulator.jobs
+                if not job.is_canceled
+                for task in job.tasks
+                if task.stage_id == int(process_id)
             }
 
         with (
@@ -1006,8 +994,8 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ),
             patch.object(
                 runner,
-                "_apply_merged_schedule",
-                side_effect=fake_merged_schedule,
+                "_compute_initial_process_assignments",
+                side_effect=fake_process_assignments,
             ),
         ):
             result = runner.run(config)
@@ -1016,7 +1004,10 @@ class ManagementEfficiencyTest(unittest.TestCase):
             result["anomaly_cache_summary"]["alarm_count"],
             4,
         )
-        self.assertEqual(hls_calls, [("HLS", "anomaly")])
+        self.assertEqual(len(hls_calls), 4)
+        self.assertTrue(
+            all(call == ("HLS", "anomaly") for call in hls_calls)
+        )
         applications = result["closed_loop"][
             "cached_anomaly_applications"
         ]
@@ -1033,7 +1024,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             2,
         )
 
-    def test_anomaly_model_candidate_selects_better_estimated_plan(self):
+    def test_anomaly_hls_uses_four_independent_process_solves(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
             "fjsp.brandimarte.Mk01.m6j10c3"
@@ -1124,19 +1115,20 @@ class ManagementEfficiencyTest(unittest.TestCase):
             if call.get("phase") == "anomaly"
         ]
         self.assertTrue(anomaly_calls)
-        selection = anomaly_calls[0].get("candidate_selection")
-        self.assertIsNotNone(selection)
-        self.assertEqual(selection["selected"], "model")
+        self.assertEqual(len(anomaly_calls), 8)
         self.assertEqual(
-            selection["selection_metric"],
-            "configured_model",
+            {call["process_id"] for call in anomaly_calls},
+            {1, 2, 3, 4},
         )
-        self.assertIsNone(selection["greedy_estimate"])
-        self.assertEqual(
-            selection["selected_estimate"],
-            selection["model_estimate"],
+        self.assertTrue(all(call["split_four_process"] for call in anomaly_calls))
+        self.assertTrue(all(not call["merged"] for call in anomaly_calls))
+        self.assertEqual(len(hls_requests), 8)
+        self.assertTrue(
+            all(
+                request["total_time_seconds"] == 30
+                for request in hls_requests
+            )
         )
-        self.assertTrue(hls_requests)
         request_text = json.dumps(
             hls_requests[0],
             ensure_ascii=False,
@@ -1364,6 +1356,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             stage_ids=None,
         )
         job = simulator.jobs[0]
+        assignments = simulator._greedyUnfinishedAssignments()
         task = next(
             item
             for item in job.tasks
@@ -1384,19 +1377,64 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ),
         )
 
-        result = ManagementEfficiencyRunner._recalculate_unfinished_times(
-            manager,
-            current_time=10.0,
-            injected_events=[],
+        ManagementEfficiencyRunner._apply_all_process_assignments(
+            manager, assignments, current_time=10.0,
         )
-
-        self.assertTrue(result["applied"])
         self.assertTrue(
             simulator._isDeferredTask(
                 (job.job_id, task.operation_id)
             )
         )
         self.assertEqual(task.ready_not_before, 30.0)
+
+    def test_wait_recalculation_retains_concurrent_fault_and_new_task_assignments(self):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.init()
+        ManagementEfficiencyRunner._unblock_all_stages(simulator)
+        simulator.reoptimizeUnfinishedOperations(
+            simulator._greedyUnfinishedAssignments(), current_time=0,
+        )
+        concurrent = simulator.jobs[2].tasks[0]
+        concurrent.assigned_machine = 2
+        concurrent.ready_not_before = 60.0
+        new_task = simulator.jobs[8].tasks[0]
+        self.assertEqual(new_task.eligible_machines, (0,))
+        new_task.assigned_machine = None
+        new_task.status = "pending"
+        for machine_id, recovery_time in ((0, 30.0), (2, 45.0)):
+            machine = simulator.machines[machine_id]
+            machine.machine_status = "repairing"
+            machine.recovery_time = recovery_time
+        manager = SimpleNamespace(simulator=simulator, state=SimpleNamespace(
+            lock=threading.RLock(), plan=[], plan_revision=0, status="running",
+            _update_simulator=lambda value: None,
+        ))
+        with (
+            patch.object(simulator, "deferUnavailableTasks", wraps=simulator.deferUnavailableTasks) as defer,
+            patch.object(simulator, "reoptimizeUnfinishedOperations", wraps=simulator.reoptimizeUnfinishedOperations) as reopt,
+        ):
+            result = ManagementEfficiencyRunner._recalculate_unfinished_times(
+                manager, current_time=10.0, injected_events=[{
+                    "machine_id": 0, "disposal_method": "wait", "recovery_time": 20.0,
+                }],
+            )
+        self.assertTrue(result["applied"])
+        defer.assert_not_called()
+        self.assertFalse(reopt.call_args.kwargs["defer_unavailable"])
+        self.assertTrue(reopt.call_args.kwargs["preserve_unavailable_assignments"])
+        self.assertEqual(concurrent.assigned_machine, 2)
+        self.assertEqual(concurrent.ready_not_before, 60.0)
+        self.assertEqual(new_task.assigned_machine, 0)
+        self.assertEqual(new_task.ready_not_before, 30.0)
+        self.assertFalse(simulator.deferred_anomaly_tasks)
+        self.assertFalse(simulator.deferred_process_stage_tasks)
+        for job in simulator.jobs:
+            for task in job.tasks:
+                if task.status == "scheduled" and task.assigned_machine in {0, 2}:
+                    recovery_time = simulator.machines[task.assigned_machine].recovery_time
+                    self.assertGreaterEqual(task.ready_not_before, recovery_time)
+                    self.assertGreaterEqual(task.planned_start, recovery_time)
 
     def test_invalid_model_machine_is_replaced_with_eligible_machine(self):
         simulator = Simulator(realtime=False)
@@ -1467,7 +1505,8 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     active -= 1
                 dataset_id = request["dataset_id"]
                 manual_makespan = 100 if dataset_id == "d1" else 300
-                closed_makespan = 90 if dataset_id == "d1" else 330
+                closed_makespan = 90 if dataset_id == "d1" else 240
+                makespan_rate = 10 if dataset_id == "d1" else 20
                 return {
                     "success": True,
                     "dataset_id": dataset_id,
@@ -1492,7 +1531,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
                         "reoptimization_count": 4,
                     },
                     "comparison": {
-                        "makespan_optimization_rate": 10,
+                        "makespan_optimization_rate": makespan_rate,
                         "energy_optimization_rate": 10,
                         "penalty_optimization_rate": 20,
                         "makespan_change_percent": -10,
@@ -1559,7 +1598,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(len(result["results"]), 2)
         self.assertEqual(
             result["comparison"]["makespan_optimization_rate"],
-            -5.0,
+            15.0,
         )
         self.assertEqual(
             result["comparison"]["makespan_optimization_target"],
@@ -1601,7 +1640,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         self.assertEqual(
             config["initial_schedule_strategy"],
-            "merged",
+            "split",
         )
 
     def test_runner_uses_greedy_for_manual_mode(self):
@@ -1668,7 +1707,6 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 config["closed_loop"][
                     "initial_scheduling_method"
                 ] = method
-                config["initial_schedule_strategy"] = "merged"
                 config["method_options"][method][config_key] = 17
                 if method == "HLS":
                     config["method_options"][method][
@@ -1677,40 +1715,27 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 else:
                     config["method_options"][method]["max_iters"] = 777
 
-                merged_calls = []
+                split_calls = []
 
-                def fake_merged(
+                def fake_process_solve(
                     manager,
                     method_name,
-                    seed,
-                    reoptimization_calls,
-                    phase,
-                    method_config=None,
+                    method_config,
+                    process_id,
                 ):
-                    merged_calls.append(
+                    split_calls.append(
                         (
                             method_name,
-                            seed,
-                            phase,
                             dict(method_config or {}),
+                            process_id,
                         )
                     )
-                    reoptimization_calls.append(
-                        {
-                            "method": method_name,
-                            "config": dict(method_config or {}),
-                            "process_id": 0,
-                            "process_ids": [1, 2, 3, 4],
-                            "merged": True,
-                            "phase": phase,
-                        }
-                    )
-                    return {"success": True}
+                    return {}
 
                 with patch.object(
                     runner,
-                    "_apply_merged_schedule",
-                    side_effect=fake_merged,
+                    "_compute_initial_process_assignments",
+                    side_effect=fake_process_solve,
                 ):
                     result = runner.run(config)
 
@@ -1721,34 +1746,819 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     ]
                     if call.get("phase") == "initial"
                 ]
-                self.assertEqual(len(merged_calls), 2)
-                self.assertEqual(len(initial_calls), 1)
+                method_calls = [
+                    call for call in split_calls
+                    if call[0] == method
+                ]
+                self.assertEqual(len(method_calls), 8)
+                self.assertEqual(len(initial_calls), 4)
                 self.assertEqual(
-                    initial_calls[0]["process_ids"],
-                    [1, 2, 3, 4],
+                    {call["process_id"] for call in initial_calls},
+                    {1, 2, 3, 4},
                 )
-                self.assertEqual(
-                    initial_calls[0]["config"][config_key],
-                    30,
+                self.assertTrue(
+                    all(call["config"][config_key] == 30 for call in initial_calls)
                 )
                 if method == "HLS":
-                    self.assertEqual(
-                        initial_calls[0]["config"]["max_iter_count"],
-                        321,
+                    self.assertTrue(
+                        all(
+                            call["config"]["max_iter_count"] == 321
+                            for call in initial_calls
+                        )
                     )
-                    self.assertEqual(
-                        initial_calls[0]["config"]["seed"],
-                        2,
+                    self.assertTrue(
+                        all(call["config"]["seed"] == 2 for call in initial_calls)
                     )
                 else:
-                    self.assertEqual(
-                        initial_calls[0]["config"]["max_iters"],
-                        777,
+                    self.assertTrue(
+                        all(
+                            call["config"]["max_iters"] == 777
+                            for call in initial_calls
+                        )
                     )
-                    self.assertEqual(
-                        initial_calls[0]["config"]["seed"],
+                    self.assertTrue(
+                        all(call["config"]["seed"] == 42 for call in initial_calls)
+                    )
+
+
+class DetectionMachineIdValidationTest(unittest.TestCase):
+    PROCESSES = [
+        {"id": 1, "machine_offset": 0, "machine_count": 6},
+        {"id": 2, "machine_offset": 6, "machine_count": 5},
+        {"id": 3, "machine_offset": 11, "machine_count": 3},
+    ]
+
+    def _invalid_alarms(self, machine_count):
+        return [
+            {"is_alarm": True},
+            *[
+                {"is_alarm": True, "machine_id": raw_id}
+                for raw_id in (
+                    -1, machine_count, True, False, None, "bad", "1.5",
+                    1.5, 1.0, float("inf"), [], {}, object(),
+                )
+            ],
+        ]
+
+    def _scan(self, predictions_by_process, processes=None):
+        config = default_comparison_config("machine-id-test")
+        manager = SimpleNamespace(
+            datasets_by_id={
+                "machine-id-test": {
+                    "processes": self.PROCESSES if processes is None else processes,
+                },
+            },
+            detection_data_for_process=lambda process_id: SimpleNamespace(
+                predict=lambda *args, **kwargs: {
+                    "predictions": predictions_by_process.get(process_id, []),
+                },
+            ),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        with patch("web_app.SimulationManager", return_value=manager):
+            return runner._collect_cached_anomaly_events(config, horizon=10)
+
+    def _inject(self, predictions, process_id=2, processes=None, total_count=14):
+        workflow = Mock()
+        simulator = SimpleNamespace(
+            curr_time=5,
+            process_definitions=self.PROCESSES if processes is None else processes,
+            machines=[
+                SimpleNamespace(anomaly_type=None, machine_status="idle")
+                for _ in range(total_count)
+            ],
+            manual_control_workflow=workflow,
+            newEventId=Mock(side_effect=range(1, 100)),
+            handleEvent=Mock(),
+        )
+        manager = SimpleNamespace(
+            simulator=simulator,
+            detection_data_for_process=Mock(return_value=SimpleNamespace(
+                predict=Mock(return_value={"t": 5, "predictions": predictions}),
+            )),
+        )
+        state = {"equipment_model_checks": []}
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        with patch.object(
+            runner, "_recalculate_unfinished_times", return_value={"applied": False},
+        ):
+            runner._inject_event(
+                manager, default_comparison_config(), state, [],
+                {"type": "equipment_detection", "process_id": process_id},
+            )
+        return simulator, state["equipment_model_checks"][0]
+
+    def test_cached_scan_rejects_invalid_local_machine_ids(self):
+        for process in self.PROCESSES[:2]:
+            for alarm in self._invalid_alarms(process["machine_count"]):
+                with self.subTest(process_id=process["id"], alarm=alarm):
+                    events, summary = self._scan({process["id"]: [alarm]})
+                    self.assertEqual(events, [])
+                    self.assertEqual(summary["check_count"], 3)
+                    self.assertEqual(summary["alarm_count"], 0)
+                    self.assertEqual(summary["skipped_alarm_count"], 1)
+                    process_check = next(
+                        item for item in summary["process_checks"]
+                        if item["process_id"] == process["id"]
+                    )
+                    self.assertEqual(process_check["check_count"], 1)
+                    self.assertEqual(process_check["alarm_count"], 0)
+                    self.assertEqual(process_check["skipped_alarm_count"], 1)
+
+    def test_cached_scan_preserves_valid_local_machine_mapping(self):
+        events, summary = self._scan({
+            2: [
+                {
+                    "is_alarm": True,
+                    "machine_id": raw_id,
+                    "anomaly_type": "long_failure",
+                }
+                for raw_id in (0, "2", " 3 ", 4)
+            ] + self._invalid_alarms(5),
+        })
+        self.assertEqual([event["machine_id"] for event in events], [6, 8, 9, 10])
+        self.assertEqual([event["process_id"] for event in events], [2] * 4)
+        self.assertEqual(summary["check_count"], 3)
+        self.assertEqual(summary["alarm_count"], 4)
+        self.assertEqual(summary["skipped_alarm_count"], len(self._invalid_alarms(5)))
+
+    def test_cached_scan_supports_single_process_machine_count_fallback(self):
+        events, summary = self._scan(
+            {
+                1: [
+                    {
+                        "is_alarm": True,
+                        "machine_id": raw_id,
+                        "anomaly_type": "long_failure",
+                    }
+                    for raw_id in (0, "2", 4)
+                ]
+            },
+            processes=[{"id": 1, "num_machines": 5}],
+        )
+        self.assertEqual([event["machine_id"] for event in events], [0, 2, 4])
+        self.assertEqual(summary["check_count"], 1)
+        self.assertEqual(summary["alarm_count"], 3)
+        self.assertEqual(summary["skipped_alarm_count"], 0)
+
+    def test_manual_detection_rejects_invalid_local_machine_ids(self):
+        for process in self.PROCESSES[:2]:
+            for alarm in self._invalid_alarms(process["machine_count"]):
+                with self.subTest(process_id=process["id"], alarm=alarm):
+                    simulator, check = self._inject([alarm], process_id=process["id"])
+                    simulator.handleEvent.assert_not_called()
+                    simulator.manual_control_workflow.on_machine_anomaly.assert_not_called()
+                    self.assertEqual(check["injected_machine_ids"], [])
+                    self.assertEqual(check["prediction_count"], 1)
+                    self.assertEqual(check["alarm_count"], 1)
+                    self.assertEqual(check["skipped_alarm_count"], 1)
+
+    def test_manual_detection_preserves_valid_local_machine_mapping(self):
+        predictions = self._invalid_alarms(5) + [
+            {
+                "is_alarm": True,
+                "machine_id": raw_id,
+                "anomaly_type": "long_failure",
+            }
+            for raw_id in (0, "2", " 3 ", 4)
+        ]
+        simulator, check = self._inject(predictions)
+        self.assertEqual(check["injected_machine_ids"], [6, 8, 9, 10])
+        self.assertEqual(
+            [call.args[0].machine_id for call in simulator.handleEvent.call_args_list],
+            [6, 8, 9, 10],
+        )
+        self.assertEqual(simulator.manual_control_workflow.on_machine_anomaly.call_count, 4)
+        self.assertEqual(check["alarm_count"], len(predictions))
+        self.assertEqual(check["skipped_alarm_count"], len(self._invalid_alarms(5)))
+
+    def test_manual_detection_rejects_global_machine_ids_outside_simulator(self):
+        for machine_offset in (-1, 14):
+            with self.subTest(machine_offset=machine_offset):
+                simulator, check = self._inject(
+                    [{"is_alarm": True, "machine_id": 0}],
+                    processes=[{"id": 2, "machine_offset": machine_offset, "machine_count": 5}],
+                )
+                simulator.handleEvent.assert_not_called()
+                self.assertEqual(check["injected_machine_ids"], [])
+                self.assertEqual(check["skipped_alarm_count"], 1)
+
+
+class DetectionFaultDedupTest(unittest.TestCase):
+    def _alarm(self, machine_id=0, **extra):
+        return {
+            "machine_id": machine_id, "is_alarm": True,
+            "anomaly_type": "short_failure", "recommended_duration": 10,
+            "disposal_method": "wait", **extra,
+        }
+
+    def test_cached_anomaly_dedup_across_polls_preserves_first_valid_time(self):
+        processes = DetectionMachineIdValidationTest.PROCESSES
+        by_time = {
+            5: [self._alarm(-1, fault_event_id="same")],
+            10: [self._alarm(fault_event_id=" same ")],
+            15: [self._alarm(fault_event_id="same"),
+                 self._alarm(1, fault_event_id="same"),
+                 self._alarm(fault_event_id="other"),
+                 self._alarm(fault_event_id=None), self._alarm(),
+                 self._alarm(fault_event_id=" ")],
+        }
+        manager = SimpleNamespace(
+            datasets_by_id={"dedup": {"processes": processes}},
+            detection_data_for_process=lambda pid: SimpleNamespace(
+                predict=lambda t, **kwargs: {"predictions": (
+                    by_time[t] if pid == 1 else
+                    [self._alarm(fault_event_id="same")] if pid == 2 else []
+                )},
+            ),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config("dedup")
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+        ]
+        with patch("web_app.SimulationManager", return_value=manager):
+            events, _ = runner._collect_cached_anomaly_events(
+                config, horizon=20,
+            )
+            again, _ = runner._collect_cached_anomaly_events(
+                config, horizon=20,
+            )
+        self.assertEqual(events, again)
+        self.assertEqual(len(events), 7)
+        self.assertEqual(
+            [(ev["process_id"], ev["machine_id"], ev["time"])
+             for ev in events if str(ev["fault_event_id"]).strip() == "same"],
+            [(2, 6, 5.0), (1, 0, 10.0), (1, 1, 15.0)],
+        )
+
+    def test_manual_detection_dedup_survives_recovery_and_scopes_fault_identity(self):
+        simulator = SimpleNamespace(
+            curr_time=5, process_definitions=DetectionMachineIdValidationTest.PROCESSES,
+            machines=[SimpleNamespace(anomaly_type=None, machine_status="idle")
+                      for _ in range(14)],
+            manual_control_workflow=Mock(), newEventId=Mock(side_effect=range(100)),
+            handleEvent=Mock(),
+        )
+        provider = Mock()
+        manager = SimpleNamespace(
+            simulator=simulator,
+            detection_data_for_process=Mock(return_value=provider),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        state = {"equipment_model_checks": []}
+        config = default_comparison_config()
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+        ]
+
+        def poll(now, alarms, process_id=1):
+            simulator.curr_time = now
+            provider.predict.return_value = {"predictions": alarms}
+            runner._inject_event(manager, config, state, [], {
+                "type": "equipment_detection", "process_id": process_id,
+            })
+            return state["equipment_model_checks"][-1]["injected_machine_ids"]
+
+        with patch.object(runner, "_recalculate_unfinished_times", return_value={}):
+            self.assertEqual(poll(5, [self._alarm(-1, fault_event_id="same")]), [])
+            simulator.machines[0].anomaly_type = "short_failure"
+            self.assertEqual(poll(5, [self._alarm(fault_event_id="same")]), [])
+            simulator.machines[0].anomaly_type = None
+            self.assertEqual(poll(10, [self._alarm(fault_event_id=" same ")]), [0])
+            simulator.machines[0].machine_status = "repairing"
+            self.assertEqual(poll(15, [self._alarm(fault_event_id="same")]), [])
+            simulator.machines[0].machine_status = "idle"
+            self.assertEqual(poll(25, [self._alarm(fault_event_id="same")]), [])
+            self.assertEqual(poll(30, [self._alarm(1, fault_event_id="same")]), [1])
+            self.assertEqual(poll(30, [self._alarm(fault_event_id="same")], 2), [6])
+            self.assertEqual(poll(35, [self._alarm(fault_event_id="other")]), [0])
+            for now, extra in ((40, {}), (45, {"fault_event_id": None}),
+                               (50, {"fault_event_id": " "}), (55, {})):
+                self.assertEqual(poll(now, [self._alarm(**extra)]), [0])
+            state = {"equipment_model_checks": []}
+            self.assertEqual(poll(5, [self._alarm(fault_event_id="same")]), [0])
+        self.assertEqual(simulator.handleEvent.call_count, 9)
+
+    def test_manual_detection_dedup_state_starts_empty_for_each_run(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        observed = []
+
+        def scenario(manager, config, state, *args, **kwargs):
+            observed.append(set(state["handled_fault_event_ids"]))
+            state["handled_fault_event_ids"].add((1, 0, "same"))
+            return {"completed": True}
+
+        with (
+            patch.object(runner, "_apply_initial_schedule", return_value=([], 0)),
+            patch.object(Simulator, "updateEventQueue"),
+            patch.object(runner, "_run_scenario", side_effect=scenario),
+        ):
+            for _ in range(2):
+                runner._run_mode(
+                    default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3"),
+                    "manual", {"initial_scheduling_method": "Greedy"}, "Greedy",
+                    use_manual_workflow=True,
+                )
+        self.assertEqual(observed, [set(), set()])
+
+
+class CompletionGuardTest(unittest.TestCase):
+    def _runner(self):
+        return ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+
+    def _config(self):
+        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        config["scenario"]["equipment_anomaly"]["enabled"] = False
+        config["closed_loop"] = {
+            key: "Greedy" for key in config["closed_loop"]
+        }
+        return config
+
+    def _simulator(self, status="scheduled"):
+        simulator = Simulator(realtime=False)
+        simulator.log_tag = False
+        simulator.jobs = [SimpleNamespace(
+            job_id=0,
+            is_canceled=False,
+            tasks=[SimpleNamespace(
+                operation_id=0, status=status, assigned_machine=0,
+            )],
+        )]
+        simulator.updateEventQueue = Mock()
+        simulator.handleEvent = Mock()
+        return simulator
+
+    def _mode_result(self, completed=True):
+        return {
+            "completed": completed,
+            "termination_reason": (
+                "completed" if completed else "incomplete_queue_exhausted"
+            ),
+            "incomplete_count": 0 if completed else 1,
+            "incomplete_operations": [] if completed else [{
+                "job_id": 0, "operation_id": 0, "status": "blocked",
+                "machine_id": 0,
+            }],
+            "pending_manual_order_jobs": [],
+            "terminated_at": 100.0,
+            "makespan": 100,
+            "energy": 200,
+            "penalty": 50,
+            "finished_jobs": 10 if completed else 9,
+            "total_jobs": 10,
+            "canceled_jobs": 0,
+            "reoptimization_count": 0,
+            "runtime_seconds": 0,
+        }
+
+    def _comparison(self):
+        return {
+            "success": True,
+            "manual": self._mode_result(),
+            "closed_loop": self._mode_result(),
+            "comparison": {},
+        }
+
+    def test_max_time_rejects_next_simulator_and_scenario_events_before_dispatch(self):
+        for scenario_event in (False, True):
+            with self.subTest(scenario_event=scenario_event):
+                runner = self._runner()
+                simulator = self._simulator()
+                event = BaseEvent(1, 101)
+                simulator.event_queue = [] if scenario_event else [event]
+                plan = [{"type": "order_insert", "time": 101}] if scenario_event else []
+                with patch.object(runner, "_inject_event") as inject:
+                    result = runner._run_scenario(
+                        SimpleNamespace(simulator=simulator),
+                        {"max_simulation_time": 100}, {}, [], event_plan=plan,
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "max_time_exceeded")
+                self.assertEqual(result["terminated_at"], 0.0)
+                simulator.handleEvent.assert_not_called()
+                inject.assert_not_called()
+                self.assertEqual(simulator.event_queue, [] if scenario_event else [event])
+
+    def test_max_time_allows_boundary_and_discards_stale_transport(self):
+        simulator = self._simulator(status="completed")
+        boundary = BaseEvent(1, 100)
+        stale = TransportFinishEvent(2, 101, 999, 0, 0)
+        simulator.event_queue = [boundary, stale]
+        result = self._runner()._run_scenario(
+            SimpleNamespace(simulator=simulator),
+            {"max_simulation_time": 100}, {}, [],
+        )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["termination_reason"], "completed")
+        self.assertEqual(result["terminated_at"], 100.0)
+        simulator.handleEvent.assert_called_once_with(boundary)
+        self.assertEqual(simulator.event_queue, [])
+
+    def test_current_time_past_limit_is_rejected_even_without_events(self):
+        simulator = self._simulator(status="completed")
+        simulator.curr_time = 101
+        result = self._runner()._run_scenario(
+            SimpleNamespace(simulator=simulator),
+            {"max_simulation_time": 100}, {}, [],
+        )
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["termination_reason"], "max_time_exceeded")
+
+    def test_event_limit_rejects_remaining_events_injections_or_operations(self):
+        for remaining in ("simulator", "scenario", "operations"):
+            with self.subTest(remaining=remaining):
+                runner = self._runner()
+                simulator = self._simulator(
+                    status="scheduled" if remaining == "operations" else "completed"
+                )
+                simulator.event_queue = [BaseEvent(1, 1)]
+                if remaining == "simulator":
+                    simulator.event_queue.append(BaseEvent(2, 2))
+                plan = [{"type": "order_insert", "time": 2}] if remaining == "scenario" else []
+                with (
+                    patch("simulator.management_efficiency.MAX_SIMULATION_EVENTS", 1),
+                    patch.object(runner, "_inject_event") as inject,
+                ):
+                    result = runner._run_scenario(
+                        SimpleNamespace(simulator=simulator),
+                        {"max_simulation_time": 100}, {}, [], event_plan=plan,
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "max_events_exceeded")
+                self.assertEqual(simulator.handleEvent.call_count, 1)
+                inject.assert_not_called()
+
+    def test_event_limit_allows_completed_run_with_only_stale_transport_left(self):
+        simulator = self._simulator(status="completed")
+        simulator.event_queue = [
+            BaseEvent(1, 1), TransportFinishEvent(2, 101, 999, 0, 0),
+        ]
+        with patch("simulator.management_efficiency.MAX_SIMULATION_EVENTS", 1):
+            result = self._runner()._run_scenario(
+                SimpleNamespace(simulator=simulator), {}, {}, [],
+            )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["terminated_at"], 1.0)
+
+    def test_validation_rejects_blocked_and_unreleased_jobs_but_exempts_canceled(self):
+        simulator = self._simulator(status="blocked")
+        with self.assertRaisesRegex(RuntimeError, r"count=1.*0-0\(blocked\)"):
+            simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.jobs[0].tasks[0].status, "blocked")
+        simulator.jobs[0].tasks[0].status = "completed"
+        simulator.pending_manual_order_jobs.add(999)
+        with self.assertRaisesRegex(RuntimeError, r"pending_manual_order_jobs=\[999\]"):
+            simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.pending_manual_order_jobs, {999})
+        simulator.pending_manual_order_jobs = {0}
+        simulator.jobs[0].is_canceled = True
+        simulator.jobs[0].tasks[0].status = "processing"
+        simulator._validateSimulationCompletion()
+        self.assertEqual(simulator.collectCompletionDiagnostics(), {
+            "incomplete_count": 0, "incomplete_operations": [],
+            "pending_manual_order_jobs": [],
+        })
+
+    def test_run_mode_reports_all_queue_exhaustion_cases(self):
+        for status in ("pending", "scheduled", "processing", "blocked", "pending_approval", "missing_job"):
+            with self.subTest(status=status):
+                runner = self._runner()
+                original_run_scenario = runner._run_scenario
+                observed = {}
+
+                def empty_queue(manager, *args, **kwargs):
+                    simulator = manager.simulator
+                    simulator.event_queue.clear()
+                    for job in simulator.jobs:
+                        for task in job.tasks:
+                            task.status = status if status not in {"pending_approval", "missing_job"} else "completed"
+                    if status == "pending_approval":
+                        simulator.pending_manual_order_jobs.add(0)
+                        for task in simulator.jobs[0].tasks:
+                            task.status = "pending"
+                    elif status == "missing_job":
+                        simulator.pending_manual_order_jobs.add(999)
+                    observed.update(simulator.collectCompletionDiagnostics())
+                    return original_run_scenario(manager, *args, **kwargs)
+
+                with (
+                    patch.object(runner, "_apply_initial_schedule", return_value=([], 0)),
+                    patch.object(Simulator, "updateEventQueue"),
+                    patch.object(runner, "_run_scenario", side_effect=empty_queue),
+                ):
+                    result = runner._run_mode(
+                        self._config(), "manual", {"initial_scheduling_method": "Greedy"}, "Greedy",
+                    )
+                self.assertFalse(result["completed"])
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertIn("incomplete_queue_exhausted", result["error"])
+                for key, value in observed.items():
+                    self.assertEqual(result[key], value)
+                if status in {"pending_approval", "missing_job"}:
+                    self.assertEqual(result["pending_manual_order_jobs"], [0 if status == "pending_approval" else 999])
+                else:
+                    self.assertGreater(result["incomplete_count"], 0)
+                    self.assertEqual({item["status"] for item in result["incomplete_operations"]}, {status})
+
+    def test_baseline_failure_stops_before_scan_plan_and_anomaly_runs(self):
+        for failed_baseline in ("manual", "closed_loop"):
+            with self.subTest(failed_baseline=failed_baseline):
+                runner = self._runner()
+                config = self._config()
+                config["test_mode"] = "cached_anomaly_replay"
+                results = [self._mode_result(False)]
+                if failed_baseline == "closed_loop":
+                    results.insert(0, self._mode_result())
+                with (
+                    patch.object(runner, "_run_mode", side_effect=results) as run_mode,
+                    patch.object(runner, "_collect_cached_anomaly_events") as scan,
+                    patch.object(runner, "_build_random_event_plan") as plan,
+                    patch.object(runner, "_compare") as compare,
+                ):
+                    result = runner.run(config)
+                self.assertFalse(result["success"])
+                self.assertIn(f"baseline_{failed_baseline}", result["error"])
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertFalse(result["baseline"][failed_baseline]["completed"])
+                self.assertEqual(run_mode.call_count, len(results))
+                self.assertNotIn("anomaly_horizon", result)
+                self.assertEqual(result["comparison"], {})
+                scan.assert_not_called()
+                plan.assert_not_called()
+                compare.assert_not_called()
+
+    def test_anomaly_failure_keeps_both_diagnostics_and_rejects_comparison(self):
+        for manual_ok, closed_ok in ((False, True), (True, False), (False, False)):
+            with self.subTest(manual_ok=manual_ok, closed_ok=closed_ok):
+                runner = self._runner()
+                results = [self._mode_result(), self._mode_result(),
+                           self._mode_result(manual_ok), self._mode_result(closed_ok)]
+                plan = [{"time": 5, "type": "test_event"}]
+                with (
+                    patch.object(runner, "_run_mode", side_effect=results),
+                    patch.object(runner, "_build_random_event_plan", return_value=plan),
+                    patch.object(runner, "_compare") as compare,
+                ):
+                    result = runner.run(self._config())
+                self.assertFalse(result["success"])
+                self.assertEqual(result["manual"]["completed"], manual_ok)
+                self.assertEqual(result["closed_loop"]["completed"], closed_ok)
+                self.assertEqual(result["termination_reason"], "incomplete_queue_exhausted")
+                self.assertIn("blocked", result["error"])
+                self.assertEqual(result["anomaly_plan"], plan)
+                self.assertTrue(result["baseline"]["manual"]["completed"])
+                self.assertEqual(result["comparison"], {})
+                compare.assert_not_called()
+
+    def test_mk01_single_short_failure_wait_completes_both_modes(self):
+        runner = self._runner()
+        plan = [{
+            "type": "cached_equipment_anomaly", "time": 5.0,
+            "process_id": 1, "machine_id": 0,
+            "anomaly_type": "short_failure", "duration": 10,
+            "disposal_method": "wait",
+        }]
+        with patch.object(runner, "_build_random_event_plan", return_value=plan):
+            result = runner.run(self._config())
+        self.assertTrue(result["success"])
+        self.assertEqual(result["anomaly_plan"], plan)
+        for mode in ("manual", "closed_loop"):
+            self.assertTrue(result[mode]["completed"])
+            self.assertEqual(result[mode]["finished_jobs"], 10)
+            self.assertEqual(result[mode]["total_jobs"], 10)
+            self.assertEqual(result[mode]["incomplete_count"], 0)
+            self.assertEqual(result[mode]["incomplete_operations"], [])
+
+    def test_aggregate_excludes_explicit_and_legacy_incomplete_pairs(self):
+        legacy = self._comparison()
+        for mode in ("manual", "closed_loop"):
+            for key in ("completed", "termination_reason", "incomplete_count", "incomplete_operations", "pending_manual_order_jobs"):
+                legacy[mode].pop(key)
+        for mode in ("manual", "closed_loop"):
+            for field, value in (
+                ("completed", False), ("termination_reason", "max_time_exceeded"),
+                ("incomplete_count", 1), ("finished_jobs", 9),
+                ("pending_manual_order_jobs", [999]),
+            ):
+                with self.subTest(mode=mode, field=field):
+                    invalid = self._comparison()
+                    invalid[mode][field] = value
+                    invalid[mode]["makespan"] = 9999
+                    failed = aggregate_comparison_results([invalid, {"success": False}])
+                    self.assertFalse(failed["success"])
+                    for key in ("manual", "closed_loop", "comparison"):
+                        self.assertEqual(failed[key], {})
+                    partial = aggregate_comparison_results([invalid, legacy])
+                    self.assertTrue(partial["success"])
+                    self.assertEqual(partial["dataset_count"], 1)
+                    self.assertEqual(partial["manual"]["makespan"], 100)
+                    self.assertEqual(partial["closed_loop"]["makespan"], 100)
+
+    def test_batch_counts_returned_and_raised_failures_and_progress_consistently(self):
+        for failure in (
+            "returned", "raised", "incomplete", "truncated",
+            "missing_mode", "invalid_mode", "non_object",
+        ):
+            for partial in (False, True):
+                with self.subTest(failure=failure, partial=partial):
+                    manager = object.__new__(SimulationManager)
+                    manager.default_dataset_id = "d1"
+                    manager.datasets_by_id = {"d1": {}, "d2": {}}
+                    manager.management_efficiency_progress_lock = threading.RLock()
+                    manager.management_efficiency_progress = {"active": False}
+                    manager.model_test_controller = ModelTestParallelController(max_workers=2)
+
+                    def run(request, progress_callback=None):
+                        if partial and request["dataset_id"] == "d1":
+                            return self._comparison()
+                        if failure == "raised":
+                            raise RuntimeError("test failure")
+                        if failure == "returned":
+                            return {"success": False, "error": "test failure"}
+                        if failure == "non_object":
+                            return None
+                        result = self._comparison()
+                        result["closed_loop"]["makespan"] = 9999
+                        if failure == "incomplete":
+                            result["closed_loop"]["completed"] = False
+                        elif failure == "truncated":
+                            result["closed_loop"]["termination_reason"] = "max_events_exceeded"
+                        elif failure == "missing_mode":
+                            result["closed_loop"] = {}
+                        else:
+                            result["closed_loop"] = ["invalid mode result"]
+                        return result
+
+                    manager.management_efficiency_runner = SimpleNamespace(run=run)
+                    result = manager.run_management_efficiency_comparison({"dataset_ids": ["d1", "d2"]})
+                    self.assertEqual(result["success"], partial)
+                    self.assertEqual(result["partial_failure"], partial)
+                    self.assertEqual(result["completed_datasets"], 1 if partial else 0)
+                    self.assertEqual(result["failed_datasets"], 1 if partial else 2)
+                    self.assertEqual(result["progress"]["completed"], result["completed_datasets"])
+                    self.assertEqual(result["progress"]["failed"], result["failed_datasets"])
+                    self.assertTrue(all(
+                        item["error"] for item in result["progress"]["datasets"]
+                        if item["status"] == "failed"
+                    ))
+                    if partial:
+                        self.assertEqual(result["manual"]["makespan"], 100)
+                        self.assertEqual(result["closed_loop"]["makespan"], 100)
+                        self.assertEqual(result["dataset_count"], 1)
+                    else:
+                        for key in ("manual", "closed_loop", "comparison"):
+                            self.assertEqual(result[key], {})
+
+    def _prepare_manager_for_initial_schedule(self, dataset_id="fjsp.brandimarte.Mk01.m6j10c3"):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=10,
+            realtime=False,
+        )
+        source = manager.datasets_by_id[dataset_id]
+        manager.selected_source = source
+        manager.state.prepare(manager.speed)
+        manager.management_initial_schedule_strategy = "merged"
+        manager.management_method_options = default_comparison_config()["method_options"]
+        simulator = Simulator(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=manager.speed,
+            realtime=False,
+        )
+        simulator.log_tag = False
+        simulator.init(
+            file_path=source["raw_file"],
+            additional_file_path=source["additional_file"],
+            process_sources=source.get("processes"),
+            process_chain=True,
+        )
+        manager.simulator = simulator
+        manager.state.selected_dataset = {
+            "id": source["id"],
+            "name": source["name"],
+            "label": source["label"],
+        }
+        manager.state.set_running(simulator)
+        return manager
+
+    def test_greedy_initial_schedule_unblocks_and_plans_all_four_processes(self):
+        manager = self._prepare_manager_for_initial_schedule()
+
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        reoptimization_calls = []
+        revision_before = manager.state.plan_revision
+        with patch.object(
+            manager.simulator,
+            "reoptimizeUnfinishedOperations",
+            wraps=manager.simulator.reoptimizeUnfinishedOperations,
+        ) as reopt_spy:
+            process_ids, _ = runner._apply_initial_schedule(
+                manager,
+                "Greedy",
+                42,
+                reoptimization_calls,
+            )
+
+        self.assertEqual(process_ids, [1, 2, 3, 4])
+        self.assertEqual(reopt_spy.call_count, 1)
+        # _apply_all_process_assignments increments once directly plus once on plan structure signature change.
+        self.assertEqual(manager.state.plan_revision, revision_before + 2)
+        self.assertTrue(all(call.get("global_applied") for call in reoptimization_calls))
+        all_tasks = [
+            task for job in manager.simulator.jobs if not job.is_canceled for task in job.tasks
+        ]
+        self.assertTrue(all(task.status in {"scheduled", "completed"} for task in all_tasks))
+        self.assertEqual(
+            {task.stage_id for task in all_tasks if task.status == "scheduled"},
+            {1, 2, 3, 4},
+        )
+        self.assertEqual(
+            len(manager.simulator.preferred_machine_assignments),
+            len(all_tasks),
+        )
+
+    def test_initial_global_schedule_fills_missing_drl_and_iac_assignments_safely(self):
+        for method_name in ("DRL", "IAC"):
+            with self.subTest(method=method_name):
+                manager = self._prepare_manager_for_initial_schedule()
+
+                # Add one held dynamic order that must remain isolated during initial scheduling
+                staged = manager.simulator.stageOrderInsertForManualApproval(
+                    current_time=0.0,
+                    seed=99,
+                    order_source="manual",
+                    job_count=1,
+                )
+                held_job_ids = set(staged["job_ids"])
+
+                runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+                reoptimization_calls = []
+
+                def incomplete_assignments(*args, **kwargs):
+                    return {}
+
+                with patch.object(
+                    runner,
+                    "_compute_initial_process_assignments",
+                    side_effect=incomplete_assignments,
+                ):
+                    runner._apply_initial_schedule(
+                        manager,
+                        method_name,
                         42,
+                        reoptimization_calls,
                     )
+
+                for job in manager.simulator.jobs:
+                    if job.job_id in held_job_ids:
+                        self.assertIn(job.job_id, manager.simulator.pending_manual_order_jobs)
+                        self.assertTrue(
+                            any(task.status == "blocked" for task in job.tasks)
+                        )
+                    else:
+                        self.assertTrue(
+                            all(
+                                task.status == "scheduled"
+                                and task.assigned_machine in task.eligible_machines
+                                for task in job.tasks
+                            )
+                        )
+
+    def test_mk08_zero_anomaly_manual_baseline_schedules_all_stages_at_t0(self):
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        cfg = default_comparison_config("fjsp.brandimarte.Mk08.m10j20c2")
+        cfg["seed"] = 42
+        cfg["anomaly_seed"] = 42
+        cfg["scenario"]["order_anomaly"]["insert_enabled"] = False
+        cfg["scenario"]["equipment_anomaly"]["enabled"] = False
+        cfg["closed_loop"] = {
+            "initial_scheduling_method": "Greedy",
+            "order_anomaly_method": "Greedy",
+            "equipment_anomaly_method": "Greedy",
+        }
+        manual_methods = {
+            field: "Greedy"
+            for field in (
+                "initial_scheduling_method",
+                "manual_job_insertion_method",
+                "auto_job_insertion_method",
+                "job_cancellation_method",
+                "order_cancellation_method",
+                "equipment_long_failure_method",
+            )
+        }
+        result = runner._run_mode(
+            cfg,
+            "manual",
+            manual_methods,
+            "Greedy",
+            include_schedule=False,
+        )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["termination_reason"], "completed")
+        self.assertLess(result["makespan"], 1200.0)
 
 
 if __name__ == "__main__":

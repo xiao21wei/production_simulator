@@ -18,6 +18,10 @@ class EventType(Enum):
     MACHINE_RECOVERY = "machine_recovery"
     MATERIAL_REPLENISHMENT = "material_replenishment"
     MATERIAL_RECOVERY = "material_recovery"
+    MANUAL_PHASE_START = "manual_phase_start"
+    MANUAL_PHASE_FINISH = "manual_phase_finish"
+    MANUAL_COMMAND_APPLY = "manual_command_apply"
+    MANUAL_FEEDBACK_FINISH = "manual_feedback_finish"
 
 
 class BaseEvent:
@@ -56,6 +60,14 @@ class BaseEvent:
             return EventType.MATERIAL_REPLENISHMENT
         elif isinstance(self, MaterialRecoveryEvent):
             return EventType.MATERIAL_RECOVERY
+        elif isinstance(self, ManualPhaseStartEvent):
+            return EventType.MANUAL_PHASE_START
+        elif isinstance(self, ManualPhaseFinishEvent):
+            return EventType.MANUAL_PHASE_FINISH
+        elif isinstance(self, ManualCommandApplyEvent):
+            return EventType.MANUAL_COMMAND_APPLY
+        elif isinstance(self, ManualFeedbackFinishEvent):
+            return EventType.MANUAL_FEEDBACK_FINISH
         # elif isinstance(self, OrderUpdateEvent):
         #     return EventType.ORDER_UPDATE
         # elif isinstance(self, OperationTimeUpdateEvent):
@@ -367,6 +379,73 @@ class MachineRecoveryEvent(BaseEvent):
         )
         self.machine_status = None
         self.result = None
+
+
+class ManualPhaseStartEvent(BaseEvent):
+    """Mark the start of a five-stage manual-control phase."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        episode_id,
+        phase_name,
+        resources=None,
+    ):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.phase_name = str(phase_name)
+        self.resources = list(resources or [])
+
+
+class ManualPhaseFinishEvent(BaseEvent):
+    """Mark completion of a five-stage manual-control phase."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        episode_id,
+        phase_name,
+        resources=None,
+    ):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.phase_name = str(phase_name)
+        self.resources = list(resources or [])
+
+
+class ManualCommandApplyEvent(BaseEvent):
+    """Apply an approved manual-control decision at ``t_apply``."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        episode_id,
+        action_type,
+        payload=None,
+    ):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.action_type = str(action_type)
+        self.payload = dict(payload or {})
+        self.result = None
+
+
+class ManualFeedbackFinishEvent(BaseEvent):
+    """Release coordinator after non-blocking post-release feedback."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        episode_id,
+        resources=None,
+    ):
+        super().__init__(id, timestamp)
+        self.episode_id = str(episode_id)
+        self.resources = list(resources or [])
 
 # class OrderUpdateEvent(BaseEvent):
 #     def __init__(self, id, timestamp, job_id, new_priority):

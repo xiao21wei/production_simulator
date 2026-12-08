@@ -1471,15 +1471,6 @@
             <p class="management-card-note">
               异常缓存快速对比会先按初始完工窗口扫描一次检测模型并缓存异常事件，再使用同一异常时间线分别回放人工与闭环处置和时间更新。
             </p>
-            <div class="hidden" aria-hidden="true">
-              <label class="management-field">
-                <span>初始调度策略</span>
-                <select id="management-initial-schedule-strategy">
-                  <option value="split">四工艺分别求解后合并</option>
-                  <option value="merged" selected>四工艺联合求解</option>
-                </select>
-              </label>
-            </div>
           </section>
 
           <section class="management-config-section">
@@ -1598,7 +1589,7 @@
               </div>
               <div class="management-mode-methods">
                 <span class="management-method-badge">Greedy</span>
-                <span class="management-mode-note">所有异常调度固定使用 Greedy</span>
+                <span class="management-mode-note">初始与异常重排使用 Greedy，异常经五阶段人工流程（核实2/分析5/协调5/发布2/反馈3 min，1计划员+4协调员）</span>
               </div>
               <div class="management-kpi-grid" id="manual-management-kpis"></div>
             </article>
