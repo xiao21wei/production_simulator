@@ -18,11 +18,13 @@ import hashlib
 import json
 import random
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent
+AMJS_MAPPING_PATH = ROOT / "AMJS.mapping.json"
 RAW_DIR = ROOT / "raw"
 ADD_DIR = ROOT / "add"
 DELIVERY_COST_DIR = ROOT / "delivery_cost"
@@ -171,6 +173,21 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@lru_cache(maxsize=1)
+def load_amjs_output_names() -> dict[str, str]:
+    if not AMJS_MAPPING_PATH.is_file():
+        return {}
+    mapping = json.loads(AMJS_MAPPING_PATH.read_text(encoding="utf-8"))
+    return {
+        Path(item["old_name"]).with_suffix(".txt").name: item["new_name"]
+        for item in mapping.get("instances", [])
+    }
+
+
+def output_name(source: Path, amjs_names: dict[str, str]) -> str:
+    return amjs_names.get(source.name, source.with_suffix(".fjs").name)
+
+
 def write_dataset(source: Path) -> dict[str, Any]:
     parsed = parse_instance(source)
     seed = int(hashlib.sha256(source.name.encode("utf-8")).hexdigest()[:16], 16)
@@ -189,10 +206,10 @@ def write_dataset(source: Path) -> dict[str, Any]:
                 values.extend([option["machine"], option["time"]])
         raw_rows.append(" ".join(str(value) for value in values))
 
-    output_name = source.with_suffix(".fjs").name
-    raw_path = RAW_DIR / output_name
-    add_path = ADD_DIR / output_name
-    delivery_path = DELIVERY_COST_DIR / output_name
+    dataset_name = output_name(source, load_amjs_output_names())
+    raw_path = RAW_DIR / dataset_name
+    add_path = ADD_DIR / dataset_name
+    delivery_path = DELIVERY_COST_DIR / dataset_name
     raw_path.write_text("\n".join(raw_rows) + "\n", encoding="utf-8")
     add_path.write_text(
         "\n".join(energy_rows + matrix_rows) + "\n",
@@ -251,25 +268,26 @@ def main() -> None:
             )
         )
 
-    expected = {item["source"] for item in instances}
-    generated_raw = {path.stem + ".txt" for path in RAW_DIR.glob("*.fjs")}
-    generated_add = {path.stem + ".txt" for path in ADD_DIR.glob("*.fjs")}
+    amjs_names = load_amjs_output_names()
     expected_file_names = {
-        source.with_suffix(".fjs").name for source in sources
-    } - {Path(item["source"]).with_suffix(".fjs").name for item in skipped}
+        output_name(source, amjs_names) for source in sources
+    } - {
+        output_name(Path(item["source"]), amjs_names)
+        for item in skipped
+    }
     for output_dir in (RAW_DIR, ADD_DIR, DELIVERY_COST_DIR):
         for output_path in output_dir.glob("*.fjs"):
             if output_path.name not in expected_file_names:
                 output_path.unlink()
-    generated_raw = {path.stem + ".txt" for path in RAW_DIR.glob("*.fjs")}
-    generated_add = {path.stem + ".txt" for path in ADD_DIR.glob("*.fjs")}
+    generated_raw = {path.name for path in RAW_DIR.glob("*.fjs")}
+    generated_add = {path.name for path in ADD_DIR.glob("*.fjs")}
     generated_delivery = {
-        path.stem + ".txt" for path in DELIVERY_COST_DIR.glob("*.fjs")
+        path.name for path in DELIVERY_COST_DIR.glob("*.fjs")
     }
     if (
-        expected != generated_raw
-        or expected != generated_add
-        or expected != generated_delivery
+        expected_file_names != generated_raw
+        or expected_file_names != generated_add
+        or expected_file_names != generated_delivery
     ):
         raise SystemExit(
             "Generated raw/add/delivery-cost files do not match "

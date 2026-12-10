@@ -7,6 +7,29 @@
 
 当前模拟器的五类重调度算法对这些数据的使用方式如下：
 
+## 实例命名
+
+调度实例统一使用 `AMJS.T{家族编号}.{三位序号}.fjs`，同一实例在
+`raw/add/raw1/add1/raw2/add2/raw3/add3/delivery_cost/delivery_cost1`
+以及工艺、物料配置目录中共享同一文件名：
+
+| 编号 | 原始数据家族 | 实例数 |
+| --- | --- | ---: |
+| `T1` | Barnes | 21 |
+| `T2` | Brandimarte | 10 |
+| `T3` | Dauzere | 18 |
+| `T4` | Hurink | 260 |
+
+序号按照各家族原始文件名的字典序从 `001` 开始编号。例如
+`fjsp.barnes.mt10c1.m11j10c2.fjs` 对应 `AMJS.T1.001.fjs`。
+完整的旧名到新名映射保存在 `AMJS.mapping.json`，可使用以下命令校验：
+
+```bash
+python datasets/rename_amjs_datasets.py --check
+```
+
+`datasets_mo/` 保留原始文件名，不参与 AMJS 重命名。
+
 | 算法 | 输入 |
 | --- | --- |
 | Greedy | 模拟器已加载的 Task 候选机器和加工时间 |
@@ -14,6 +37,19 @@
 | LNS | `raw` + 合并后的 `add`/`delivery_cost` |
 | HLS | 主要使用 `raw`；`add` 仅做格式校验 |
 | IAC | `raw` + `add` + `delivery_cost` |
+
+模型测试页的 LNS 标签及其 FIFO+SPT、DRL、NCO、NSGA-II、NSGA-III 对比方法
+使用独立的 `delivery_cost1/`。`datasets_mo/add/` 能对应到的 31 个实例直接提取
+Job 级交付字段；其余 278 个实例按 `create_ins.py` 的固定种子和交付生成逻辑，
+从主 `raw/` 实例补充生成。所有文件名均映射到主 `raw/` 数据集：
+
+```bash
+python datasets/import_model_test_delivery.py
+python datasets/import_model_test_delivery.py --check
+```
+
+实时监控页面的重调度仍使用各数据集原有的 `delivery_cost/`；该独立目录只用于
+模型测试，避免改变在线仿真当前的交付参数。
 
 标准 API 为 `/api/reoptimize/{greedy|drl|lns|hls|iac}`。实时监控页面的
 LNS 请求只限制 30 秒总计算时间，范围为 DRL 初始解和 LNS 搜索，不包含

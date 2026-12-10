@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCE_RAW_DIR = ROOT / "raw"
 SOURCE_ADD_DIR = ROOT / "add"
 MANIFEST_PATH = ROOT / "followup_processes_manifest.json"
+DATASET_MAPPING_PATH = ROOT / "AMJS.mapping.json"
 DELIVERY_ROOT = ROOT / "delivery_cost"
 PROCESS_GENERATION_CONFIG_ROOT = ROOT / "process_generation_configs"
 MATERIAL_CONFIG_ROOT = ROOT / "material_configs"
@@ -43,6 +44,19 @@ DELIVERY_HEADER = (
 INTERSTAGE_TRANSPORT_TIME = (2, 4, 3)
 DUE_BUFFER_FACTOR = 1.50
 MATERIAL_RESERVE_FACTOR = 1.20
+
+
+def load_amjs_seed_names() -> dict[str, str]:
+    if not DATASET_MAPPING_PATH.is_file():
+        return {}
+    mapping = json.loads(DATASET_MAPPING_PATH.read_text(encoding="utf-8"))
+    return {
+        item["new_name"]: item["old_name"]
+        for item in mapping.get("instances", [])
+    }
+
+
+AMJS_SEED_NAMES = load_amjs_seed_names()
 
 
 @dataclass(frozen=True)
@@ -427,7 +441,13 @@ MACHINE_FACTOR_RANGES = {
 
 
 def stable_seed(*parts: Any) -> int:
-    value = "|".join(str(part) for part in parts)
+    normalized_parts = [
+        AMJS_SEED_NAMES.get(Path(part).name, str(part))
+        if isinstance(part, (str, Path))
+        else part
+        for part in parts
+    ]
+    value = "|".join(str(part) for part in normalized_parts)
     return int(hashlib.sha256(value.encode("utf-8")).hexdigest()[:16], 16)
 
 
