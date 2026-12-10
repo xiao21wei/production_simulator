@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from urllib.parse import urlencode
@@ -10,6 +11,91 @@ from urllib.request import Request, urlopen
 
 
 DEFAULT_KG_API_URL = "http://127.0.0.1:8081"
+HEALTHY_KG_FAULT_LABELS = {
+    "000",
+    "health",
+    "healthy",
+    "l0",
+    "normal",
+}
+KG_FAULT_COMPONENT_ALIASES = {
+    "accum": "Accumulator",
+    "accumulator": "Accumulator",
+    "cooler": "Cooler",
+    "pump": "Pump",
+    "valve": "Valve",
+}
+
+
+def normalize_kg_fault_label(value):
+    """Convert detection/event labels to the class names accepted by KG."""
+    if value is None:
+        return None
+    candidate = str(value).strip()
+    if not candidate or candidate.casefold() in HEALTHY_KG_FAULT_LABELS:
+        return None
+    if ":" in candidate:
+        candidate = candidate.split(":", 1)[0].strip()
+        if not candidate or candidate.casefold() in HEALTHY_KG_FAULT_LABELS:
+            return None
+        return candidate
+    if "=" in candidate:
+        key, raw_value = candidate.split("=", 1)
+        key = key.strip()
+        raw_value = raw_value.strip()
+        if not key or not raw_value:
+            return None
+        normalized_key = re.sub(r"[^A-Za-z0-9]+", "", key)
+        canonical_key = KG_FAULT_COMPONENT_ALIASES.get(
+            normalized_key.casefold(),
+            key,
+        )
+        if canonical_key and canonical_key[0].islower():
+            canonical_key = canonical_key[0].upper() + canonical_key[1:]
+        return f"{canonical_key}_{raw_value}"
+    match = re.fullmatch(r"([A-Za-z]+)[_-]?(\d+)", candidate)
+    if match:
+        key, code = match.groups()
+        canonical_key = KG_FAULT_COMPONENT_ALIASES.get(
+            key.casefold(),
+            key,
+        )
+        if canonical_key and canonical_key[0].islower():
+            canonical_key = canonical_key[0].upper() + canonical_key[1:]
+        return f"{canonical_key}_{code}"
+    return candidate
+
+
+def normalize_kg_fault_context(raw_fault_class, active_fault_labels=None):
+    """Return canonical raw class plus non-health active labels."""
+    raw_parts = []
+    raw_value = (
+        str(raw_fault_class).strip()
+        if raw_fault_class is not None
+        else ""
+    )
+    for component in re.split(r"[,+]", raw_value):
+        normalized = normalize_kg_fault_label(component)
+        if normalized and normalized not in raw_parts:
+            raw_parts.append(normalized)
+
+    labels = []
+    values = (
+        active_fault_labels
+        if isinstance(active_fault_labels, (list, tuple, set))
+        else [active_fault_labels]
+    )
+    for value in values:
+        normalized = normalize_kg_fault_label(value)
+        if normalized and normalized not in labels:
+            labels.append(normalized)
+
+    if not raw_parts and labels:
+        raw_parts.extend(labels)
+    for normalized in raw_parts:
+        if normalized not in labels:
+            labels.append(normalized)
+    return "+".join(raw_parts) or None, labels
 
 
 class KnowledgeGraphClient:

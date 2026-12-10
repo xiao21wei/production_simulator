@@ -42,6 +42,7 @@ def solve_baseline(
     config_path=None,
     python_executable=None,
     timeout=120,
+    allow_first_feasible_overrun=False,
     num_samples=1,
     seed=42,
     model_path=None,
@@ -81,7 +82,15 @@ def solve_baseline(
     if method == "drl" and not resolved_model.is_file():
         raise FileNotFoundError(f"DRL model checkpoint not found: {resolved_model}")
 
-    process_timeout = float(timeout) + 20.0
+    # The DRL baseline does not expose an internal iteration deadline. The
+    # requested timeout remains the reported search budget, while the process
+    # allowance also covers model loading, serialization, and parallel CPU
+    # contention.
+    process_timeout = (
+        None
+        if allow_first_feasible_overrun
+        else max(float(timeout) + 10.0, 30.0)
+    )
     python_path = resolve_python_executable(python_executable)
     raw_path = Path(paths["raw_file"])
     additional_path = Path(paths["additional_file"])
@@ -149,6 +158,10 @@ def solve_baseline(
             )
         environment = os.environ.copy()
         environment.setdefault("MPLCONFIGDIR", str(root / "matplotlib"))
+        environment["OMP_NUM_THREADS"] = "1"
+        environment["MKL_NUM_THREADS"] = "1"
+        environment["OPENBLAS_NUM_THREADS"] = "1"
+        environment["NUMEXPR_NUM_THREADS"] = "1"
         import subprocess
         started_at = time.monotonic()
         try:
@@ -201,6 +214,7 @@ def solve_baseline(
         "n_machines": int(row["num_mas"]),
         "n_operations": len(schedule),
         "objectives": objectives,
+        "pareto_front": row.get("pareto_front", []),
         "delivery_cost": objectives.get("penalty"),
         "initial_objectives": row.get("initial_objectives"),
         "fifo_objectives": row.get("fifo_objectives"),
@@ -219,6 +233,9 @@ def solve_baseline(
             "python_executable": python_path,
             "method": method,
             "timeout": timeout,
+            "allow_first_feasible_overrun": bool(
+                allow_first_feasible_overrun
+            ),
         },
         "schedule": schedule,
         "sequence": [],

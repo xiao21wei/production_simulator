@@ -91,7 +91,7 @@ POST /api/reoptimize/drl
 
 ```json
 {
-  "instance_name": "fjsp.brandimarte.Mk03.m8j15c5",
+  "instance_name": "AMJS.T2.003",
   "raw_lines": "15 8 5\n<15 行作业数据>",
   "additional_lines": "<15 行加工能耗>\n<15 行作业特征>\n<运输时间矩阵>\n<运输能耗矩阵>",
   "num_samples": 2,
@@ -120,7 +120,7 @@ POST /api/reoptimize/drl
 ```json
 {
   "success": true,
-  "instance_name": "fjsp.brandimarte.Mk03.m8j15c5",
+  "instance_name": "AMJS.T2.003",
   "model": "model.pt",
   "device": "cpu",
   "num_samples": 2,
@@ -192,7 +192,7 @@ python -m json.tool output_schema.json >/dev/null
 python -m json.tool test_input.json >/dev/null
 ```
 
-完整推理测试需要安装 `requirements.txt` 中的依赖，然后在能够导入 `bentoml` 和 `torch` 的环境中启动服务。当前 `test_input.json` 使用 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs` 和 `datasets/add/fjsp.brandimarte.Mk03.m8j15c5.fjs` 实例，并将采样数设为 `2`，便于在部署页面先做快速连通性测试。
+完整推理测试需要安装 `requirements.txt` 中的依赖，然后在能够导入 `bentoml` 和 `torch` 的环境中启动服务。当前 `test_input.json` 使用 `datasets/raw/AMJS.T2.003.fjs` 和 `datasets/add/AMJS.T2.003.fjs` 实例，并将采样数设为 `2`，便于在部署页面先做快速连通性测试。
 
 ## 7. 部署前检查清单
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>生产调度实时监控</title>
+  <title>全流程生产调度与异常闭环管控平台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/styles.css?v=20261207-local-top5-results">
   <link rel="stylesheet" href="/kg_panel.css?v=20261205-larger-font">
@@ -16,7 +16,7 @@
     <div class="brand">
       <span class="brand-mark"></span>
       <div class="brand-copy">
-        <h1>生产调度实时监控</h1>
+        <h1>全流程生产调度与异常闭环管控平台</h1>
         <nav class="page-switch" aria-label="页面切换">
           <button
             id="monitor-view-button"
@@ -1170,13 +1170,13 @@
               <div id="lns-test-dataset-options" class="model-test-checkbox-list"></div>
             </div>
             <label class="model-test-field" hidden>
-              <span>候选采样数</span>
-              <small>范围：≥1 · 默认：2</small>
+              <span>DRL 对比采样数</span>
+              <small>LNS 默认参数取自 DRL-LNS-code · 范围：≥1</small>
               <input
                 id="lns-test-num-samples"
                 type="number"
                 min="1"
-                value="2"
+                value="20"
               >
             </label>
             <label class="model-test-field" hidden>
@@ -1202,12 +1202,12 @@
             </label>
             <label class="model-test-field" hidden>
               <span>最大迭代次数</span>
-              <small>范围：≥1 · 默认：2000</small>
+              <small>范围：≥1 · 默认：5000</small>
               <input
                 id="lns-test-max-iters"
                 type="number"
                 min="1"
-                value="2000"
+                value="5000"
               >
             </label>
           </div>
@@ -1457,20 +1457,15 @@
             <p class="management-card-note">
               默认选择 Brandimarte Mk01–Mk10，可通过数据集选择器调整测试范围。
             </p>
-            <label class="management-field">
-              <span>测试模式</span>
-              <select id="management-test-mode">
-                <option value="event_driven" selected>
-                  实时事件驱动
-                </option>
-                <option value="cached_anomaly_replay">
-                  异常缓存快速对比
-                </option>
-              </select>
-            </label>
-            <p class="management-card-note">
-              异常缓存快速对比会先按初始完工窗口扫描一次检测模型并缓存异常事件，再使用同一异常时间线分别回放人工与闭环处置和时间更新。
-            </p>
+            <div class="hidden" aria-hidden="true">
+              <label class="management-field">
+                <span>初始调度策略</span>
+                <select id="management-initial-schedule-strategy">
+                  <option value="split">四工艺分别求解后合并</option>
+                  <option value="merged" selected>四工艺联合求解</option>
+                </select>
+              </label>
+            </div>
           </section>
 
           <section class="management-config-section">
@@ -1533,34 +1528,6 @@
               </p>
             </article>
 
-            <article class="management-anomaly-card">
-              <strong>自动异常处置</strong>
-              <p class="management-card-note">
-                不人工插入设备或物料异常。每 5 个时间单位对四个工艺各执行一次设备异常检测，设备异常直接采用模型告警结果；新增订单消耗库存后出现的物料不足，由原系统自动补料并恢复。
-              </p>
-            </article>
-
-          </section>
-
-          <section class="management-config-section">
-            <h3>闭环管控调度方法</h3>
-            <div class="management-method-grid">
-              <label class="management-field">
-                <span>初始调度</span>
-                <select data-closed-loop-method="initial_scheduling_method"></select>
-              </label>
-              <label class="management-field">
-                <span>订单异常</span>
-                <select data-closed-loop-method="order_anomaly_method"></select>
-              </label>
-              <label class="management-field">
-                <span>设备异常</span>
-                <select data-closed-loop-method="equipment_anomaly_method"></select>
-              </label>
-            </div>
-            <p class="management-card-note">
-              初始调度固定采用四工艺联合问题。订单异常方法用于随机新增订单后的重调度；设备异常方法用于检测模型告警触发重调度的场景。HLS 和 LNS 固定使用模型测试默认参数及 30 秒预算。
-            </p>
           </section>
         </aside>
 
@@ -1812,7 +1779,7 @@
 
   <div id="error-banner" class="error-banner hidden"></div>
   <script src="/vendor/echarts.min.js?v=20261205-larger-font"></script>
-  <script src="/app.js?v=20261207-stamping-all-methods"></script>
+  <script src="/app.js?v=20261209-management-config"></script>
   <script src="/kg_panel.js?v=20261205-model-test-chart-text"></script>
 </body>
 </html>

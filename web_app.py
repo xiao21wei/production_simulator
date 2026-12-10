@@ -1,4 +1,5 @@
 import argparse
+import copy
 import csv
 import json
 import mimetypes
@@ -11,11 +12,19 @@ import tempfile
 import threading
 import time
 import traceback
+import warnings
 from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+
+warnings.filterwarnings(
+    "ignore",
+    message=r"The pynvml package is deprecated.*",
+    category=FutureWarning,
+)
 
 from simulator.config import (
     DEFAULT_CONFIG_PATH,
@@ -38,7 +47,11 @@ from simulator.construction import (
 from simulator.detection_data import MachineDetectionDataProvider
 from simulator.drl_lns import DRL_LNS_CONFIG_FIELDS
 from simulator.nsga_solver import NSGA_CONFIG_FIELDS
-from simulator.kg_client import DEFAULT_KG_API_URL, KnowledgeGraphClient
+from simulator.kg_client import (
+    DEFAULT_KG_API_URL,
+    KnowledgeGraphClient,
+    normalize_kg_fault_context,
+)
 from simulator.management_efficiency import (
     DEFAULT_BRANDIMARTE_INSTANCES,
     ManagementEfficiencyRunner,
@@ -58,7 +71,10 @@ from simulator.event import (
 )
 from simulator.reoptimization import (
     HLS_OPTION_FIELDS,
+    MODEL_TEST_LNS_DELIVERY_COST_DIR,
     REOPTIMIZATION_API_ENDPOINTS,
+    _expand_lns_model_test_tasks,
+    _finalize_lns_batch_results,
     build_transport_aware_gantt,
     drl_reoptimize as run_drl_reoptimization,
     greedy_reoptimize as run_greedy_reoptimization,
@@ -79,6 +95,56 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_ROOT = PROJECT_ROOT / "web"
 KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
+MODEL_TEST_LNS_METHOD_SOURCES = {
+    "lns": {
+        "solver_root": str(PROJECT_ROOT / "DRL-LNS-code"),
+        "config_path": str(
+            PROJECT_ROOT / "DRL-LNS-code" / "config_lns_benchmark.json"
+        ),
+    },
+    "drl": {
+        "solver_root": str(PROJECT_ROOT / "DRL-LNS-code"),
+        "config_path": str(
+            PROJECT_ROOT / "DRL-LNS-code" / "config_lns_benchmark.json"
+        ),
+    },
+    "nco": {
+        "solver_root": str(PROJECT_ROOT / "DRL-LNS-code"),
+        "model_path": str(
+            PROJECT_ROOT
+            / "DRL-LNS-code"
+            / "NCO"
+            / "models"
+            / "10x5_mo_daniel_conditional_op_and_mch_mak_ear_tar_cos_ene_con_MO.pth"
+        ),
+    },
+    "nsga2": {
+        "solver_root": str(PROJECT_ROOT / "DRL-LNS"),
+        "config_path": str(
+            PROJECT_ROOT
+            / "DRL-LNS"
+            / "config_lns_datasets_nsga2.json"
+        ),
+    },
+    "nsga3": {
+        "solver_root": str(PROJECT_ROOT / "DRL-LNS"),
+        "config_path": str(
+            PROJECT_ROOT
+            / "DRL-LNS"
+            / "config_lns_datasets_nsga3.json"
+        ),
+    },
+}
+PYTHON_MODEL_TEST_METHODS = {
+    "drl",
+    "hcpga",
+    "FIFO_EET",
+    "FIFO_SPT",
+    "MOPNR_EET",
+    "MOPNR_SPT",
+    "MWKR_EET",
+    "MWKR_SPT",
+}
 LOCAL_INFERENCE_SPECS = {
     "motor": {
         "root": PROJECT_ROOT / "电机_本地推理",
@@ -1591,6 +1657,14 @@ class SimulationManager:
         self.management_efficiency_history_root = (
             self.log_dir / "management_efficiency"
         )
+        self.model_test_history_root = self.log_dir / "model_test"
+        self.model_test_reuse_latest_results = bool(
+            config.get("model_test", {}).get(
+                "reuse_latest_results",
+                True,
+            )
+        )
+        self.model_test_artifact_lock = threading.RLock()
         self.management_efficiency_run_record = None
         self.management_efficiency_artifact_lock = threading.RLock()
         self._management_efficiency_progress_last_write = 0.0
@@ -2300,6 +2374,11 @@ class SimulationManager:
     ):
         """Dispatch one LNS-family baseline by method name."""
         method = str(method or "lns").strip().lower()
+        options = {
+            **MODEL_TEST_LNS_METHOD_SOURCES.get(method, {}),
+            **dict(options),
+        }
+        options.setdefault("allow_first_feasible_overrun", True)
         if method in {"nsga2", "nsga3"}:
             nsga_options = {
                 key: options[key]
@@ -2313,9 +2392,13 @@ class SimulationManager:
                     "config_path",
                     "python_executable",
                     "timeout",
+                    "allow_first_feasible_overrun",
                 )
                 if key in options
             }
+            common_options["delivery_cost_dir"] = (
+                MODEL_TEST_LNS_DELIVERY_COST_DIR
+            )
             return self.test_nsga_model(
                 dataset_id=dataset_id,
                 process_id=process_id,
@@ -2323,7 +2406,7 @@ class SimulationManager:
                 **common_options,
                 **nsga_options,
             )
-        if method in {"fifo_spt", "drl"}:
+        if method == "drl":
             baseline_options = {
                 key: options[key]
                 for key in (
@@ -2331,12 +2414,16 @@ class SimulationManager:
                     "config_path",
                     "python_executable",
                     "timeout",
+                    "allow_first_feasible_overrun",
                     "num_samples",
                     "seed",
                     "model_path",
                 )
                 if key in options
             }
+            baseline_options["delivery_cost_dir"] = (
+                MODEL_TEST_LNS_DELIVERY_COST_DIR
+            )
             return self.test_baseline_model(
                 dataset_id=dataset_id,
                 process_id=process_id,
@@ -2354,9 +2441,13 @@ class SimulationManager:
                     "seed",
                     "python_executable",
                     "timeout",
+                    "allow_first_feasible_overrun",
                 )
                 if key in options
             }
+            nco_options["delivery_cost_dir"] = (
+                MODEL_TEST_LNS_DELIVERY_COST_DIR
+            )
             return self.test_nco_model(
                 dataset_id=dataset_id,
                 process_id=process_id,
@@ -2374,7 +2465,7 @@ class SimulationManager:
                 **lns_options,
             )
         raise ValueError(
-            "method must be one of: lns, fifo_spt, drl, nco, "
+            "method must be one of: lns, drl, nco, "
             "nsga2, nsga3."
         )
 
@@ -2438,14 +2529,15 @@ class SimulationManager:
                 if key in hls_options
             }
         )
-        if method == "hls":
+        if method in PYTHON_MODEL_TEST_METHODS:
+            model_result = self._run_python_model_test_isolated(
+                method,
+                request,
+            )
+        elif method == "hls":
             scheduler = self._get_hls_scheduler()
         elif method == "nsga2":
             scheduler = self._get_nsga2_scheduler()
-        elif method == "drl":
-            scheduler = self._get_drl_scheduler()
-        elif method == "hcpga":
-            scheduler = self._get_hcpga_scheduler()
         elif method in HLS_RULE_METHODS:
             scheduler = self._get_rule_scheduler(method)
         else:
@@ -2453,7 +2545,9 @@ class SimulationManager:
                 "method must be one of: hls, nsga2, drl, "
                 + ", ".join(sorted(HLS_RULE_METHODS))
             )
-        if method in {"hls", "nsga2"}:
+        if method in PYTHON_MODEL_TEST_METHODS:
+            pass
+        elif method in {"hls", "nsga2"}:
             model_result = scheduler.predict(request)
         else:
             with self._get_model_execution_lock("hls-python-engine"):
@@ -2473,6 +2567,43 @@ class SimulationManager:
             },
             "result": model_result,
         }
+
+    @staticmethod
+    def _run_python_model_test_isolated(method, request):
+        timeout_seconds = max(
+            900.0,
+            float(request.get("total_time_seconds", 60)) * 5.0 + 300.0,
+        )
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT_ROOT / "model_test_worker.py"),
+            ],
+            input=json.dumps(
+                {
+                    "method": method,
+                    "request": request,
+                },
+                ensure_ascii=False,
+            ),
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            cwd=str(PROJECT_ROOT),
+        )
+        try:
+            payload = json.loads(completed.stdout)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"{method} isolated worker returned invalid output: "
+                f"{completed.stderr[-2000:]}"
+            ) from exc
+        if completed.returncode != 0 or not payload.get("success", False):
+            raise RuntimeError(
+                payload.get("error")
+                or f"{method} isolated worker failed."
+            )
+        return payload
 
     def _run_model_test_batch_task(self, suite, task):
         method = str(task.get("method") or "").strip()
@@ -2500,6 +2631,101 @@ class SimulationManager:
                 method=method or "InfluenceAwareConstruct",
             )
         raise ValueError("suite must be one of: hls, lns, construction.")
+
+    @staticmethod
+    def _model_test_task_key(task):
+        return (
+            str(task.get("dataset_id")),
+            str(task.get("method") or "").strip().lower(),
+            int(task.get("process_id", 1)),
+        )
+
+    def _load_latest_model_test_results(self, suite, tasks):
+        """Return successful results indexed by the suite's latest CSV."""
+        if (
+            not getattr(self, "model_test_reuse_latest_results", False)
+            or not tasks
+        ):
+            return {}
+        root = getattr(self, "model_test_history_root", None)
+        if root is None:
+            return {}
+        latest_dir = Path(root) / "latest"
+        csv_path = latest_dir / f"{suite}_latest.csv"
+        if not csv_path.is_file():
+            return {}
+        requested = {
+            (
+                str(task.get("dataset_id")),
+                self._model_test_file_key(task.get("method")),
+                int(task.get("process_id", 1)),
+            )
+            for task in tasks
+        }
+        cached = {}
+        with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        for row in rows:
+            success = str(row.get("success", "")).strip().lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            dataset_id = str(row.get("dataset_id") or "")
+            method_key = self._model_test_file_key(row.get("method"))
+            try:
+                task_process_id = int(row.get("process_id") or 1)
+            except (TypeError, ValueError):
+                task_process_id = 1
+            key = (dataset_id, method_key, task_process_id)
+            if not success or key not in requested:
+                continue
+
+            model_path = (
+                latest_dir
+                / "models"
+                / f"{suite}__{method_key}__p{task_process_id}.json"
+            )
+            full_result = None
+            if model_path.is_file():
+                try:
+                    document = json.loads(
+                        model_path.read_text(encoding="utf-8")
+                    )
+                    for task_result in document.get(
+                        "latest_run",
+                        {},
+                    ).get("results", []):
+                        if task_result.get("dataset_id") == dataset_id:
+                            full_result = copy.deepcopy(task_result)
+                            break
+                except (OSError, ValueError, AttributeError):
+                    pass
+            if full_result is None:
+                full_result = {
+                    "success": True,
+                    "dataset_id": dataset_id,
+                    "method": row.get("method"),
+                    "process_id": task_process_id,
+                    "result": {
+                        "objectives": {
+                            "makespan": row.get("makespan"),
+                            "energy": row.get("energy"),
+                            "penalty": row.get("penalty"),
+                        },
+                        "fifo_objectives": {
+                            "makespan": row.get("fifo_makespan"),
+                            "energy": row.get("fifo_energy"),
+                            "penalty": row.get("fifo_penalty"),
+                        },
+                        "hypervolume": row.get("hypervolume"),
+                        "runtime_seconds": row.get("runtime_seconds"),
+                    },
+                    "runs_requested": row.get("runs_requested"),
+                    "runs_completed": row.get("runs_completed"),
+                }
+            cached[key] = full_result
+        return cached
 
     def run_model_test_batch(self, suite, tasks, process_id=1):
         suite = str(suite or "").strip().lower()
@@ -2534,20 +2760,75 @@ class SimulationManager:
                 }
             )
 
-        results, execution = self.model_test_controller.run(
+        cached_results = self._load_latest_model_test_results(
+            suite,
             normalized_tasks,
-            lambda task: self._run_model_test_batch_task(suite, task),
         )
+        run_tasks = [
+            task for task in normalized_tasks
+            if self._model_test_task_key(task) not in cached_results
+        ]
+        execution_tasks = run_tasks
+        if suite == "lns":
+            execution_tasks = _expand_lns_model_test_tasks(
+                run_tasks
+            )
+
+        results, execution = self.model_test_controller.run(
+            execution_tasks,
+            lambda task: self._run_model_test_batch_task(
+                suite,
+                task,
+            ),
+        )
+        if suite == "lns":
+            results, lns_execution = _finalize_lns_batch_results(
+                run_tasks,
+                execution_tasks,
+                results,
+            )
+            execution = {
+                **execution,
+                **lns_execution,
+            }
+        executed_by_key = {
+            self._model_test_task_key(task): result
+            for task, result in zip(run_tasks, results)
+        }
+        results = [
+            cached_results.get(self._model_test_task_key(task))
+            or executed_by_key[self._model_test_task_key(task)]
+            for task in normalized_tasks
+        ]
+        reused_jobs = len(cached_results)
+        execution["requested_jobs"] = len(normalized_tasks)
+        execution["completed_jobs"] = (
+            reused_jobs + int(execution.get("completed_jobs", 0))
+        )
+        execution["failed_jobs"] = int(execution.get("failed_jobs", 0))
+        execution["reused_jobs"] = reused_jobs
         failed_jobs = int(execution.get("failed_jobs", 0))
         completed_jobs = int(execution.get("completed_jobs", 0))
-        return {
+        incomplete_groups = int(
+            execution.get("incomplete_groups", 0)
+        )
+        response = {
             "success": completed_jobs > 0,
-            "partial_failure": failed_jobs > 0 and completed_jobs > 0,
+            "partial_failure": (
+                completed_jobs > 0
+                and (failed_jobs > 0 or incomplete_groups > 0)
+            ),
             "suite": suite,
             "process_id": int(process_id),
             "requested_jobs": int(execution.get("requested_jobs", 0)),
             "completed_jobs": completed_jobs,
             "failed_jobs": failed_jobs,
+            "reused_jobs": execution.get("reused_jobs", 0),
+            "executed_jobs": len(run_tasks),
+            "run_attempts": execution.get("run_attempts"),
+            "completed_runs": execution.get("completed_runs"),
+            "failed_runs": execution.get("failed_runs"),
+            "incomplete_groups": incomplete_groups,
             "elapsed_seconds": execution.get("elapsed_seconds", 0.0),
             "parallel_workers": execution.get("parallel_workers"),
             "environment": {
@@ -2566,6 +2847,345 @@ class SimulationManager:
             },
             "results": results,
         }
+        response["persistence"] = self._persist_model_test_batch(
+            suite,
+            normalized_tasks,
+            results,
+            execution,
+        )
+        return response
+
+    @staticmethod
+    def _model_test_file_key(value):
+        normalized = re.sub(
+            r"[^0-9A-Za-z._-]+",
+            "_",
+            str(value or "").strip(),
+        ).strip("._")
+        return normalized.lower() or "unknown"
+
+    @classmethod
+    def _write_model_test_suite_csv(
+        cls,
+        latest_dir,
+        suite,
+        run_id=None,
+        exclude_methods=None,
+    ):
+        target_run_id = run_id
+        excluded_method_keys = {
+            cls._model_test_file_key(method)
+            for method in (exclude_methods or ())
+        }
+        latest_dir = Path(latest_dir)
+        models_dir = latest_dir / "models"
+        suite_prefix = f"{cls._model_test_file_key(suite)}__"
+        columns = [
+            "run_id",
+            "updated_at",
+            "dataset_id",
+            "method",
+            "process_id",
+            "success",
+            "error",
+            "makespan",
+            "energy",
+            "penalty",
+            "fifo_makespan",
+            "fifo_energy",
+            "fifo_penalty",
+            "hypervolume",
+            "runtime_seconds",
+            "runs_requested",
+            "runs_completed",
+        ]
+        rows = []
+        for model_path in sorted(models_dir.glob("*.json")):
+            if not model_path.stem.startswith(suite_prefix):
+                continue
+            try:
+                document = json.loads(
+                    model_path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError):
+                continue
+            if (
+                not isinstance(document, dict)
+                or document.get("suite") not in {None, suite}
+                or (
+                    target_run_id is not None
+                    and document.get("latest_run_id") != target_run_id
+                )
+            ):
+                continue
+            method = document.get("method", model_path.stem)
+            if cls._model_test_file_key(method) in excluded_method_keys:
+                continue
+            latest_run = document.get("latest_run", {})
+            tasks = latest_run.get("tasks", [])
+            results = latest_run.get("results", [])
+            if not isinstance(tasks, list) or not isinstance(results, list):
+                continue
+            current_run_id = latest_run.get("run_id")
+            updated_at = (
+                latest_run.get("updated_at")
+                or document.get("updated_at")
+            )
+            for task, task_result in zip(tasks, results):
+                if not isinstance(task, dict) or not isinstance(
+                    task_result,
+                    dict,
+                ):
+                    continue
+                result = task_result.get("result")
+                if not isinstance(result, dict):
+                    result = {}
+                objectives = result.get("objectives")
+                if not isinstance(objectives, dict):
+                    objectives = {}
+                fifo = result.get("fifo_objectives")
+                if not isinstance(fifo, dict):
+                    fifo = {}
+                rows.append(
+                    {
+                        "run_id": current_run_id,
+                        "updated_at": updated_at,
+                        "dataset_id": (
+                            task_result.get("dataset_id")
+                            or task.get("dataset_id")
+                        ),
+                        "method": method,
+                        "process_id": int(
+                            task_result.get("process_id")
+                            or task.get("process_id", 1)
+                        ),
+                        "success": bool(task_result.get("success")),
+                        "error": task_result.get("error"),
+                        "makespan": objectives.get("makespan"),
+                        "energy": objectives.get("energy"),
+                        "penalty": objectives.get("penalty"),
+                        "fifo_makespan": fifo.get("makespan"),
+                        "fifo_energy": fifo.get("energy"),
+                        "fifo_penalty": fifo.get("penalty"),
+                        "hypervolume": result.get("hypervolume"),
+                        "runtime_seconds": result.get("runtime_seconds"),
+                        "runs_requested": task_result.get(
+                            "runs_requested"
+                        ),
+                        "runs_completed": task_result.get(
+                            "runs_completed"
+                        ),
+                    }
+                )
+
+        path = latest_dir / f"{suite}_latest.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+        return path
+
+    def _persist_model_test_batch(
+        self,
+        suite,
+        tasks,
+        results,
+        execution,
+    ):
+        root = getattr(self, "model_test_history_root", None)
+        if root is None:
+            return None
+        root = Path(root)
+        latest_dir = root / "latest"
+        models_dir = latest_dir / "models"
+        index_path = latest_dir / "index.json"
+        now = datetime.now(timezone.utc)
+        updated_at = now.isoformat()
+        run_id = now.strftime("%Y%m%dT%H%M%S_%fZ")
+        execution_summary = {
+            key: value
+            for key, value in execution.items()
+            if key != "results"
+        }
+        grouped = {}
+        for task, task_result in zip(tasks, results):
+            method = str(
+                task_result.get("method")
+                or task.get("method")
+                or "unknown"
+            ).strip()
+            task_process_id = int(
+                task_result.get("process_id")
+                or task.get("process_id", 1)
+            )
+            group_key = (method, task_process_id)
+            grouped.setdefault(group_key, []).append(
+                {
+                    "task": dict(task),
+                    "result": task_result,
+                }
+            )
+
+        with getattr(
+            self,
+            "model_test_artifact_lock",
+            threading.RLock(),
+        ):
+            index = {"models": {}}
+            if index_path.is_file():
+                try:
+                    loaded_index = json.loads(
+                        index_path.read_text(encoding="utf-8")
+                    )
+                    if isinstance(loaded_index, dict):
+                        index.update(loaded_index)
+                        if not isinstance(index.get("models"), dict):
+                            index["models"] = {}
+                except (OSError, ValueError):
+                    pass
+
+            persisted_models = []
+            for (method, task_process_id), entries in grouped.items():
+                file_key = "__".join(
+                    (
+                        self._model_test_file_key(suite),
+                        self._model_test_file_key(method),
+                        f"p{task_process_id}",
+                    )
+                )
+                model_path = models_dir / f"{file_key}.json"
+                datasets = {}
+                if model_path.is_file():
+                    try:
+                        previous = json.loads(
+                            model_path.read_text(encoding="utf-8")
+                        )
+                        if isinstance(
+                            previous.get("datasets"),
+                            dict,
+                        ):
+                            datasets.update(previous["datasets"])
+                    except (OSError, ValueError, AttributeError):
+                        pass
+
+                for entry in entries:
+                    task_result = entry["result"]
+                    dataset_id = (
+                        task_result.get("dataset_id")
+                        or entry["task"].get("dataset_id")
+                    )
+                    if not dataset_id:
+                        continue
+                    datasets[str(dataset_id)] = {
+                        "dataset_id": str(dataset_id),
+                        "method": method,
+                        "suite": suite,
+                        "process_id": task_process_id,
+                        "updated_at": updated_at,
+                        "run_id": run_id,
+                        "success": bool(task_result.get("success")),
+                        "error": task_result.get("error"),
+                        "task": entry["task"],
+                        "result": task_result,
+                    }
+
+                persisted = {
+                    "suite": suite,
+                    "method": method,
+                    "process_id": task_process_id,
+                    "updated_at": updated_at,
+                    "latest_run_id": run_id,
+                    "execution": execution_summary,
+                    "latest_run": {
+                        "run_id": run_id,
+                        "updated_at": updated_at,
+                        "tasks": [
+                            entry["task"]
+                            for entry in entries
+                        ],
+                        "results": [
+                            entry["result"]
+                            for entry in entries
+                        ],
+                    },
+                    "datasets": datasets,
+                }
+                self._write_management_efficiency_json(
+                    model_path,
+                    persisted,
+                )
+                index["models"][file_key] = {
+                    "suite": suite,
+                    "method": method,
+                    "process_id": task_process_id,
+                    "updated_at": updated_at,
+                    "latest_run_id": run_id,
+                    "path": str(model_path),
+                    "dataset_count": len(datasets),
+                }
+                persisted_models.append(
+                    {
+                        "key": file_key,
+                        "path": str(model_path),
+                    }
+                )
+
+            latest_csv = self._write_model_test_suite_csv(
+                latest_dir,
+                suite,
+                run_id,
+            )
+            index.update(
+                {
+                    "updated_at": updated_at,
+                    "latest_run_id": run_id,
+                    "root": str(latest_dir),
+                    "latest_csv": str(latest_csv),
+                }
+            )
+            self._write_management_efficiency_json(index_path, index)
+        return {
+            "root": str(latest_dir),
+            "index_path": str(index_path),
+            "latest_csv": str(latest_csv),
+            "models": persisted_models,
+        }
+
+    def _persist_model_test_single(
+        self,
+        suite,
+        dataset_id,
+        method,
+        process_id,
+        result,
+    ):
+        task = {
+            "dataset_id": dataset_id,
+            "method": method,
+            "process_id": int(process_id),
+            "options": {},
+        }
+        return self._persist_model_test_batch(
+            suite,
+            [task],
+            [
+                {
+                    **dict(result),
+                    "dataset_id": dataset_id,
+                    "method": method,
+                }
+            ],
+            {
+                "requested_jobs": 1,
+                "completed_jobs": 1 if result.get("success") else 0,
+                "failed_jobs": 0 if result.get("success") else 1,
+                "elapsed_seconds": result.get("result", {}).get(
+                    "runtime_seconds",
+                    0.0,
+                ),
+            },
+        )
 
     @staticmethod
     def _write_management_efficiency_json(path, payload):
@@ -2964,6 +3584,15 @@ class SimulationManager:
         """Run manual and closed-loop management scenarios in isolation."""
         if not isinstance(request, dict):
             raise ValueError("comparison request must be an object.")
+        request = {
+            **dict(request),
+            "test_mode": "event_driven",
+            "closed_loop": {
+                "initial_scheduling_method": "HLS",
+                "order_anomaly_method": "HLS",
+                "equipment_anomaly_method": "HLS",
+            },
+        }
         dataset_ids = request.get("dataset_ids")
         if dataset_ids is None:
             default_dataset_ids = [
@@ -4188,6 +4817,7 @@ class SimulationManager:
         t,
         predictions,
         process_id=1,
+        normalize_fault_classes=False,
     ):
         """Inject predicted anomalies once for one aligned detection time."""
         if not self.anomaly_handling_enabled:
@@ -4390,81 +5020,119 @@ class SimulationManager:
                         and raw_fault_class != "normal"
                         else []
                     )
+                if normalize_fault_classes:
+                    (
+                        raw_fault_class,
+                        active_fault_labels,
+                    ) = normalize_kg_fault_context(
+                        raw_fault_class,
+                        active_fault_labels,
+                    )
 
                 if (
                     self.kg_client is not None
                     and getattr(self.kg_client, "enabled", False)
                 ):
-                    kg_fault_class = (
-                        raw_fault_class
-                        or "+".join(active_fault_labels)
-                        or prediction_type
-                        or "unknown"
+                    kg_fault_class = raw_fault_class or (
+                        "+".join(active_fault_labels)
+                        if active_fault_labels
+                        else None
                     )
-                    stage_end = min(
-                        len(self.simulator.machines),
-                        machine_offset + process_machine_count,
-                    )
-                    active_in_stage = sum(
-                        1
-                        for idx in range(machine_offset, stage_end)
-                        if (
-                            self.simulator.machines[idx].anomaly_type is not None
-                            or self.simulator.machines[idx].machine_status
-                            in {"failed", "repairing", "degraded"}
+                    if normalize_fault_classes and kg_fault_class is None:
+                        kg_fault_class = None
+                    elif not normalize_fault_classes:
+                        kg_fault_class = (
+                            kg_fault_class
+                            or prediction_type
+                            or "unknown"
                         )
-                    )
-                    completed_jobs_in_stage = sum(
-                        1
-                        for job in getattr(self.simulator, "jobs", [])
-                        if any(
-                            getattr(task, "stage_id", 1) == normalized_process_id
-                            and task.status == "completed"
-                            for task in job.tasks
+                    if kg_fault_class is None:
+                        kg_payload = None
+                    else:
+                        stage_end = min(
+                            len(self.simulator.machines),
+                            machine_offset + process_machine_count,
                         )
-                    )
-                    try:
-                        kg_sim_time = float(self._current_event_timestamp())
-                    except (AttributeError, TypeError, ValueError):
-                        kg_sim_time = float(prediction_t)
-                    kg_payload = {
-                        "process_id": normalized_process_id,
-                        "machine_id": machine_id,
-                        "local_machine_id": local_machine_id,
-                        "sim_time": kg_sim_time,
-                        "raw_fault_class": str(kg_fault_class),
-                        "active_fault_labels": (
-                            active_fault_labels
-                            or (
-                                [str(kg_fault_class)]
-                                if kg_fault_class not in {None, "normal"}
-                                else []
+                        active_in_stage = sum(
+                            1
+                            for idx in range(machine_offset, stage_end)
+                            if (
+                                self.simulator.machines[idx].anomaly_type
+                                is not None
+                                or self.simulator.machines[idx].machine_status
+                                in {"failed", "repairing", "degraded"}
                             )
-                        ),
-                        "confidence": float(
-                            prediction.get(
-                                "probability",
-                                prediction.get("anomaly_score", 0.9),
+                        )
+                        completed_jobs_in_stage = sum(
+                            1
+                            for job in getattr(self.simulator, "jobs", [])
+                            if any(
+                                getattr(task, "stage_id", 1)
+                                == normalized_process_id
+                                and task.status == "completed"
+                                for task in job.tasks
                             )
-                        ),
-                        "fault_event_id": fault_event_id,
-                        "sensor_summary": (
-                            prediction.get("sensor_summary")
-                            if isinstance(prediction.get("sensor_summary"), dict)
-                            else {}
-                        ),
-                        "context": {
-                            "machine_status": str(machine.machine_status),
-                            "pending_count": len(
-                                getattr(machine, "pending_operations", [])
+                        )
+                        try:
+                            kg_sim_time = float(
+                                self._current_event_timestamp()
+                            )
+                        except (AttributeError, TypeError, ValueError):
+                            kg_sim_time = float(prediction_t)
+                        kg_payload = {
+                            "process_id": normalized_process_id,
+                            "machine_id": machine_id,
+                            "local_machine_id": local_machine_id,
+                            "sim_time": kg_sim_time,
+                            "raw_fault_class": str(kg_fault_class),
+                            "active_fault_labels": (
+                                active_fault_labels
+                                or [str(kg_fault_class)]
                             ),
-                            "stage_machine_count": process_machine_count,
-                            "active_anomalies_in_stage": active_in_stage,
-                            "completed_jobs_in_stage": completed_jobs_in_stage,
-                            "has_transferred_workpieces": completed_jobs_in_stage > 0,
-                        },
-                    }
-                    kg_candidate = self.kg_client.infer(kg_payload)
+                            "confidence": float(
+                                prediction.get(
+                                    "probability",
+                                    prediction.get("anomaly_score", 0.9),
+                                )
+                            ),
+                            "fault_event_id": fault_event_id,
+                            "sensor_summary": (
+                                prediction.get("sensor_summary")
+                                if isinstance(
+                                    prediction.get("sensor_summary"),
+                                    dict,
+                                )
+                                else {}
+                            ),
+                            "context": {
+                                "machine_status": str(
+                                    machine.machine_status
+                                ),
+                                "pending_count": len(
+                                    getattr(
+                                        machine,
+                                        "pending_operations",
+                                        [],
+                                    )
+                                ),
+                                "stage_machine_count": (
+                                    process_machine_count
+                                ),
+                                "active_anomalies_in_stage": (
+                                    active_in_stage
+                                ),
+                                "completed_jobs_in_stage": (
+                                    completed_jobs_in_stage
+                                ),
+                                "has_transferred_workpieces": (
+                                    completed_jobs_in_stage > 0
+                                ),
+                            },
+                        }
+                    if kg_payload is not None:
+                        kg_candidate = self.kg_client.infer(kg_payload)
+                    else:
+                        kg_candidate = None
                     if (
                         isinstance(kg_candidate, dict)
                         and isinstance(kg_candidate.get("decision"), dict)
@@ -5276,6 +5944,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "id": source["id"],
                     "name": source["name"],
                     "label": source["label"],
+                    "family": source.get("family"),
+                    "family_code": source.get("family_code"),
+                    "sequence": source.get("sequence"),
                     "num_jobs": source["num_jobs"],
                     "num_machines": source["num_machines"],
                     "is_default": source["is_default"],
@@ -6055,6 +6726,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/model-test/lns":
             try:
                 method = body.get("method", "lns")
+                method_key = str(method).strip().lower()
+                body = {
+                    **MODEL_TEST_LNS_METHOD_SOURCES.get(method_key, {}),
+                    **body,
+                }
                 if method in {"nsga2", "nsga3"}:
                     nsga_options = {
                         key: body[key]
@@ -6073,12 +6749,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         )
                         if key in body
                     }
+                    common_options["delivery_cost_dir"] = (
+                        MODEL_TEST_LNS_DELIVERY_COST_DIR
+                    )
                     result = self.server.manager.test_nsga_model(
                         method=method,
                         **common_options,
                         **nsga_options,
                     )
-                elif method in {"fifo_spt", "drl"}:
+                elif method == "drl":
                     baseline_options = {
                         key: body[key]
                         for key in (
@@ -6094,6 +6773,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         )
                         if key in body
                     }
+                    baseline_options["delivery_cost_dir"] = (
+                        MODEL_TEST_LNS_DELIVERY_COST_DIR
+                    )
                     result = self.server.manager.test_baseline_model(
                         method=method,
                         **baseline_options,
@@ -6114,6 +6796,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         )
                         if key in body
                     }
+                    nco_options["delivery_cost_dir"] = (
+                        MODEL_TEST_LNS_DELIVERY_COST_DIR
+                    )
                     result = self.server.manager.test_nco_model(
                         **nco_options,
                     )
@@ -6127,6 +6812,19 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         dataset_id=body.get("dataset_id"),
                         process_id=body.get("process_id", 1),
                         **options,
+                    )
+                persist = getattr(
+                    self.server.manager,
+                    "_persist_model_test_single",
+                    None,
+                )
+                if callable(persist):
+                    result["persistence"] = persist(
+                        "lns",
+                        result.get("dataset_id") or body.get("dataset_id"),
+                        method,
+                        body.get("process_id", 1),
+                        result,
                     )
                 self._send_json(result)
             except (TypeError, ValueError, FileNotFoundError) as exc:
@@ -6154,6 +6852,19 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     method=body.get("method", "hls"),
                     **options,
                 )
+                persist = getattr(
+                    self.server.manager,
+                    "_persist_model_test_single",
+                    None,
+                )
+                if callable(persist):
+                    result["persistence"] = persist(
+                        "hls",
+                        result.get("dataset_id") or body.get("dataset_id"),
+                        result.get("method") or body.get("method", "hls"),
+                        body.get("process_id", 1),
+                        result,
+                    )
                 self._send_json(result)
             except (TypeError, ValueError) as exc:
                 self._send_json(
@@ -6177,6 +6888,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     ),
                     process_id=body.get("process_id", 1),
                 )
+                persist = getattr(
+                    self.server.manager,
+                    "_persist_model_test_single",
+                    None,
+                )
+                if callable(persist):
+                    result["persistence"] = persist(
+                        "construction",
+                        result.get("dataset_id") or body.get("dataset_id"),
+                        result.get("method")
+                        or body.get("method", "InfluenceAwareConstruct"),
+                        body.get("process_id", 1),
+                        result,
+                    )
                 self._send_json(result)
             except (TypeError, ValueError, FileNotFoundError) as exc:
                 self._send_json(

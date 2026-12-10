@@ -80,10 +80,10 @@ are embedded in `add`:
 ./build/influence_aware_scheduler \
   --construct InfluenceAwareConstruct \
   --dataset-root ../datasets \
-  --raw ../datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs \
-  --add ../datasets/add/fjsp.brandimarte.Mk03.m8j15c5.fjs \
+  --raw ../datasets/raw/AMJS.T2.003.fjs \
+  --add ../datasets/add/AMJS.T2.003.fjs \
   --delivery-cost \
-  ../datasets/delivery_cost/fjsp.brandimarte.Mk03.m8j15c5.fjs
+  ../datasets/delivery_cost/AMJS.T2.003.fjs
 ```
 
 The supported `--construct` values are:

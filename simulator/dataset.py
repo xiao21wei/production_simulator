@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,10 +13,34 @@ PROCESS_STAGE_DEFINITIONS = (
     (3, "涂装", "raw2", "add2", 3600),
     (4, "总装", "raw3", "add3", 5400),
 )
+AMJS_DATASET_PATTERN = re.compile(
+    r"^AMJS\.(?P<family_code>T[1-4])\.(?P<sequence>\d{3})$"
+)
+AMJS_FAMILY_BY_CODE = {
+    "T1": "barnes",
+    "T2": "brandimarte",
+    "T3": "dauzere",
+    "T4": "hurink",
+}
 
 
 class DatasetValidationError(ValueError):
     """Raised when a multi-objective dataset is inconsistent or incomplete."""
+
+
+def parse_amjs_dataset_id(dataset_id):
+    """Return family and sequence metadata for an AMJS dataset identifier."""
+    match = AMJS_DATASET_PATTERN.fullmatch(str(dataset_id or ""))
+    if match is None:
+        raise DatasetValidationError(
+            f"Dataset ID must match AMJS.T1-T4.NNN: {dataset_id}"
+        )
+    family_code = match.group("family_code")
+    return {
+        "family_code": family_code,
+        "family": AMJS_FAMILY_BY_CODE[family_code],
+        "sequence": int(match.group("sequence")),
+    }
 
 
 @dataclass(frozen=True)
@@ -179,6 +204,7 @@ def list_dataset_sources(dataset_root, default_raw_path=None):
             continue
 
         dataset_id = raw_path.stem
+        identity = parse_amjs_dataset_id(dataset_id)
         delivery_cost_path = infer_delivery_cost_path(additional_path)
         if (
             delivery_cost_path is not None
@@ -188,9 +214,10 @@ def list_dataset_sources(dataset_root, default_raw_path=None):
         sources.append(
             {
                 "id": dataset_id,
-                "name": dataset_id.removeprefix("fjsp."),
-                "label": f"{dataset_id.removeprefix('fjsp.')} · "
+                "name": dataset_id,
+                "label": f"{dataset_id} · "
                          f"{num_jobs} jobs × {num_machines} machines",
+                **identity,
                 "num_jobs": num_jobs,
                 "num_machines": num_machines,
                 "raw_file": str(raw_path.resolve()),

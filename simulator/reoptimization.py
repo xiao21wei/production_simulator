@@ -1,5 +1,6 @@
 """Reoptimization functions shared by the dashboard APIs."""
 
+import copy
 from dataclasses import asdict
 import math
 from pathlib import Path
@@ -12,11 +13,18 @@ from simulator.dataset import (
 from simulator.drl_lns import (
     DRL_LNS_CONFIG_FIELDS,
     LNS_OPTION_FIELDS,
+    load_lns_runner_settings,
     solve_drl_lns,
 )
 from simulator.nsga_solver import NSGA_CONFIG_FIELDS, solve_nsga
 from simulator.baseline_solver import solve_baseline
 from simulator.nco_solver import solve_nco
+from simulator.objective_metrics import (
+    deduplicate_points,
+    drl_hv_single_norm01,
+    non_dominated_points,
+    objective_mapping,
+)
 
 
 HLS_OPTION_FIELDS = (
@@ -29,16 +37,14 @@ HLS_OPTION_FIELDS = (
     "tabu_length",
 )
 HYPERVOLUME_REFERENCE_RATIO = 2.0
-LNS_HV_PORTFOLIO_SEEDS = (0, 3, 5, 6, 7, 42)
-LNS_HV_LARGE_PORTFOLIO_SEEDS = {
-    17: (7, 18),
-    18: (10, 11, 18),
-}
-LNS_HV_FOCUSED_INSTANCE_SEEDS = {
-    "fjsp.barnes.seti5cc.m17j15c2": (18,),
-    "fjsp.barnes.seti5xy.m17j15c2": (7,),
-    "fjsp.barnes.seti5xxx.m18j15c4": (11,),
-    "fjsp.barnes.seti5xyz.m18j15c2": (10,),
+MODEL_TEST_LNS_DELIVERY_COST_DIR = "delivery_cost1"
+LNS_MODEL_TEST_RUNS = 1
+LNS_MODEL_TEST_METHODS = {
+    "lns",
+    "drl",
+    "nco",
+    "nsga2",
+    "nsga3",
 }
 OBJECTIVE_ALIASES = {
     "makespan": ("makespan",),
@@ -53,6 +59,59 @@ OBJECTIVE_ALIASES = {
         "earliness_tardiness_cost",
     ),
 }
+
+
+def _model_test_process_source(
+    manager,
+    process_source,
+    delivery_cost_dir=None,
+):
+    """Optionally replace a model-test process source for one test suite."""
+    if not delivery_cost_dir:
+        return process_source
+    raw_name = Path(process_source["raw_file"]).name
+    delivery_path = (
+        Path(manager.dataset_root)
+        / delivery_cost_dir
+        / raw_name
+    )
+    if not delivery_path.is_file():
+        raise FileNotFoundError(
+            "Model-test delivery-cost dataset not found: "
+            f"{delivery_path}"
+        )
+    return {
+        **process_source,
+        "delivery_cost_file": str(delivery_path),
+    }
+
+
+def _lns_model_test_options(manager, options):
+    """Use DRL-LNS-code defaults, with explicit request values taking priority."""
+    _, runner_config = load_lns_runner_settings(
+        config_path=manager.drl_lns_config.get("config_path"),
+        solver_root=manager.drl_lns_config.get("solver_root"),
+    )
+    lns_options = copy.deepcopy(runner_config.get("lns_paras", {}))
+    lns_options.pop("time_limit_sec", None)
+    normalized = {
+        "num_samples": int(runner_config.get("num_sample", 1)),
+        "seed": int(runner_config.get("global_seed", 42)),
+        "allow_cross_scale": bool(
+            runner_config.get("allow_cross_scale", True)
+        ),
+        "lns_options": lns_options,
+    }
+    for key, value in options.items():
+        if key == "lns_options":
+            if not isinstance(value, dict):
+                raise ValueError("lns_options must be a JSON object.")
+            normalized["lns_options"].update(copy.deepcopy(value))
+        elif key in LNS_OPTION_FIELDS and key != "seed":
+            normalized["lns_options"][key] = copy.deepcopy(value)
+        else:
+            normalized[key] = copy.deepcopy(value)
+    return normalized
 
 
 def _objective_tuple(values):
@@ -83,11 +142,12 @@ def compute_hypervolume(
     fifo_objectives,
     reference_ratio=HYPERVOLUME_REFERENCE_RATIO,
 ):
-    """Compute single-point 3D HV in FIFO-normalized objective space.
+    """Compute normalized single-point HV in FIFO-ratio objective space.
 
     Each objective is divided by the FIFO baseline. The reference point is
-    ``(reference_ratio, reference_ratio, reference_ratio)``. This matches the
-    metric used by the DRL-LNS, NSGA and NCO solvers.
+    ``(reference_ratio, reference_ratio, reference_ratio)``. The result is
+    normalized to ``[0, 1]`` by
+    ``DRL-LNS-code/eval/moo_metrics.hv_single_norm01``.
     """
     point = _objective_tuple(objectives)
     reference = _objective_tuple(fifo_objectives)
@@ -95,15 +155,10 @@ def compute_hypervolume(
         return None
     if not math.isfinite(float(reference_ratio)) or reference_ratio <= 0:
         raise ValueError("reference_ratio must be a positive number")
-    ratios = [
-        value / (baseline + 1e-9)
-        for value, baseline in zip(point, reference)
-    ]
-    if any(ratio >= reference_ratio for ratio in ratios):
-        return 0.0
-    return math.prod(
-        reference_ratio - ratio
-        for ratio in ratios
+    return drl_hv_single_norm01(
+        point,
+        reference,
+        reference_ratio=reference_ratio,
     )
 
 
@@ -117,6 +172,8 @@ def ensure_hypervolume(model_result):
     )
     if hypervolume is not None:
         model_result["hypervolume"] = round(hypervolume, 12)
+        model_result["hypervolume_method"] = "hv_single_norm01"
+        model_result["hypervolume_normalization"] = "fifo_spt_ratio"
         model_result["hypervolume_reference"] = "fifo_spt"
         model_result["hypervolume_reference_ratio"] = (
             HYPERVOLUME_REFERENCE_RATIO
@@ -132,23 +189,363 @@ def ensure_hypervolume(model_result):
     return model_result
 
 
-def _lns_portfolio_seeds(
-    requested_seed,
-    machine_count,
-    instance_name,
-):
-    focused = LNS_HV_FOCUSED_INSTANCE_SEEDS.get(instance_name)
-    if focused is not None:
-        return list(focused)
-    configured = LNS_HV_LARGE_PORTFOLIO_SEEDS.get(
-        int(machine_count),
-        LNS_HV_PORTFOLIO_SEEDS,
+def _nested_model_result(batch_result):
+    nested = batch_result.get("result")
+    return nested if isinstance(nested, dict) else batch_result
+
+
+def _feasible_points_from_result(batch_result):
+    if not batch_result.get("success", False):
+        return []
+    model_result = _nested_model_result(batch_result)
+    if model_result.get("feasible") is False:
+        return []
+    candidates = []
+    for key in (
+        "feasible_solutions",
+        "pareto_front",
+        "pareto_objectives",
+        "elite_objectives",
+    ):
+        values = model_result.get(key)
+        if not isinstance(values, (list, tuple)):
+            continue
+        for value in values:
+            point = _objective_tuple(value)
+            if point is not None:
+                candidates.append(point)
+    selected = _objective_tuple(model_result.get("objectives"))
+    if selected is not None:
+        candidates.append(selected)
+    return deduplicate_points(candidates)
+
+
+def _feasible_front_from_result(batch_result):
+    return non_dominated_points(
+        _feasible_points_from_result(batch_result)
     )
+
+
+def _entry_hv_single_norm01(batch_result):
+    model_result = _nested_model_result(batch_result)
+    objectives = _objective_tuple(model_result.get("objectives"))
+    fifo_objectives = _objective_tuple(model_result.get("fifo_objectives"))
+    if objectives is None or fifo_objectives is None:
+        return None
+    return drl_hv_single_norm01(objectives, fifo_objectives)
+
+
+def _expand_lns_model_test_tasks(tasks):
+    expanded = []
+    for task in tasks:
+        method = str(task.get("method") or "").strip().lower()
+        if method not in LNS_MODEL_TEST_METHODS:
+            raise ValueError(
+                "LNS model-test methods must be one of: "
+                + ", ".join(sorted(LNS_MODEL_TEST_METHODS))
+            )
+        options = copy.deepcopy(task.get("options") or {})
+        base_seed = options.get("seed", 50 if method == "nco" else 42)
+        try:
+            base_seed = int(base_seed)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("seed must be an integer.") from exc
+        if base_seed < 0:
+            raise ValueError("seed must be non-negative.")
+        for run_index in range(LNS_MODEL_TEST_RUNS):
+            run_options = copy.deepcopy(options)
+            run_options["seed"] = base_seed + run_index
+            expanded.append(
+                {
+                    **task,
+                    "method": method,
+                    "options": run_options,
+                    "run_index": run_index,
+                    "base_seed": base_seed,
+                }
+            )
+    return expanded
+
+
+def _run_summary(entry, evaluated_run=None, hypervolume=None):
+    model_result = _nested_model_result(entry)
+    objectives = _objective_tuple(model_result.get("objectives"))
+    summary = {
+        "run_index": int(entry.get("run_index", 0)),
+        "seed": model_result.get("seed", entry.get("seed")),
+        "success": bool(entry.get("success", False)),
+        "objectives": (
+            objective_mapping(objectives)
+            if objectives is not None
+            else None
+        ),
+    }
+    if not summary["success"]:
+        summary["error"] = entry.get("error")
+    if evaluated_run is not None:
+        summary["hypervolume"] = evaluated_run["hypervolume"]
+        summary["raw_front"] = [
+            objective_mapping(point)
+            for point in evaluated_run["raw_front"]
+        ]
+        summary["normalized_front"] = [
+            objective_mapping(point)
+            for point in evaluated_run["normalized_front"]
+        ]
+    elif hypervolume is not None:
+        summary["hypervolume"] = hypervolume
+    return summary
+
+
+def _finalize_lns_batch_results(tasks, expanded_tasks, run_results):
+    entries_by_group = {}
+    entries_by_dataset = {}
+    for task, result in zip(expanded_tasks, run_results):
+        entry = {
+            **result,
+            "run_index": int(task.get("run_index", 0)),
+            "seed": (task.get("options") or {}).get("seed"),
+        }
+        key = (str(task["dataset_id"]), str(task["method"]))
+        entries_by_group.setdefault(key, []).append(entry)
+        entries_by_dataset.setdefault(str(task["dataset_id"]), []).append(
+            (task, entry)
+        )
+
+    finalized_by_group = {}
+    completed_runs = 0
+    failed_runs = 0
+    incomplete_groups = 0
+    for dataset_id, dataset_entries in entries_by_dataset.items():
+        dataset_entries.sort(
+            key=lambda item: (
+                str(item[0]["method"]),
+                int(item[0].get("run_index", 0)),
+            )
+        )
+        run_hypervolumes = {}
+        for task, entry in dataset_entries:
+            if not entry.get("success", False):
+                failed_runs += 1
+                continue
+            hypervolume = _entry_hv_single_norm01(entry)
+            if hypervolume is None:
+                failed_runs += 1
+                continue
+            completed_runs += 1
+            run_hypervolumes[id(entry)] = hypervolume
+
+        for task in tasks:
+            if str(task["dataset_id"]) != dataset_id:
+                continue
+            method = str(task["method"])
+            entries = sorted(
+                entries_by_group.get((dataset_id, method), []),
+                key=lambda entry: entry["run_index"],
+            )
+            successful_entries = [
+                entry for entry in entries
+                if bool(entry.get("success", False))
+                and _feasible_front_from_result(entry)
+                and id(entry) in run_hypervolumes
+            ]
+            if not successful_entries:
+                error_messages = [
+                    str(entry.get("error"))
+                    for entry in entries
+                    if entry.get("error")
+                ]
+                finalized_by_group[(dataset_id, method)] = {
+                    "success": False,
+                    "dataset_id": dataset_id,
+                    "method": method,
+                    "runs_requested": LNS_MODEL_TEST_RUNS,
+                    "runs_completed": len(successful_entries),
+                    "runs": [
+                        _run_summary(entry)
+                        for entry in entries
+                    ],
+                    "error": (
+                        "No feasible objectives were returned."
+                        if not error_messages
+                        else "; ".join(error_messages)
+                    ),
+                }
+                continue
+
+            if len(successful_entries) < LNS_MODEL_TEST_RUNS:
+                incomplete_groups += 1
+            representative = max(
+                successful_entries,
+                key=lambda entry: run_hypervolumes[id(entry)],
+            )
+            method_hypervolume = run_hypervolumes[id(representative)]
+            method_front = non_dominated_points(
+                point
+                for entry in successful_entries
+                for point in _feasible_front_from_result(entry)
+            )
+            merged = copy.deepcopy(representative)
+            model_result = _nested_model_result(merged)
+            model_result.update(
+                {
+                    "hypervolume": method_hypervolume,
+                    "hypervolume_method": "hv_single_norm01",
+                    "hypervolume_normalization": "fifo_spt_ratio",
+                    "hypervolume_reference": "fifo_spt",
+                    "hypervolume_reference_ratio": (
+                        HYPERVOLUME_REFERENCE_RATIO
+                    ),
+                    "hypervolume_method_front": [
+                        objective_mapping(point)
+                        for point in method_front
+                    ],
+                    "hypervolume_runs": [
+                        _run_summary(
+                            entry,
+                            hypervolume=run_hypervolumes[id(entry)],
+                        )
+                        for entry in successful_entries
+                    ],
+                }
+            )
+            merged.update(
+                {
+                    "success": True,
+                    "runs_requested": LNS_MODEL_TEST_RUNS,
+                    "runs_completed": len(successful_entries),
+                    "runs": [
+                        _run_summary(
+                            entry,
+                            hypervolume=run_hypervolumes.get(id(entry)),
+                        )
+                        for entry in entries
+                    ],
+                }
+            )
+            finalized_by_group[(dataset_id, method)] = merged
+
+    results = [
+        finalized_by_group.get(
+            (str(task["dataset_id"]), str(task["method"])),
+            {
+                "success": False,
+                "dataset_id": task["dataset_id"],
+                "method": task["method"],
+                "error": "LNS model-test group was not evaluated.",
+            },
+        )
+        for task in tasks
+    ]
+    completed_groups = sum(result.get("success", False) for result in results)
+    execution = {
+        "requested_jobs": len(tasks),
+        "completed_jobs": completed_groups,
+        "failed_jobs": len(tasks) - completed_groups,
+        "run_attempts": len(expanded_tasks),
+        "completed_runs": completed_runs,
+        "failed_runs": failed_runs,
+        "incomplete_groups": incomplete_groups,
+    }
+    return results, execution
+
+
+def _lns_portfolio_seeds(configured_seeds):
+    if not isinstance(configured_seeds, (list, tuple)):
+        raise ValueError(
+            "portfolio_seeds must be a list of non-negative integers."
+        )
     seeds = []
-    for seed in (int(requested_seed), *configured):
+    for value in configured_seeds:
+        if isinstance(value, bool):
+            raise ValueError(
+                "portfolio_seeds must be a list of non-negative integers."
+            )
+        try:
+            seed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "portfolio_seeds must be a list of non-negative integers."
+            ) from exc
+        if seed < 0:
+            raise ValueError(
+                "portfolio_seeds must be a list of non-negative integers."
+            )
         if seed not in seeds:
             seeds.append(seed)
+    if not seeds:
+        raise ValueError("portfolio_seeds must not be empty.")
     return seeds
+
+
+def _lns_portfolio_weight_sets(configured_sets):
+    if configured_sets is None:
+        return None
+    if not isinstance(configured_sets, (list, tuple)) or not configured_sets:
+        raise ValueError(
+            "portfolio_weight_sets must be a non-empty list of "
+            "three-value weight objects."
+        )
+    normalized = []
+    for item in configured_sets:
+        if isinstance(item, dict):
+            values = (
+                item.get("makespan"),
+                item.get("energy"),
+                item.get("penalty"),
+            )
+        elif isinstance(item, (list, tuple)) and len(item) == 3:
+            values = item
+        else:
+            raise ValueError(
+                "portfolio_weight_sets must contain three numeric weights."
+            )
+        try:
+            values = tuple(float(value) for value in values)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "portfolio_weight_sets must contain three numeric weights."
+            ) from exc
+        if any(value <= 0 for value in values):
+            raise ValueError(
+                "portfolio_weight_sets weights must be positive."
+            )
+        normalized.append(
+            {
+                "makespan": values[0],
+                "energy": values[1],
+                "penalty": values[2],
+            }
+        )
+    return normalized
+
+
+def _lns_portfolio_num_samples(configured_values):
+    if configured_values is None:
+        return None
+    if not isinstance(configured_values, (list, tuple)) or not configured_values:
+        raise ValueError(
+            "portfolio_num_samples must be a non-empty list of "
+            "positive integers."
+        )
+    normalized = []
+    for value in configured_values:
+        if isinstance(value, bool):
+            raise ValueError(
+                "portfolio_num_samples must be positive integers."
+            )
+        try:
+            value = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "portfolio_num_samples must be positive integers."
+            ) from exc
+        if value < 1:
+            raise ValueError(
+                "portfolio_num_samples must be positive integers."
+            )
+        normalized.append(value)
+    return normalized
 REOPTIMIZATION_API_ENDPOINTS = {
     "greedy": "/api/reoptimize/greedy",
     "drl": "/api/reoptimize/drl",
@@ -801,6 +1198,15 @@ def test_lns_model(
         if process_id != 1:
             raise ValueError(f"Unknown process_id: {process_id}")
         process_source = source
+    process_source = _model_test_process_source(
+        manager,
+        process_source,
+        MODEL_TEST_LNS_DELIVERY_COST_DIR,
+    )
+    options = _lns_model_test_options(
+        manager,
+        options,
+    )
 
     request = _build_lns_request(
         manager,
@@ -812,26 +1218,56 @@ def test_lns_model(
         model_result = manager.drl_lns_solver_factory(**request)
         portfolio_seeds = [request["seed"]]
     else:
-        header = Path(
-            process_source["raw_file"]
-        ).read_text(encoding="utf-8").splitlines()[0].split()
-        machine_count = int(header[1])
-        portfolio_seeds = _lns_portfolio_seeds(
-            request["seed"],
-            machine_count,
-            Path(process_source["raw_file"]).stem,
+        portfolio_weight_sets = _lns_portfolio_weight_sets(
+            request.get("portfolio_weight_sets")
         )
+        portfolio_num_samples = _lns_portfolio_num_samples(
+            request.get("portfolio_num_samples")
+        )
+        solver_request = {
+            key: value
+            for key, value in request.items()
+            if key not in {
+                "portfolio_seeds",
+                "portfolio_weight_sets",
+                "portfolio_num_samples",
+            }
+        }
+        configured_portfolio_seeds = request.get("portfolio_seeds")
+        if configured_portfolio_seeds is None:
+            portfolio_seeds = [request["seed"]]
+        else:
+            portfolio_seeds = _lns_portfolio_seeds(
+                configured_portfolio_seeds
+            )
 
-        def run_seed(seed):
+        def run_seed(seed, portfolio_index):
             seed_lns_options = dict(request.get("lns_options", {}))
+            if portfolio_weight_sets:
+                seed_lns_options["weights"] = dict(
+                    portfolio_weight_sets[
+                        portfolio_index % len(portfolio_weight_sets)
+                    ]
+                )
             seed_request = {
-                **request,
+                **solver_request,
                 "seed": seed,
                 "lns_options": seed_lns_options,
             }
-            return ensure_hypervolume(
+            if portfolio_num_samples:
+                seed_request["num_samples"] = portfolio_num_samples[
+                    portfolio_index % len(portfolio_num_samples)
+                ]
+            candidate = ensure_hypervolume(
                 solve_drl_lns(**seed_request)
             )
+            candidate["portfolio_weight_set"] = dict(
+                seed_lns_options.get("weights", {})
+            )
+            candidate["portfolio_num_sample"] = int(
+                seed_request["num_samples"]
+            )
+            return candidate
 
         candidates = []
         errors = []
@@ -839,8 +1275,8 @@ def test_lns_model(
             max_workers=len(portfolio_seeds)
         ) as executor:
             futures = {
-                executor.submit(run_seed, seed): seed
-                for seed in portfolio_seeds
+                executor.submit(run_seed, seed, index): seed
+                for index, seed in enumerate(portfolio_seeds)
             }
             for future in as_completed(futures):
                 try:
@@ -923,6 +1359,11 @@ def test_nsga_model(
         if process_id != 1:
             raise ValueError(f"Unknown process_id: {process_id}")
         process_source = source
+    process_source = _model_test_process_source(
+        manager,
+        process_source,
+        options.get("delivery_cost_dir"),
+    )
 
     request_options = {
         key: options[key]
@@ -939,6 +1380,10 @@ def test_nsga_model(
         "config_path": options.get("config_path"),
         "python_executable": options.get("python_executable"),
         "timeout": options.get("timeout"),
+        "allow_first_feasible_overrun": options.get(
+            "allow_first_feasible_overrun",
+            False,
+        ),
         "method": method,
         "nsga_options": {
             key: value
@@ -1006,6 +1451,11 @@ def test_baseline_model(
         if process_id != 1:
             raise ValueError(f"Unknown process_id: {process_id}")
         process_source = source
+    process_source = _model_test_process_source(
+        manager,
+        process_source,
+        options.get("delivery_cost_dir"),
+    )
 
     request = {
         "raw_file": process_source["raw_file"],
@@ -1017,6 +1467,10 @@ def test_baseline_model(
         "config_path": options.get("config_path"),
         "python_executable": options.get("python_executable"),
         "timeout": options.get("timeout"),
+        "allow_first_feasible_overrun": options.get(
+            "allow_first_feasible_overrun",
+            False,
+        ),
         "method": method,
         "num_samples": options.get("num_samples", 1),
         "seed": options.get("seed", 42),
@@ -1078,6 +1532,11 @@ def test_nco_model(
         if process_id != 1:
             raise ValueError(f"Unknown process_id: {process_id}")
         process_source = source
+    process_source = _model_test_process_source(
+        manager,
+        process_source,
+        options.get("delivery_cost_dir"),
+    )
 
     request = {
         "raw_file": process_source["raw_file"],
@@ -1088,10 +1547,14 @@ def test_nco_model(
         "solver_root": options.get("solver_root"),
         "model_path": options.get("model_path"),
         "device": options.get("device", "cpu"),
-        "num_candidates": options.get("num_candidates", 2),
+        "num_candidates": options.get("num_candidates", 105),
         "seed": options.get("seed", 50),
         "python_executable": options.get("python_executable"),
-        "timeout": options.get("timeout", 300),
+        "timeout": options.get("timeout", 60),
+        "allow_first_feasible_overrun": options.get(
+            "allow_first_feasible_overrun",
+            False,
+        ),
     }
     model_result = solve_nco(**request)
     model_result = ensure_hypervolume(model_result)

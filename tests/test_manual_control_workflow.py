@@ -48,7 +48,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
                     self.assertEqual(_single_process_dataset(), {"fixture": {"id": "fixture"}})
                 sources.assert_called_once_with(str(source_file.parents[1] / "datasets"))
 
-    def _build_chain_sim(self, dataset_id="fjsp.brandimarte.Mk01.m6j10c3"):
+    def _build_chain_sim(self, dataset_id="AMJS.T2.001"):
         sources = _single_process_dataset()
         source = sources[dataset_id]
         sim = Simulator(config_path=DEFAULT_CONFIG_PATH, speed=10, realtime=False)
@@ -124,7 +124,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
 
     def test_five_stage_durations_and_conditional_coordination(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
@@ -288,7 +288,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
 
     def test_obsolete_command_when_machine_recovers_before_apply(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["closed_loop"] = {
@@ -344,7 +344,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
 
     def test_long_failure_triggers_greedy_on_anomaly_and_on_recovery(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["closed_loop"] = {
@@ -457,7 +457,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
 
     def test_order_insert_freezes_due_time_at_t_occ_and_releases_at_t_apply(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["anomaly_seed"] = 4
         config["scenario"]["order_anomaly"]["insert_enabled"] = True
         config["scenario"]["equipment_anomaly"]["enabled"] = False
@@ -565,7 +565,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
 
     def test_disabled_manual_workflow_matches_greedy_closed_loop(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["manual_control"] = {"enabled": False}
         config["test_mode"] = "cached_anomaly_replay"
         config["closed_loop"] = {

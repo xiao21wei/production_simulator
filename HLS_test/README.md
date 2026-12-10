@@ -163,13 +163,13 @@ POST /api/reoptimize/hls
 
 ```json
 {
-  "instance_name": "fjsp.brandimarte.Mk03.m8j15c5",
+  "instance_name": "AMJS.T2.003",
   "raw_lines": "15\t8\t5\n<其余 15 行 raw 作业数据>",
   "seed": 42
 }
 ```
 
-`test_input.json` 已使用 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs`
+`test_input.json` 已使用 `datasets/raw/AMJS.T2.003.fjs`
 的真实文件内容，并未设置 `total_time_seconds`，因此测试会实际使用 60 秒
 默认预算。
 

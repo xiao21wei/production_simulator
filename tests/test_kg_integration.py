@@ -5,7 +5,10 @@ import urllib.request
 from types import SimpleNamespace
 
 from simulator.config import DEFAULT_CONFIG_PATH
-from simulator.kg_client import KnowledgeGraphClient
+from simulator.kg_client import (
+    KnowledgeGraphClient,
+    normalize_kg_fault_context,
+)
 from simulator.simulator import Simulator
 from web_app import SimulationManager, create_dashboard_server
 
@@ -241,6 +244,139 @@ class KGIntegrationTest(unittest.TestCase):
         self.assertIsNone(res["injected_events"][0]["kg_summary"])
         self.assertEqual(
             res["injected_events"][0]["knowledge_decision"]["source"],
+            "type_mapping",
+        )
+
+    def test_management_kg_context_normalizes_event_and_truth_formats(self):
+        self.assertEqual(
+            normalize_kg_fault_context(
+                "cooler=20,valve=90,pump=2,accum=115",
+                ["health"],
+            ),
+            (
+                "Cooler_20+Valve_90+Pump_2+Accumulator_115",
+                [
+                    "Cooler_20",
+                    "Valve_90",
+                    "Pump_2",
+                    "Accumulator_115",
+                ],
+            ),
+        )
+        self.assertEqual(
+            normalize_kg_fault_context(
+                "303:玻璃纤维含量降低",
+                ["303:玻璃纤维含量降低"],
+            ),
+            ("303", ["303"]),
+        )
+        self.assertEqual(
+            normalize_kg_fault_context(
+                "normal",
+                ["Normal", "000"],
+            ),
+            (None, []),
+        )
+        self.assertEqual(
+            normalize_kg_fault_context("FWC_10", ["FWC_10"]),
+            ("FWC_10", ["FWC_10"]),
+        )
+
+    def test_management_prediction_sends_only_normalized_kg_class(self):
+        fake_kg = FakeKGClient(available=True)
+        manager, _ = self._make_real_manager(fake_kg)
+
+        result = manager.handle_prediction_alarms(
+            55,
+            [
+                {
+                    "machine_id": 0,
+                    "is_alarm": True,
+                    "anomaly_type": "short_failure",
+                    "raw_fault_class": (
+                        "cooler=20,valve=90,pump=2,accum=115"
+                    ),
+                    "active_fault_labels": [
+                        "normal",
+                        "cooler=20",
+                    ],
+                }
+            ],
+            process_id=1,
+            normalize_fault_classes=True,
+        )
+
+        self.assertEqual(len(fake_kg.infer_calls), 1)
+        self.assertEqual(
+            fake_kg.infer_calls[0]["raw_fault_class"],
+            "Cooler_20+Valve_90+Pump_2+Accumulator_115",
+        )
+        self.assertEqual(
+            fake_kg.infer_calls[0]["active_fault_labels"],
+            [
+                "Cooler_20",
+                "Valve_90",
+                "Pump_2",
+                "Accumulator_115",
+            ],
+        )
+        self.assertEqual(result["injected_machine_ids"], [0])
+
+    def test_management_healthy_prediction_skips_kg_404(self):
+        fake_kg = FakeKGClient(available=True)
+        manager, _ = self._make_real_manager(fake_kg)
+
+        result = manager.handle_prediction_alarms(
+            55,
+            [
+                {
+                    "machine_id": 0,
+                    "is_alarm": True,
+                    "anomaly_type": "short_failure",
+                    "raw_fault_class": "normal",
+                    "active_fault_labels": ["Normal", "000"],
+                }
+            ],
+            process_id=1,
+            normalize_fault_classes=True,
+        )
+
+        self.assertEqual(fake_kg.infer_calls, [])
+        self.assertEqual(result["injected_machine_ids"], [0])
+        self.assertEqual(
+            result["injected_events"][0]["knowledge_decision"]["source"],
+            "type_mapping",
+        )
+
+    def test_management_kg_failure_uses_detection_fallback(self):
+        fake_kg = FakeKGClient(available=False)
+        manager, _ = self._make_real_manager(fake_kg)
+
+        result = manager.handle_prediction_alarms(
+            55,
+            [
+                {
+                    "machine_id": 0,
+                    "is_alarm": True,
+                    "anomaly_type": "short_failure",
+                    "recommended_duration": 10,
+                    "raw_fault_class": (
+                        "cooler=20,valve=90,pump=2,accum=115"
+                    ),
+                }
+            ],
+            process_id=1,
+            normalize_fault_classes=True,
+        )
+
+        self.assertEqual(len(fake_kg.infer_calls), 1)
+        self.assertEqual(result["injected_machine_ids"], [0])
+        self.assertEqual(
+            result["injected_events"][0]["anomaly_type"],
+            "short_failure",
+        )
+        self.assertEqual(
+            result["injected_events"][0]["knowledge_decision"]["source"],
             "type_mapping",
         )
 

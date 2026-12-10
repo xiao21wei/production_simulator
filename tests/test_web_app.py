@@ -1,3 +1,4 @@
+import csv
 import json
 import re
 import tempfile
@@ -20,7 +21,9 @@ from simulator.construction import (
 )
 from simulator.event import MachineRecoveryEvent, OperationStartEvent
 from simulator.config import DEFAULT_CONFIG_PATH
+from simulator.model_test_controller import ModelTestParallelController
 from simulator.reoptimization import (
+    _lns_model_test_options,
     build_transport_aware_gantt,
     compute_hypervolume,
     ensure_hypervolume,
@@ -31,6 +34,7 @@ from web_app import (
     DashboardState,
     SimulationManager,
     LOCAL_INFERENCE_SPECS,
+    MODEL_TEST_LNS_METHOD_SOURCES,
     annotate_local_model_method_years,
     create_dashboard_server,
     local_model_method_display_name,
@@ -43,6 +47,109 @@ from web_app import (
 
 
 class WebAppTest(unittest.TestCase):
+    def test_lns_suite_waits_beyond_budget_for_first_feasible_result(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        calls = {}
+
+        def fake_result(name):
+            def run(**kwargs):
+                key = (
+                    kwargs.get("method", name)
+                    if name == "nsga"
+                    else name
+                )
+                calls[key] = kwargs
+                return {"success": True}
+
+            return run
+
+        with (
+            patch.object(
+                manager,
+                "test_lns_model",
+                side_effect=fake_result("lns"),
+            ),
+            patch.object(
+                manager,
+                "test_baseline_model",
+                side_effect=fake_result("drl"),
+            ),
+            patch.object(
+                manager,
+                "test_nco_model",
+                side_effect=fake_result("nco"),
+            ),
+            patch.object(
+                manager,
+                "test_nsga_model",
+                side_effect=fake_result("nsga"),
+            ),
+        ):
+            for method in ("lns", "drl", "nco", "nsga2", "nsga3"):
+                with self.subTest(method=method):
+                    manager.test_lns_suite_model(
+                        dataset_id=manager.default_dataset_id,
+                        method=method,
+                        timeout=60,
+                    )
+
+        for name in ("lns", "drl", "nco", "nsga2", "nsga3"):
+            self.assertIs(
+                calls[name]["allow_first_feasible_overrun"],
+                True,
+            )
+            expected = MODEL_TEST_LNS_METHOD_SOURCES[name]
+            for key, value in expected.items():
+                self.assertEqual(calls[name][key], value)
+
+    def test_lns_model_test_defaults_follow_drl_lns_config(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        options = _lns_model_test_options(
+            manager,
+            {},
+        )
+
+        self.assertEqual(options["num_samples"], 20)
+        self.assertEqual(options["seed"], 42)
+        self.assertTrue(options["allow_cross_scale"])
+        self.assertNotIn("portfolio_seeds", options)
+        self.assertNotIn("timeout", options)
+        self.assertEqual(
+            options["lns_options"]["selection_mode"],
+            "hypervolume",
+        )
+        self.assertEqual(
+            options["lns_options"]["accept_mode"],
+            "hypervolume",
+        )
+        self.assertEqual(
+            options["lns_options"]["weights"],
+            {
+                "makespan": 1.0,
+                "energy": 2.0,
+                "penalty": 1.0,
+            },
+        )
+        self.assertTrue(options["lns_options"]["polish"])
+
+        overridden = _lns_model_test_options(
+            manager,
+            {
+                "timeout": 17.5,
+                "max_iters": 25,
+            },
+        )
+        self.assertEqual(overridden["timeout"], 17.5)
+        self.assertEqual(overridden["lns_options"]["max_iters"], 25)
+
     def test_local_model_comparison_years_are_display_only(self):
         self.assertEqual(
             local_model_method_display_name("ConvTimeNet"),
@@ -103,7 +210,7 @@ class WebAppTest(unittest.TestCase):
         }
         self.assertAlmostEqual(
             compute_hypervolume(fifo, fifo),
-            1.0,
+            0.0,
         )
         self.assertAlmostEqual(
             compute_hypervolume(
@@ -114,7 +221,7 @@ class WebAppTest(unittest.TestCase):
                 },
                 fifo,
             ),
-            3.375,
+            (3.375 - 1.0) / 7.0,
         )
         self.assertAlmostEqual(
             compute_hypervolume(
@@ -139,7 +246,18 @@ class WebAppTest(unittest.TestCase):
                 "hypervolume": -1,
             }
         )
-        self.assertAlmostEqual(result["hypervolume"], 3.375)
+        self.assertAlmostEqual(
+            result["hypervolume"],
+            (3.375 - 1.0) / 7.0,
+        )
+        self.assertEqual(
+            result["hypervolume_method"],
+            "hv_single_norm01",
+        )
+        self.assertEqual(
+            result["hypervolume_normalization"],
+            "fifo_spt_ratio",
+        )
         self.assertEqual(result["hypervolume_reference"], "fifo_spt")
         self.assertEqual(result["hypervolume_reference_ratio"], 2.0)
 
@@ -206,6 +324,20 @@ class WebAppTest(unittest.TestCase):
                 "simulator.reoptimization.solve_nco",
             ),
         )
+        requests = {}
+
+        def fake_solver(label):
+            def run(**request):
+                requests[label] = request
+                return dict(model_result)
+
+            return run
+
+        expected_delivery_name = Path(
+            manager.datasets_by_id[
+                manager.default_dataset_id
+            ]["raw_file"]
+        ).name
         with patch(
             "simulator.reoptimization.build_transport_aware_gantt",
             side_effect=lambda schedule, *args, **kwargs: (
@@ -216,17 +348,36 @@ class WebAppTest(unittest.TestCase):
             for label, runner, kwargs, solver_path in cases:
                 with (
                     self.subTest(method=label),
-                    patch(solver_path, return_value=dict(model_result)),
+                    patch(
+                        solver_path,
+                        side_effect=fake_solver(label),
+                    ),
                 ):
                     response = runner(**kwargs)
                     self.assertAlmostEqual(
                         response["result"]["hypervolume"],
-                        3.375,
+                        (3.375 - 1.0) / 7.0,
                     )
                     self.assertEqual(
                         response["result"]["hypervolume_reference"],
                         "fifo_spt",
                     )
+                    delivery_path = Path(
+                        requests[label]["delivery_cost_file"]
+                    )
+                    self.assertEqual(
+                        delivery_path.parent.name,
+                        (
+                            "delivery_cost1"
+                            if label == "lns"
+                            else "delivery_cost"
+                        ),
+                    )
+                    self.assertEqual(
+                        delivery_path.name,
+                        expected_delivery_name,
+                    )
+                    self.assertTrue(delivery_path.is_file())
 
     def test_hls_default_uses_native_seed_portfolio_without_cpsat(self):
         from HLS_test.hls_engine import HLSDeploymentEngine
@@ -309,7 +460,7 @@ class WebAppTest(unittest.TestCase):
         if not DEFAULT_EXECUTABLE.is_file():
             self.skipTest("InfluenceAwareConstruct executable is not built")
 
-        instance = "fjsp.dauzere.04a.m5j10c3.fjs"
+        instance = "AMJS.T3.004.fjs"
         iac = construct_schedule(
             instance=instance,
             method="InfluenceAwareConstruct",
@@ -675,7 +826,7 @@ class WebAppTest(unittest.TestCase):
             "no-store, max-age=0",
         )
         self.assertIn(
-            "<title>生产调度实时监控</title>",
+            "<title>全流程生产调度与异常闭环管控平台</title>",
             html,
         )
         self.assertNotIn(
@@ -801,7 +952,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261207-stamping-all-methods",
+            "app.js?v=20261209-management-config",
             html,
         )
         self.assertIn(
@@ -1153,6 +1304,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("events[params.dataIndex]", javascript)
         self.assertIn("function runHlsModelTest", javascript)
         self.assertIn("function runLnsModelTest", javascript)
+        self.assertNotIn('["fifo_spt", "FIFO+SPT"]', javascript)
         self.assertIn("function runConstructionModelTest", javascript)
         self.assertIn("const processId = 1;", javascript)
         self.assertIn("function showHlsModelResult", javascript)
@@ -1368,11 +1520,16 @@ class WebAppTest(unittest.TestCase):
             html,
         )
         self.assertIn('id="management-anomaly-seed"', html)
-        self.assertIn('id="management-test-mode"', html)
+        self.assertNotIn('id="management-test-mode"', html)
         self.assertIn(
+            'id="management-initial-schedule-strategy"',
+            html,
+        )
+        self.assertNotIn(
             'value="cached_anomaly_replay"',
             html,
         )
+        self.assertIn('test_mode: "event_driven"', javascript)
         self.assertIn(
             'id="management-order-event-count-min"',
             html,
@@ -1381,17 +1538,20 @@ class WebAppTest(unittest.TestCase):
             'id="management-jobs-per-order-min"',
             html,
         )
+        self.assertNotIn('data-closed-loop-method=', html)
+        self.assertNotIn("闭环管控固定使用 HLS", html)
+        self.assertNotIn("自动异常处置", html)
         self.assertIn(
-            'data-closed-loop-method="initial_scheduling_method"',
-            html,
+            'initial_scheduling_method: "HLS"',
+            javascript,
         )
         self.assertIn(
-            'data-closed-loop-method="order_anomaly_method"',
-            html,
+            'order_anomaly_method: "HLS"',
+            javascript,
         )
         self.assertIn(
-            'data-closed-loop-method="equipment_anomaly_method"',
-            html,
+            'equipment_anomaly_method: "HLS"',
+            javascript,
         )
         self.assertNotIn(
             'data-closed-loop-method="manual_job_insertion_method"',
@@ -1414,6 +1574,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="management-gantt-manual"', html)
         self.assertIn('id="management-gantt-closed"', html)
         self.assertIn("method_options: {", javascript)
+        self.assertIn('initial_schedule_strategy: "merged"', javascript)
         self.assertIn("total_time_seconds:", javascript)
         self.assertIn("max_iters:", javascript)
         self.assertIn("management-efficiency", management_stylesheet)
@@ -1427,6 +1588,10 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertIn("renderManagementProgress", javascript)
         self.assertIn("runManagementEfficiencyComparison", javascript)
+        self.assertIn(
+            "managementAverageOptimizationRate",
+            javascript,
+        )
         self.assertIn("management-efficiency-mode", javascript)
         self.assertIn('short_failure: "短故障"', javascript)
         self.assertIn("function refreshProcessTabAlerts", javascript)
@@ -2294,6 +2459,45 @@ class WebAppTest(unittest.TestCase):
         self.assertTrue(requests[0]["raw_lines"].startswith("15\t8\t5"))
         self.assertIsNone(manager.simulator)
 
+    def test_drl_hls_model_test_runs_in_isolated_process(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        worker_result = {
+            "success": True,
+            "instance_name": manager.default_dataset_id,
+            "model": "DRL",
+            "objectives": {"makespan": 123},
+            "schedule": [],
+            "feasible": True,
+        }
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(worker_result),
+            stderr="",
+        )
+        with patch(
+            "web_app.subprocess.run",
+            return_value=completed,
+        ) as run:
+            result = manager.test_hls_model(
+                dataset_id=manager.default_dataset_id,
+                seed=7,
+                method="drl",
+                total_time_seconds=2,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["result"]["objectives"]["makespan"], 123)
+        command = run.call_args.args[0]
+        self.assertIn("model_test_worker.py", command[-1])
+        self.assertEqual(
+            json.loads(run.call_args.kwargs["input"])["method"],
+            "drl",
+        )
+
     def test_lns_model_test_runs_without_active_simulation(self):
         requests = []
 
@@ -2372,6 +2576,161 @@ class WebAppTest(unittest.TestCase):
             235,
         )
         self.assertIsNone(manager.simulator)
+
+    def test_lns_batch_runs_each_method_once_per_instance(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+
+        def fake_task(suite, task):
+            run_index = int(task["run_index"])
+            offset = 2 if task["method"] == "drl" else 0
+            objectives = {
+                "makespan": 100.0 - offset - run_index,
+                "energy": 200.0 + offset - run_index,
+                "penalty": 300.0 - run_index,
+            }
+            return {
+                "success": True,
+                "dataset_id": task["dataset_id"],
+                "method": task["method"],
+                "result": {
+                    "feasible": True,
+                    "seed": task["options"]["seed"],
+                    "objectives": objectives,
+                    "fifo_objectives": {
+                        "makespan": 120.0,
+                        "energy": 220.0,
+                        "penalty": 320.0,
+                    },
+                    "pareto_front": [
+                        objectives,
+                        {
+                            "makespan": objectives["makespan"] + 1.0,
+                            "energy": objectives["energy"] - 2.0,
+                            "penalty": objectives["penalty"],
+                        },
+                    ],
+                },
+            }
+
+        manager._run_model_test_batch_task = fake_task
+        manager._persist_model_test_batch = lambda *args, **kwargs: None
+        manager.model_test_controller = ModelTestParallelController(
+            max_workers=2
+        )
+        response = manager.run_model_test_batch(
+            "lns",
+            [
+                {
+                    "dataset_id": manager.default_dataset_id,
+                    "method": "lns",
+                    "options": {"timeout": 5},
+                },
+                {
+                    "dataset_id": manager.default_dataset_id,
+                    "method": "drl",
+                    "options": {"timeout": 5},
+                },
+            ],
+        )
+
+        self.assertTrue(response["success"])
+        self.assertEqual(response["parallel_workers"], 2)
+        self.assertEqual(response["requested_jobs"], 2)
+        self.assertEqual(response["run_attempts"], 2)
+        self.assertEqual(response["completed_runs"], 2)
+        self.assertEqual(len(response["results"]), 2)
+        for result in response["results"]:
+            self.assertEqual(result["runs_requested"], 1)
+            self.assertEqual(result["runs_completed"], 1)
+            payload = result["result"]
+            self.assertEqual(len(payload["hypervolume_runs"]), 1)
+            self.assertEqual(
+                payload["hypervolume_method"],
+                "hv_single_norm01",
+            )
+            self.assertEqual(
+                payload["hypervolume_normalization"],
+                "fifo_spt_ratio",
+            )
+            self.assertEqual(
+                payload["hypervolume_reference"],
+                "fifo_spt",
+            )
+            self.assertTrue(payload["hypervolume_method_front"])
+            self.assertGreaterEqual(payload["hypervolume"], 0.0)
+
+    def test_lns_batch_rejects_fifo_spt(self):
+        manager = SimulationManager(
+            config_path=DEFAULT_CONFIG_PATH,
+            speed=5,
+            realtime=False,
+        )
+        manager._persist_model_test_batch = lambda *args, **kwargs: None
+        with self.assertRaisesRegex(ValueError, "methods must be one of"):
+            manager.run_model_test_batch(
+                "lns",
+                [{
+                    "dataset_id": manager.default_dataset_id,
+                    "method": "fifo_spt",
+                    "options": {},
+                }],
+            )
+
+    def test_lns_batch_reuses_latest_instance_method_result(self):
+        calls = []
+
+        def fake_task(suite, task):
+            calls.append((suite, task["dataset_id"], task["method"]))
+            return {
+                "success": True,
+                "dataset_id": task["dataset_id"],
+                "method": task["method"],
+                "result": {
+                    "feasible": True,
+                    "objectives": {
+                        "makespan": 100.0,
+                        "energy": 200.0,
+                        "penalty": 50.0,
+                    },
+                    "fifo_objectives": {
+                        "makespan": 100.0,
+                        "energy": 200.0,
+                        "penalty": 50.0,
+                    },
+                    "pareto_front": [{
+                        "makespan": 100.0,
+                        "energy": 200.0,
+                        "penalty": 50.0,
+                    }],
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = SimulationManager(
+                config_path=DEFAULT_CONFIG_PATH,
+                speed=5,
+                realtime=False,
+                log_dir=temp_dir,
+            )
+            manager._run_model_test_batch_task = fake_task
+            tasks = [{
+                "dataset_id": manager.default_dataset_id,
+                "method": "lns",
+                "options": {"timeout": 5},
+            }]
+            first = manager.run_model_test_batch("lns", tasks)
+            second = manager.run_model_test_batch("lns", tasks)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(first["executed_jobs"], 1)
+        self.assertEqual(first["reused_jobs"], 0)
+        self.assertEqual(second["executed_jobs"], 0)
+        self.assertEqual(second["reused_jobs"], 1)
+        self.assertNotIn("cache_reused", second["results"][0])
 
     def test_local_inference_case_runs_packaged_predict_script(self):
         missing_scripts = []
@@ -2910,6 +3269,122 @@ class WebAppTest(unittest.TestCase):
                 "process_id": 1,
             }],
         )
+
+    def test_model_test_batch_persists_latest_result_per_model(self):
+        class FakeController:
+            def run(self, tasks, runner):
+                results = []
+                for task in tasks:
+                    failed = task["method"] == "drl"
+                    results.append(
+                        {
+                            "success": not failed,
+                            "dataset_id": task["dataset_id"],
+                            "method": task["method"],
+                            "error": "DRL test failure" if failed else None,
+                            "result": {
+                                "model": task["method"],
+                                "objectives": {"makespan": 100},
+                            },
+                        }
+                    )
+                return results, {
+                    "requested_jobs": len(tasks),
+                    "completed_jobs": sum(
+                        result["success"] for result in results
+                    ),
+                    "failed_jobs": sum(
+                        not result["success"] for result in results
+                    ),
+                    "elapsed_seconds": 0.1,
+                    "parallel_workers": 2,
+                }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = SimulationManager(
+                config_path=DEFAULT_CONFIG_PATH,
+                speed=5,
+                realtime=False,
+                log_dir=temp_dir,
+                model_test_controller=FakeController(),
+            )
+            result = manager.run_model_test_batch(
+                "hls",
+                [
+                    {
+                        "dataset_id": "d1",
+                        "method": "hls",
+                        "options": {"seed": 1},
+                    },
+                    {
+                        "dataset_id": "d2",
+                        "method": "hls",
+                        "options": {"seed": 1},
+                    },
+                    {
+                        "dataset_id": "d1",
+                        "method": "drl",
+                        "options": {"seed": 1},
+                    },
+                ],
+            )
+
+            latest = Path(result["persistence"]["root"])
+            index = json.loads(
+                (latest / "index.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                set(index["models"]),
+                {"hls__hls__p1", "hls__drl__p1"},
+            )
+            hls_payload = json.loads(
+                (
+                    latest / "models" / "hls__hls__p1.json"
+                ).read_text(encoding="utf-8")
+            )
+            drl_payload = json.loads(
+                (
+                    latest / "models" / "hls__drl__p1.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                set(hls_payload["datasets"]),
+                {"d1", "d2"},
+            )
+            self.assertEqual(
+                len(hls_payload["latest_run"]["results"]),
+                2,
+            )
+            latest_csv_path = Path(index["latest_csv"])
+            self.assertEqual(
+                latest_csv_path,
+                latest / "hls_latest.csv",
+            )
+            self.assertTrue(latest_csv_path.is_file())
+            with latest_csv_path.open(
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                csv_rows = list(csv.DictReader(stream))
+            self.assertEqual(
+                {
+                    (row["dataset_id"], row["method"])
+                    for row in csv_rows
+                },
+                {
+                    ("d1", "hls"),
+                    ("d2", "hls"),
+                    ("d1", "drl"),
+                },
+            )
+            self.assertFalse(
+                (latest / "models" / "hls__hls__p1.csv").exists()
+            )
+            self.assertFalse(drl_payload["datasets"]["d1"]["success"])
+            self.assertEqual(
+                drl_payload["datasets"]["d1"]["error"],
+                "DRL test failure",
+            )
 
     def test_lns_model_test_http_endpoint(self):
         calls = []

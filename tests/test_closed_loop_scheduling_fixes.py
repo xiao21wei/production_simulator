@@ -255,7 +255,7 @@ class ClosedLoopSchedulingFixesTest(unittest.TestCase):
             speed=10,
             realtime=False,
         )
-        source = manager.datasets_by_id["fjsp.brandimarte.Mk01.m6j10c3"]
+        source = manager.datasets_by_id["AMJS.T2.001"]
         manager.selected_source = source
         sim = Simulator(
             config_path=DEFAULT_CONFIG_PATH,

@@ -160,6 +160,16 @@ class HLSDeploymentEngine:
             native_results,
             key=lambda item: int(item["makespan"]),
         )
+        portfolio_candidates = [
+            {
+                "seed": int(candidate["seed"]),
+                "objectives": {
+                    "makespan": int(candidate["makespan"]),
+                },
+                "schedule": candidate["schedule"],
+            }
+            for candidate in native_results
+        ]
         schedule = result["schedule"]
         native_result = {
             "success": True,
@@ -173,6 +183,7 @@ class HLSDeploymentEngine:
             "runtime_seconds": round(elapsed, 3),
             "seed": int(result["seed"]),
             "seeds_tried": portfolio_seeds,
+            "portfolio_candidates": portfolio_candidates,
             "copt_enabled": False,
             "cpsat_enabled": cpsat_enabled,
             "additional_data_used": False,

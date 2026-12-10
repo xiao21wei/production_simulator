@@ -190,6 +190,17 @@ def _validate_config(config):
                     "DRL, LNS, HLS, IAC, Greedy."
                 )
 
+    model_test = config.get("model_test", {})
+    if not isinstance(model_test, dict):
+        raise ValueError("model_test must be a JSON object.")
+    if "reuse_latest_results" in model_test and not isinstance(
+        model_test["reuse_latest_results"],
+        bool,
+    ):
+        raise ValueError(
+            "model_test.reuse_latest_results must be a boolean."
+        )
+
     drl_lns = config.get("drl_lns")
     if drl_lns is not None:
         if not isinstance(drl_lns, dict):

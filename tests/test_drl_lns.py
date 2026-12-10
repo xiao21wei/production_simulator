@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 from simulator.drl_lns import (
     DEFAULT_DATASET_ROOT,
+    DRLLNSError,
     solve_drl_lns,
 )
 
 
-INSTANCE_NAME = "fjsp.brandimarte.Mk03.m8j15c5.fjs"
+INSTANCE_NAME = "AMJS.T2.003.fjs"
 
 
 class DRLLNSSolverTest(unittest.TestCase):
@@ -36,7 +37,7 @@ class DRLLNSSolverTest(unittest.TestCase):
 
             solution_dir = output_dir / "solution"
             solution_dir.mkdir(parents=True)
-            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns.txt").write_text(
+            (solution_dir / "AMJS.T2.003_lns.txt").write_text(
                 "2\n"
                 "2 0 0 0 1\n"
                 "0\n"
@@ -44,7 +45,7 @@ class DRLLNSSolverTest(unittest.TestCase):
                 "0 1\n",
                 encoding="utf-8",
             )
-            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns_schedule.json").write_text(
+            (solution_dir / "AMJS.T2.003_lns_schedule.json").write_text(
                 json.dumps(
                     {
                         "objectives": {
@@ -186,7 +187,7 @@ class DRLLNSSolverTest(unittest.TestCase):
             output_dir = Path(command[command.index("--output_dir") + 1])
             solution_dir = output_dir / "solution"
             solution_dir.mkdir(parents=True)
-            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns.txt").write_text(
+            (solution_dir / "AMJS.T2.003_lns.txt").write_text(
                 "2\n"
                 "2 0 0 0 1\n"
                 "0\n"
@@ -194,7 +195,7 @@ class DRLLNSSolverTest(unittest.TestCase):
                 "0 1\n",
                 encoding="utf-8",
             )
-            (solution_dir / "fjsp.brandimarte.Mk03.m8j15c5_lns_schedule.json").write_text(
+            (solution_dir / "AMJS.T2.003_lns_schedule.json").write_text(
                 json.dumps(
                     {
                         "objectives": {
@@ -253,7 +254,36 @@ class DRLLNSSolverTest(unittest.TestCase):
         self.assertTrue(result["time_limit_reached"])
         self.assertEqual(result["objectives"]["makespan"], 118)
         self.assertEqual(result["lns_iterations"], 37)
-        self.assertEqual(captured["timeout"], 90)
+        self.assertEqual(captured["timeout"], 70)
+
+    def test_first_feasible_overrun_disables_process_timeout(self):
+        captured = {}
+
+        def fake_timeout_run(command, **kwargs):
+            captured["timeout"] = kwargs["timeout"]
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with (
+            patch(
+                "simulator.drl_lns.resolve_python_executable",
+                return_value="/fake/python",
+            ),
+            patch(
+                "simulator.drl_lns.subprocess.run",
+                side_effect=fake_timeout_run,
+            ),
+            self.assertRaises(DRLLNSError),
+        ):
+            solve_drl_lns(
+                DEFAULT_DATASET_ROOT / "raw" / INSTANCE_NAME,
+                config_path="DRL-LNS-code/config_lns_benchmark.json",
+                num_samples=1,
+                seed=7,
+                timeout=60,
+                allow_first_feasible_overrun=True,
+            )
+
+        self.assertIsNone(captured["timeout"])
 
     def test_unknown_lns_option_is_rejected(self):
         with self.assertRaises(ValueError):

@@ -3,7 +3,7 @@
 The feature intentionally keeps the comparison away from the live monitor and
 model-test pages.  Each mode runs in an isolated ``SimulationManager`` with a
 fresh simulator.  The manual mode forces every scheduler-triggering case to
-``Greedy``, while the closed-loop mode uses the methods supplied by the UI.
+``Greedy``, while the closed-loop mode uses HLS for all scheduling actions.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+import threading
 import time
 import tempfile
 from collections import Counter
@@ -41,16 +42,16 @@ from simulator.simulator import Simulator
 
 SCHEDULER_METHODS = ("Greedy", "DRL", "LNS", "HLS", "IAC")
 DEFAULT_BRANDIMARTE_INSTANCES = (
-    "fjsp.brandimarte.Mk01.m6j10c3",
-    "fjsp.brandimarte.Mk02.m6j10c6",
-    "fjsp.brandimarte.Mk03.m8j15c5",
-    "fjsp.brandimarte.Mk04.m8j15c3",
-    "fjsp.brandimarte.Mk05.m4j15c2",
-    "fjsp.brandimarte.Mk06.m15j10c5",
-    "fjsp.brandimarte.Mk07.m5j20c5",
-    "fjsp.brandimarte.Mk08.m10j20c2",
-    "fjsp.brandimarte.Mk09.m10j20c5",
-    "fjsp.brandimarte.Mk10.m15j20c5",
+    "AMJS.T2.001",
+    "AMJS.T2.002",
+    "AMJS.T2.003",
+    "AMJS.T2.004",
+    "AMJS.T2.005",
+    "AMJS.T2.006",
+    "AMJS.T2.007",
+    "AMJS.T2.008",
+    "AMJS.T2.009",
+    "AMJS.T2.010",
 )
 CLOSED_LOOP_METHOD_FIELDS = (
     "initial_scheduling_method",
@@ -64,11 +65,26 @@ RESCHEDULING_METHOD_FIELDS = (
     "order_cancellation_method",
     "equipment_long_failure_method",
 )
-MAX_SIMULATION_EVENTS = 100000
+MAX_SIMULATION_EVENTS = 30000
+MANAGEMENT_DETECTION_TIMEOUT_SECONDS = 30.0
 TEST_MODES = (
     "event_driven",
     "cached_anomaly_replay",
 )
+DEFAULT_EQUIPMENT_ANOMALY_TYPES = tuple(
+    anomaly.value for anomaly in MachineAnomalyType
+)
+
+
+def _equipment_anomaly_types(equipment_config):
+    configured = equipment_config.get(
+        "anomaly_types",
+        DEFAULT_EQUIPMENT_ANOMALY_TYPES,
+    )
+    return {
+        MachineAnomalyType.normalize(value).value
+        for value in configured
+    }
 
 
 def default_comparison_config(default_dataset_id=None):
@@ -84,26 +100,18 @@ def default_comparison_config(default_dataset_id=None):
         "anomaly_seed": 42,
         "max_simulation_time": 5000,
         "test_mode": "event_driven",
-        "initial_schedule_strategy": "split",
+        "initial_schedule_strategy": "merged",
         "scenario": {
             "order_anomaly": {
-                "insert_enabled": False,
+                "insert_enabled": True,
             },
             "equipment_anomaly": {
                 "enabled": True,
                 "use_detection_model_results_for_equipment_anomaly": True,
                 "prediction_interval": 5,
-                "reoptimization_cooldown": 240,
-                "anomaly_types": [
-                    "medium_failure",
-                    "long_failure",
-                ],
-                "reoptimize_on_recovery": True,
             },
             "material_anomaly": {
-                "enabled": False,
                 "automatic_handling": True,
-                "replenishment_target_factor": 10,
             },
         },
         "random_anomaly": {
@@ -122,30 +130,18 @@ def default_comparison_config(default_dataset_id=None):
             "HLS": {
                 "seed": 2,
                 "total_time_seconds": 30,
-                "search_mode": 0.85,
-                "random_strategy": 0.15,
+                "search_mode": 0.75,
+                "random_strategy": 0.3,
                 "max_repeat_count": 100000,
-                "max_iter_count": 400,
-                "population_size": 160,
-                "tabu_length": 100,
-                "processing_time_factor": 1.1,
+                "max_iter_count": 200,
+                "population_size": 96,
+                "tabu_length": 60,
             },
             "LNS": {
                 "seed": 42,
                 "timeout": 30,
                 "num_samples": 1,
                 "max_iters": 5000,
-                "lns_options": {
-                    "weights": {
-                        "makespan": 100.0,
-                        "energy": 0.01,
-                        "penalty": 0.01,
-                    },
-                    "polish": True,
-                    "intensification_passes": 10,
-                    "intensification_max_targets": 30,
-                    "no_improve_restart": 20,
-                },
             },
         },
     }
@@ -239,7 +235,8 @@ def validate_comparison_config(config):
         raise ValueError("anomaly_seed must be an integer.") from exc
     if anomaly_seed < 0:
         raise ValueError("anomaly_seed must be non-negative.")
-    initial_schedule_strategy = "split"
+    # The comparison uses one merged four-process scheduling problem.
+    initial_schedule_strategy = "merged"
 
     scenario = config.get("scenario")
     if not isinstance(scenario, dict):
@@ -255,7 +252,7 @@ def validate_comparison_config(config):
     if not isinstance(material_anomaly, dict):
         raise ValueError("scenario.material_anomaly must be an object.")
 
-    order_anomaly.setdefault("insert_enabled", False)
+    order_anomaly.setdefault("insert_enabled", True)
     order_anomaly["insert_enabled"] = _as_bool(
         order_anomaly["insert_enabled"]
     )
@@ -269,10 +266,15 @@ def validate_comparison_config(config):
         True,
     )
     equipment_anomaly.setdefault("prediction_interval", 5)
-    equipment_anomaly.setdefault("reoptimization_cooldown", 240)
+    equipment_anomaly.setdefault("reoptimization_cooldown", 0)
     equipment_anomaly.setdefault(
         "anomaly_types",
-        ["medium_failure", "long_failure"],
+        [
+            "short_failure",
+            "medium_failure",
+            "long_failure",
+            "degraded",
+        ],
     )
     equipment_anomaly.setdefault("reoptimize_on_recovery", True)
     equipment_anomaly["enabled"] = _as_bool(
@@ -320,41 +322,38 @@ def validate_comparison_config(config):
         True,
     )
 
+    material_anomaly.setdefault("enabled", True)
     material_anomaly.setdefault("automatic_handling", True)
-    material_anomaly.setdefault("enabled", False)
     material_anomaly["enabled"] = _as_bool(
         material_anomaly["enabled"]
     )
     material_anomaly["automatic_handling"] = _as_bool(
         material_anomaly["automatic_handling"]
     )
-    material_anomaly["automatic_handling"] = (
-        material_anomaly["enabled"]
-        and material_anomaly["automatic_handling"]
+    material_anomaly["automatic_handling"] = True
+    replenishment_target_factor = material_anomaly.get(
+        "replenishment_target_factor"
     )
-    material_anomaly["replenishment_target_factor"] = float(
-        _as_positive_number(
-            material_anomaly.get(
-                "replenishment_target_factor",
-                10,
-            ),
-            "material_anomaly.replenishment_target_factor",
+    if replenishment_target_factor is not None:
+        replenishment_target_factor = float(
+            _as_positive_number(
+                replenishment_target_factor,
+                "material_anomaly.replenishment_target_factor",
+            )
         )
-    )
-    if material_anomaly["replenishment_target_factor"] <= 0:
-        raise ValueError(
-            "material_anomaly.replenishment_target_factor "
-            "must be positive."
-        )
+        if replenishment_target_factor <= 0:
+            raise ValueError(
+                "material_anomaly.replenishment_target_factor "
+                "must be positive."
+            )
     material_anomaly = {
         "enabled": material_anomaly["enabled"],
-        "automatic_handling": material_anomaly[
-            "automatic_handling"
-        ],
-        "replenishment_target_factor": material_anomaly[
-            "replenishment_target_factor"
-        ],
+        "automatic_handling": True,
     }
+    if replenishment_target_factor is not None:
+        material_anomaly["replenishment_target_factor"] = (
+            replenishment_target_factor
+        )
 
     random_anomaly = config.get("random_anomaly", {})
     if not isinstance(random_anomaly, dict):
@@ -590,6 +589,10 @@ def aggregate_comparison_results(results):
                 for result in mode_results
                 for check in result.get("equipment_model_checks", [])
             ),
+            "equipment_model_failure_count": sum(
+                len(result.get("equipment_model_failures", []))
+                for result in mode_results
+            ),
             "material_replenishment_count": summed(
                 mode_results,
                 "material_replenishment_count",
@@ -672,22 +675,28 @@ def aggregate_comparison_results(results):
         for result in successful
     ]
 
-    def average_optimization_rate(key):
-        values = [
-            float(result["comparison"][key])
-            for result in successful
-            if result.get("comparison", {}).get(key) is not None
-        ]
+    def average_optimization_rate(objective_key):
+        values = []
+        for result in successful:
+            manual_value = float(result["manual"][objective_key])
+            closed_value = float(result["closed_loop"][objective_key])
+            if manual_value == 0:
+                continue
+            values.append(
+                (manual_value - closed_value)
+                / abs(manual_value)
+                * 100
+            )
         return sum(values) / len(values) if values else 0.0
 
     makespan_optimization_rate = average_optimization_rate(
-        "makespan_optimization_rate"
+        "makespan"
     )
     energy_optimization_rate = average_optimization_rate(
-        "energy_optimization_rate"
+        "energy"
     )
     penalty_optimization_rate = average_optimization_rate(
-        "penalty_optimization_rate"
+        "penalty"
     )
     comparison = {
         "makespan_change_percent": round(
@@ -716,7 +725,9 @@ def aggregate_comparison_results(results):
             penalty_optimization_rate,
             2,
         ),
-        "rate_aggregation": "mean_of_per_instance_rates",
+        "rate_aggregation": (
+            "mean_of_per_instance_rates_from_raw_objectives"
+        ),
     }
     comparison.update(
         {
@@ -933,6 +944,53 @@ def _job_state_progress(simulator):
 class ManagementEfficiencyRunner:
     def __init__(self, config_path):
         self.config_path = Path(config_path).resolve()
+        self._detection_service_locks = {}
+        self._detection_service_locks_guard = threading.Lock()
+
+    def _detection_prediction(
+        self,
+        manager,
+        process_id,
+        detection_time,
+        machine_count,
+    ):
+        """Request one process model without overloading its single worker."""
+        provider = manager.detection_data_for_process(process_id)
+        base_url = str(
+            getattr(provider, "base_url", f"process-{process_id}")
+        )
+
+        with self._detection_service_locks_guard:
+            service_lock = self._detection_service_locks.setdefault(
+                base_url,
+                threading.Lock(),
+            )
+        with service_lock:
+            previous_timeout = getattr(provider, "timeout", None)
+            try:
+                previous_timeout = float(previous_timeout)
+            except (TypeError, ValueError):
+                previous_timeout = None
+            if previous_timeout is not None:
+                provider.timeout = max(
+                    previous_timeout,
+                    MANAGEMENT_DETECTION_TIMEOUT_SECONDS,
+                )
+            try:
+                prediction = provider.predict(
+                    int(detection_time),
+                    machine_count=int(machine_count),
+                )
+            except Exception as exc:
+                return {
+                    "t": int(detection_time),
+                    "predictions": [],
+                    "management_model_error": str(exc),
+                }, str(exc)
+            finally:
+                if previous_timeout is not None:
+                    provider.timeout = previous_timeout
+            return prediction, None
 
     def run(self, request, progress_callback=None):
         def report(stage, progress=None, **details):
@@ -996,6 +1054,12 @@ class ManagementEfficiencyRunner:
         ] = False
         baseline_config["scenario"]["equipment_anomaly"][
             "enabled"
+        ] = False
+        baseline_config["scenario"]["material_anomaly"][
+            "enabled"
+        ] = False
+        baseline_config["scenario"]["material_anomaly"][
+            "automatic_handling"
         ] = False
         baseline = {}
         for mode, methods, progress_range, stage in (
@@ -1218,18 +1282,14 @@ class ManagementEfficiencyRunner:
             speed=manager.speed,
             realtime=False,
         )
+        material_config = config["scenario"]["material_anomaly"]
         simulator.management_ignore_material_constraints = not bool(
-            config["scenario"]["material_anomaly"].get(
-                "enabled",
-                False,
-            )
+            material_config.get("enabled", True)
         )
-        simulator.material_replenishment_target_factor = float(
-            config["scenario"]["material_anomaly"].get(
-                "replenishment_target_factor",
-                12,
+        if "replenishment_target_factor" in material_config:
+            simulator.material_replenishment_target_factor = float(
+                material_config["replenishment_target_factor"]
             )
-        )
         simulator.log_tag = False
         simulator.init(
             file_path=source["raw_file"],
@@ -1268,13 +1328,7 @@ class ManagementEfficiencyRunner:
                             )
                         }
                     ) or [1, 2, 3, 4]
-                    assignments = self._split_process_assignments(
-                        manager,
-                        "Greedy",
-                        {},
-                        process_ids,
-                        unfinished_only=True,
-                    )
+                    assignments = sim._greedyUnfinishedAssignments()
                     reopt_result = {}
                     if assignments:
                         reopt_result = self._apply_all_process_assignments(
@@ -1296,7 +1350,8 @@ class ManagementEfficiencyRunner:
                                 "process_id": process_id,
                                 "process_ids": process_ids,
                                 "merged": False,
-                                "split_four_process": True,
+                                "split_four_process": False,
+                                "legacy_greedy_global_assignment": True,
                                 "phase": "anomaly",
                                 "trigger": trigger_name,
                                 "timestamp": (
@@ -1308,6 +1363,100 @@ class ManagementEfficiencyRunner:
                                 "trigger_event_id": trigger_event_id,
                                 "episode_id": episode.episode_id,
                                 "manual_delayed": True,
+                            }
+                        )
+                    return reopt_result
+
+                def _record_manual_order_insert(job_ids):
+                    """Keep existing assignments and add new Jobs by stage SPT."""
+                    self._unblock_all_stages(sim)
+                    sim.preferred_start_times.clear()
+                    process_ids = sorted(
+                        {
+                            int(process["id"])
+                            for process in getattr(
+                                sim,
+                                "process_definitions",
+                                [],
+                            )
+                        }
+                    ) or [1, 2, 3, 4]
+                    new_job_ids = {int(job_id) for job_id in job_ids}
+                    priority_times = {
+                        (operation.job_id, operation.operation_id): (
+                            float(operation.start_time)
+                        )
+                        for operation in sim.planned_operations
+                        if operation.status in {"pending", "scheduled"}
+                    }
+                    assignments = {}
+                    preserved_count = 0
+                    new_assignment_count = 0
+                    for job in sim.jobs:
+                        if job.is_canceled:
+                            continue
+                        for task in job.tasks:
+                            key = (job.job_id, task.operation_id)
+                            if task.status not in {
+                                "pending",
+                                "scheduled",
+                                "blocked",
+                            }:
+                                continue
+                            if sim._isDeferredTask(key):
+                                continue
+                            current_machine = task.assigned_machine
+                            if (
+                                job.job_id not in new_job_ids
+                                and current_machine
+                                in task.eligible_machines
+                            ):
+                                assignments[key] = current_machine
+                                preserved_count += 1
+                                continue
+                            assignments[key] = min(
+                                task.eligible_machines,
+                                key=lambda machine_id: (
+                                    task.processing_times[machine_id],
+                                    machine_id,
+                                ),
+                            )
+                            if job.job_id in new_job_ids:
+                                new_assignment_count += 1
+                    reopt_result = {}
+                    if assignments:
+                        reopt_result = self._apply_all_process_assignments(
+                            manager,
+                            assignments,
+                            current_time=now,
+                            priority_times=priority_times or None,
+                            clamp_new_transport_to_now=True,
+                        )
+                    for process_id in process_ids:
+                        reoptimization_calls.append(
+                            {
+                                "method": "Greedy",
+                                "config": {},
+                                "process_id": process_id,
+                                "process_ids": process_ids,
+                                "merged": False,
+                                "split_four_process": False,
+                                "manual_order_insert_stage_spt": True,
+                                "legacy_greedy_global_assignment": False,
+                                "phase": "anomaly",
+                                "trigger": "order_insert",
+                                "timestamp": now,
+                                "applied_timestamp": now,
+                                "trigger_event_id": payload.get(
+                                    "trigger_event_id"
+                                ),
+                                "episode_id": episode.episode_id,
+                                "manual_delayed": True,
+                                "preserved_assignment_count": (
+                                    preserved_count
+                                ),
+                                "new_assignment_count": new_assignment_count,
+                                "released_job_ids": list(job_ids),
                             }
                         )
                     return reopt_result
@@ -1391,7 +1540,7 @@ class ManagementEfficiencyRunner:
                 if action == "order_insert":
                     job_ids = list(payload.get("job_ids", []))
                     sim.releasePendingManualOrderJobs(job_ids, now)
-                    res = _record_manual_greedy_reopt("order_insert")
+                    res = _record_manual_order_insert(job_ids)
                     return {"applied": True, "released_job_ids": job_ids, **res}
 
                 if action == "material_replenishment":
@@ -1498,7 +1647,62 @@ class ManagementEfficiencyRunner:
             )
             if combined_reoptimization:
                 normalized_method = str(method).strip().upper()
-                if normalized_method in {"GREEDY", "HLS"}:
+                if (
+                    normalized_method == "HLS"
+                    and context["trigger"]
+                    in {"equipment_anomaly", "equipment_recovery"}
+                ):
+                    simulator = manager.simulator
+                    now = float(context["timestamp"])
+                    last_time = getattr(
+                        manager,
+                        "_management_last_long_reoptimization_time",
+                        None,
+                    )
+                    cooldown = float(
+                        getattr(
+                            manager,
+                            "management_reoptimization_cooldown",
+                            0.0,
+                        )
+                    )
+                    if (
+                        last_time is not None
+                        and now - float(last_time) < cooldown
+                    ):
+                        recalculated = self._recalculate_unfinished_times(
+                            manager,
+                            current_time=now,
+                            injected_events=[],
+                        )
+                        reoptimization_calls.append(
+                            {
+                                "method": str(method),
+                                "config": dict(method_config or {}),
+                                "process_id": 0,
+                                "process_ids": [1, 2, 3, 4],
+                                "merged": False,
+                                "phase": "anomaly",
+                                "timestamp": now,
+                                "trigger": context["trigger"],
+                                "trigger_event_id": context["event_id"],
+                                "deferred_by_cooldown": True,
+                                "time_recalculated": bool(
+                                    recalculated.get("applied")
+                                ),
+                            }
+                        )
+                        manager._management_trigger_context = None
+                        return {
+                            "success": True,
+                            "reschedule_method": str(method),
+                            "deferred_by_cooldown": True,
+                            "time_recalculated": bool(
+                                recalculated.get("applied")
+                            ),
+                            **recalculated,
+                        }
+                if normalized_method == "GREEDY":
                     simulator = manager.simulator
                     now = float(context["timestamp"])
                     self._unblock_all_stages(simulator)
@@ -1512,16 +1716,9 @@ class ManagementEfficiencyRunner:
                             )
                         }
                     ) or [1, 2, 3, 4]
-                    assignments = self._split_process_assignments(
-                        manager,
-                        (
-                            "Greedy"
-                            if normalized_method == "GREEDY"
-                            else normalized_method
-                        ),
-                        dict(method_config or {}),
-                        process_ids,
-                        unfinished_only=True,
+                    simulator.preferred_start_times.clear()
+                    assignments = (
+                        simulator._greedyUnfinishedAssignments()
                     )
                     for process_id in process_ids:
                         reoptimization_calls.append(
@@ -1531,7 +1728,8 @@ class ManagementEfficiencyRunner:
                                 "process_id": process_id,
                                 "process_ids": process_ids,
                                 "merged": False,
-                                "split_four_process": True,
+                                "split_four_process": False,
+                                "legacy_greedy_global_assignment": True,
                                 "phase": "anomaly",
                                 "global_applied": True,
                                 "timestamp": float(context["timestamp"]),
@@ -1574,6 +1772,13 @@ class ManagementEfficiencyRunner:
                         phase="anomaly",
                         method_config=method_config,
                     )
+                    if context["trigger"] in {
+                        "equipment_anomaly",
+                        "equipment_recovery",
+                    }:
+                        manager._management_last_long_reoptimization_time = (
+                            float(context["timestamp"])
+                        )
                     if reoptimization_calls:
                         annotate_reoptimization_call(
                             reoptimization_calls[-1]
@@ -1657,9 +1862,10 @@ class ManagementEfficiencyRunner:
             )
 
         manager.reoptimize_command = record_reoptimization
-        if config["scenario"]["equipment_anomaly"][
-            "reoptimize_on_recovery"
-        ]:
+        if config["scenario"]["equipment_anomaly"].get(
+            "reoptimize_on_recovery",
+            True,
+        ):
             simulator.machine_recovery_reoptimizer = (
                 lambda machine_id, recovery_time:
                 self._reoptimize_at_machine_recovery(
@@ -1760,6 +1966,7 @@ class ManagementEfficiencyRunner:
             "inserted_order_ids": [],
             "inserted_order_specs": [],
             "equipment_model_checks": [],
+            "equipment_model_failures": [],
             "handled_fault_event_ids": set(),
             "cached_anomaly_applications": [],
             "event_counts": event_counts,
@@ -1869,6 +2076,9 @@ class ManagementEfficiencyRunner:
             "equipment_model_checks": list(
                 state["equipment_model_checks"]
             ),
+            "equipment_model_failures": list(
+                state.get("equipment_model_failures", [])
+            ),
             "cached_anomaly_applications": list(
                 state["cached_anomaly_applications"]
             ),
@@ -1911,10 +2121,8 @@ class ManagementEfficiencyRunner:
             dataset_id = config.get("dataset_id")
             entry = payload.get("datasets", {}).get(dataset_id)
             if isinstance(entry, dict):
-                allowed_anomaly_types = set(
-                    config["scenario"]["equipment_anomaly"][
-                        "anomaly_types"
-                    ]
+                allowed_anomaly_types = _equipment_anomaly_types(
+                    config["scenario"]["equipment_anomaly"]
                 )
                 events = [
                     dict(event)
@@ -1954,10 +2162,8 @@ class ManagementEfficiencyRunner:
                 "prediction_interval"
             ]
         )
-        allowed_anomaly_types = set(
-            config["scenario"]["equipment_anomaly"][
-                "anomaly_types"
-            ]
+        allowed_anomaly_types = _equipment_anomaly_types(
+            config["scenario"]["equipment_anomaly"]
         )
         total_machine_count = max(
             (
@@ -1982,20 +2188,31 @@ class ManagementEfficiencyRunner:
                     process.get("num_machines", 1),
                 )
             )
-            provider = manager.detection_data_for_process(process_id)
             checks = 0
             raw_alarm_count = 0
             duplicate_report_count = 0
             skipped_alarm_count = 0
+            model_failure_count = 0
+            model_errors = []
             seen_fault_keys = set()
             process_events = []
             detection_time = prediction_interval
             while detection_time < float(horizon) - 1e-9:
-                prediction = provider.predict(
+                prediction, model_error = self._detection_prediction(
+                    manager,
+                    process_id,
                     detection_time,
-                    machine_count=machine_count,
+                    machine_count,
                 )
                 checks += 1
+                if model_error is not None:
+                    model_failure_count += 1
+                    model_errors.append(
+                        {
+                            "time": float(detection_time),
+                            "error": model_error,
+                        }
+                    )
                 for item in prediction.get("predictions", []):
                     if (
                         not isinstance(item, dict)
@@ -2125,6 +2342,8 @@ class ManagementEfficiencyRunner:
                 "raw_alarm_count": raw_alarm_count,
                 "duplicate_report_count": duplicate_report_count,
                 "skipped_alarm_count": skipped_alarm_count,
+                "model_failure_count": model_failure_count,
+                "model_errors": model_errors,
             }
 
         events = []
@@ -2173,6 +2392,10 @@ class ManagementEfficiencyRunner:
             ),
             "skipped_alarm_count": sum(
                 item["skipped_alarm_count"]
+                for item in process_checks
+            ),
+            "model_failure_count": sum(
+                item["model_failure_count"]
                 for item in process_checks
             ),
         }
@@ -2328,7 +2551,10 @@ class ManagementEfficiencyRunner:
         seed,
         reoptimization_calls,
     ):
-        from simulator.reoptimization import _current_event_timestamp
+        from simulator.reoptimization import (
+            _apply_assignments,
+            _current_event_timestamp,
+        )
 
         method_name, method_config = (
             manager._reoptimization_request_for_method(
@@ -2346,7 +2572,67 @@ class ManagementEfficiencyRunner:
                 )
             }
         ) or [1]
+        if method_name == "Greedy":
+            started_at = time.monotonic()
+            results = {}
+            with ThreadPoolExecutor(
+                max_workers=len(process_ids),
+                thread_name_prefix=(
+                    "management-initial-greedy-process"
+                ),
+            ) as executor:
+                futures = {
+                    executor.submit(
+                        self._compute_initial_process_assignments,
+                        manager,
+                        method_name,
+                        dict(method_config),
+                        process_id,
+                    ): process_id
+                    for process_id in process_ids
+                }
+                for future in as_completed(futures):
+                    process_id = futures[future]
+                    results[process_id] = future.result()
+            for process_id in process_ids:
+                reoptimization_calls.append(
+                    {
+                        "method": method_name,
+                        "config": dict(method_config),
+                        "process_id": process_id,
+                        "process_ids": process_ids,
+                        "phase": "initial",
+                        "legacy_greedy_per_process_apply": True,
+                        "split_four_process": True,
+                        "merged": False,
+                    }
+                )
+                _apply_assignments(
+                    manager,
+                    results[process_id],
+                    process_id,
+                )
+            return (
+                process_ids,
+                round(time.monotonic() - started_at, 3),
+            )
         started_at = time.monotonic()
+        if (
+            method_name in {"HLS", "LNS"}
+            and manager.management_initial_schedule_strategy == "merged"
+        ):
+            self._apply_merged_schedule(
+                manager,
+                method_name,
+                int(method_config.get("seed", seed)),
+                reoptimization_calls,
+                phase="initial",
+                method_config=method_config,
+            )
+            return (
+                process_ids,
+                round(time.monotonic() - started_at, 3),
+            )
         combined_assignments = self._split_process_assignments(
             manager,
             method_name,
@@ -2471,9 +2757,11 @@ class ManagementEfficiencyRunner:
                 hls_total_time = int(
                     method_options.get(
                         "total_time_seconds",
-                        30,
+                        60 if is_anomaly else 30,
                     )
                 )
+                if is_anomaly:
+                    hls_total_time = max(hls_total_time, 60)
                 num_jobs = spec["job_count"]
                 additional_lines = additional_text.splitlines()
                 delivery_lines = [
@@ -2596,50 +2884,152 @@ class ManagementEfficiencyRunner:
                     ),
                 )
 
-            assignments = {}
-            model_priority_times = {}
-            for row in model_result.get("schedule", []):
-                inst_key = (
-                    int(row["job_id"]),
-                    int(row["operation_index"]),
-                )
-                real_key = operation_map.get(inst_key)
-                if real_key is None:
-                    continue
-                real_job_id, real_op_id = real_key
-                task = manager.simulator.jobs[real_job_id].tasks[real_op_id]
-                if task.status in {"completed", "processing"}:
-                    continue
-                machine_id = int(row["machine_id"])
-                if (
-                    machine_id not in task.eligible_machines
-                    or machine_id in unavailable_machines
-                ):
-                    machine_id = _fallback_machine_for_task(task)
-                assignments[real_key] = machine_id
-                preferred_start = current_time + float(
-                    row.get("start_time", 0.0)
-                )
-                manager.simulator.preferred_start_times[real_key] = (
-                    preferred_start
-                )
-                model_priority_times[real_key] = preferred_start
-
             is_deferred = getattr(manager.simulator, "_isDeferredTask", None)
-            model_assignment_count = len(assignments)
-            for real_key in operation_map.values():
-                if real_key in assignments:
-                    continue
-                real_job_id, real_op_id = real_key
-                task = manager.simulator.jobs[real_job_id].tasks[real_op_id]
-                if task.status not in {"pending", "scheduled", "blocked"}:
-                    continue
-                if callable(is_deferred) and is_deferred(real_key):
-                    continue
-                assignments[real_key] = _fallback_machine_for_task(task)
 
+            def build_candidate(schedule):
+                assignments = {}
+                model_priority_times = {}
+                for row in schedule:
+                    inst_key = (
+                        int(row["job_id"]),
+                        int(row["operation_index"]),
+                    )
+                    real_key = operation_map.get(inst_key)
+                    if real_key is None:
+                        continue
+                    real_job_id, real_op_id = real_key
+                    task = manager.simulator.jobs[
+                        real_job_id
+                    ].tasks[real_op_id]
+                    if task.status in {"completed", "processing"}:
+                        continue
+                    machine_id = int(row["machine_id"])
+                    if (
+                        machine_id not in task.eligible_machines
+                        or machine_id in unavailable_machines
+                    ):
+                        machine_id = _fallback_machine_for_task(task)
+                    assignments[real_key] = machine_id
+                    preferred_start = current_time + float(
+                        row.get("start_time", 0.0)
+                    )
+                    model_priority_times[real_key] = preferred_start
+
+                model_assignment_count = len(assignments)
+                for real_key in operation_map.values():
+                    if real_key in assignments:
+                        continue
+                    real_job_id, real_op_id = real_key
+                    task = manager.simulator.jobs[
+                        real_job_id
+                    ].tasks[real_op_id]
+                    if task.status not in {
+                        "pending",
+                        "scheduled",
+                        "blocked",
+                    }:
+                        continue
+                    if callable(is_deferred) and is_deferred(real_key):
+                        continue
+                    assignments[real_key] = _fallback_machine_for_task(task)
+                return (
+                    assignments,
+                    model_priority_times,
+                    model_assignment_count,
+                )
+
+            portfolio = model_result.get("portfolio_candidates") or [{
+                "seed": model_result.get("seed"),
+                "objectives": dict(
+                    model_result.get("objectives", {})
+                ),
+                "schedule": model_result.get("schedule", []),
+            }]
+            evaluated_candidates = []
+            best_candidate = None
+            for candidate_index, candidate in enumerate(portfolio):
+                assignments, model_priority_times, model_assignment_count = (
+                    build_candidate(candidate.get("schedule", []))
+                )
+                if not assignments:
+                    continue
+                for real_key in operation_map.values():
+                    manager.simulator.preferred_start_times.pop(
+                        real_key,
+                        None,
+                    )
+                manager.simulator.preferred_start_times.update(
+                    model_priority_times
+                )
+                manager.simulator.preferred_machine_assignments.update(
+                    assignments
+                )
+                reoptimization = self._apply_all_process_assignments(
+                    manager,
+                    assignments,
+                    current_time=current_time,
+                    priority_times=model_priority_times,
+                )
+                exact_objectives = self._estimate_plan_objectives(
+                    manager.simulator
+                )
+                evaluated = {
+                    "candidate_index": candidate_index,
+                    "seed": candidate.get("seed"),
+                    "model_objectives": dict(
+                        candidate.get("objectives", {})
+                    ),
+                    "exact_objectives": dict(exact_objectives),
+                }
+                evaluated_candidates.append(evaluated)
+                candidate_key = (
+                    float(exact_objectives["makespan"]),
+                    float(exact_objectives["penalty"]),
+                    float(exact_objectives["energy"]),
+                    candidate_index,
+                )
+                if (
+                    best_candidate is None
+                    or candidate_key < best_candidate["candidate_key"]
+                ):
+                    best_candidate = {
+                        "candidate_key": candidate_key,
+                        "assignments": assignments,
+                        "model_priority_times": model_priority_times,
+                        "model_assignment_count": model_assignment_count,
+                        "evaluated": evaluated,
+                        "reoptimization": reoptimization,
+                    }
+
+            if best_candidate is None:
+                raise ValueError(
+                    "HLS returned no applicable schedule candidate."
+                )
+            assignments = best_candidate["assignments"]
+            model_priority_times = best_candidate[
+                "model_priority_times"
+            ]
+            model_assignment_count = best_candidate[
+                "model_assignment_count"
+            ]
             unfinished_task_count = len(assignments)
-            candidate_selection = None
+            candidate_selection = {
+                "mode": "transport_aware_exact_makespan",
+                "candidate_count": len(evaluated_candidates),
+                "selected_index": best_candidate["evaluated"][
+                    "candidate_index"
+                ],
+                "selected_seed": best_candidate["evaluated"]["seed"],
+                "candidates": evaluated_candidates,
+            }
+            for real_key in operation_map.values():
+                manager.simulator.preferred_start_times.pop(
+                    real_key,
+                    None,
+                )
+            manager.simulator.preferred_start_times.update(
+                model_priority_times
+            )
             manager.simulator.preferred_machine_assignments.update(
                 assignments
             )
@@ -2648,6 +3038,138 @@ class ManagementEfficiencyRunner:
                 assignments,
                 current_time=current_time,
                 priority_times=model_priority_times,
+            )
+            best_exact_objectives = self._estimate_plan_objectives(
+                manager.simulator
+            )
+            local_search = {
+                "evaluated_candidates": 0,
+                "accepted_moves": [],
+            }
+            max_local_candidates = 10
+            max_passes = 20
+            for pass_index in range(max_passes):
+                if (
+                    local_search["evaluated_candidates"]
+                    >= max_local_candidates
+                ):
+                    break
+                critical_tasks = sorted(
+                    (
+                        task
+                        for job in manager.simulator.jobs
+                        if not job.is_canceled
+                        for task in job.tasks
+                        if (
+                            task.status in {"pending", "scheduled"}
+                            and task.planned_end is not None
+                            and len(task.eligible_machines) > 1
+                        )
+                    ),
+                    key=lambda task: (
+                        -float(task.planned_end),
+                        task.job_id,
+                        task.operation_id,
+                    ),
+                )
+                improved = False
+                for task in critical_tasks:
+                    if (
+                        local_search["evaluated_candidates"]
+                        >= max_local_candidates
+                    ):
+                        break
+                    key = (task.job_id, task.operation_id)
+                    current_machine = assignments.get(key)
+                    alternatives = [
+                        machine_id
+                        for machine_id in sorted(
+                            task.eligible_machines,
+                            key=lambda candidate: (
+                                task.processing_times[candidate],
+                                candidate,
+                            ),
+                        )
+                        if (
+                            machine_id != current_machine
+                            and machine_id not in unavailable_machines
+                        )
+                    ][:2]
+                    for alternative in alternatives:
+                        trial_assignments = dict(assignments)
+                        trial_assignments[key] = alternative
+                        manager.simulator.preferred_machine_assignments.update(
+                            trial_assignments
+                        )
+                        self._apply_all_process_assignments(
+                            manager,
+                            trial_assignments,
+                            current_time=current_time,
+                            priority_times=model_priority_times,
+                        )
+                        local_search["evaluated_candidates"] += 1
+                        trial_objectives = self._estimate_plan_objectives(
+                            manager.simulator
+                        )
+                        trial_key = (
+                            float(trial_objectives["makespan"]),
+                            float(trial_objectives["penalty"]),
+                            float(trial_objectives["energy"]),
+                        )
+                        best_key = (
+                            float(best_exact_objectives["makespan"]),
+                            float(best_exact_objectives["penalty"]),
+                            float(best_exact_objectives["energy"]),
+                        )
+                        if trial_key < best_key:
+                            assignments = trial_assignments
+                            best_exact_objectives = trial_objectives
+                            improved = True
+                            local_search["accepted_moves"].append(
+                                {
+                                    "pass": pass_index,
+                                    "job_id": task.job_id,
+                                    "operation_id": task.operation_id,
+                                    "from_machine": current_machine,
+                                    "to_machine": alternative,
+                                    "makespan": float(
+                                        trial_objectives["makespan"]
+                                    ),
+                                }
+                            )
+                            break
+                        if (
+                            local_search["evaluated_candidates"]
+                            >= max_local_candidates
+                        ):
+                            break
+                    if improved:
+                        break
+                if not improved:
+                    break
+
+            for real_key in operation_map.values():
+                manager.simulator.preferred_start_times.pop(
+                    real_key,
+                    None,
+                )
+            manager.simulator.preferred_start_times.update(
+                model_priority_times
+            )
+            manager.simulator.preferred_machine_assignments.update(
+                assignments
+            )
+            reoptimization = self._apply_all_process_assignments(
+                manager,
+                assignments,
+                current_time=current_time,
+                priority_times=model_priority_times,
+            )
+            candidate_selection["transport_aware_local_search"] = (
+                local_search
+            )
+            candidate_selection["selected_exact_objectives"] = dict(
+                self._estimate_plan_objectives(manager.simulator)
             )
         except Exception:
             with manager.state.lock:
@@ -2740,10 +3262,9 @@ class ManagementEfficiencyRunner:
                     if machine_id not in unavailable_machines
                 ]
                 if not available_machines:
-                    raise ValueError(
-                        "No available machine for unfinished task "
-                        f"{job.job_id}-{task.operation_id}."
-                    )
+                    # Keep the task deferred until one of its eligible
+                    # machines recovers, matching live-monitor behavior.
+                    continue
                 normalized_assignments[key] = min(
                     available_machines,
                     key=lambda machine_id: (
@@ -4146,21 +4667,29 @@ class ManagementEfficiencyRunner:
                 process_id,
             )
             model_time = max(0, int(round(simulator.curr_time)))
-            try:
-                prediction = manager.detection_data_for_process(
-                    process_id
-                ).predict(
-                    model_time,
-                    machine_count=machine_count,
+            prediction, model_error = self._detection_prediction(
+                manager,
+                process_id,
+                model_time,
+                machine_count,
+            )
+            if model_error is not None:
+                state.setdefault(
+                    "equipment_model_failures",
+                    [],
+                ).append(
+                    {
+                        "process_id": process_id,
+                        "time": float(simulator.curr_time),
+                        "model_time": model_time,
+                        "machine_count": machine_count,
+                        "error": model_error,
+                        "fallback": "skip_detection_event",
+                    }
                 )
-            except Exception as exc:
-                raise RuntimeError(
-                    "设备异常检测模型调用失败 "
-                    f"(process_id={process_id}, t={model_time}): {exc}"
-                ) from exc
             predictions = prediction.get("predictions", [])
-            allowed_anomaly_types = set(
-                scenario["equipment_anomaly"]["anomaly_types"]
+            allowed_anomaly_types = _equipment_anomaly_types(
+                scenario["equipment_anomaly"]
             )
             injection_predictions = []
             for item in predictions:
@@ -4297,6 +4826,7 @@ class ManagementEfficiencyRunner:
                         "disposal_methods": [
                             ev.get("disposal_method") for ev in injected_events
                         ],
+                        "model_error": model_error,
                     }
                 )
                 return
@@ -4311,6 +4841,7 @@ class ManagementEfficiencyRunner:
                 ),
                 injection_predictions,
                 process_id=process_id,
+                normalize_fault_classes=True,
             )
             injected_events = injection.get("injected_events", [])
             reoptimized = (
@@ -4354,6 +4885,7 @@ class ManagementEfficiencyRunner:
                         event.get("disposal_method")
                         for event in injected_events
                     ],
+                    "model_error": model_error,
                 }
             )
             return

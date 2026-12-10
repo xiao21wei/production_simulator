@@ -1,4 +1,12 @@
 import argparse
+import warnings
+
+
+warnings.filterwarnings(
+    "ignore",
+    message=r"The pynvml package is deprecated.*",
+    category=FutureWarning,
+)
 
 
 def parse_arguments():

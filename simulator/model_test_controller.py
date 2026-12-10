@@ -159,6 +159,12 @@ class ModelTestParallelController:
                 )
             return self._profile
 
+    def close(self) -> None:
+        with self._lock:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
+
     def run(
         self,
         jobs: Iterable[dict[str, Any]],
@@ -220,4 +226,3 @@ class ModelTestParallelController:
             "elapsed_seconds": elapsed,
             **profile.as_dict(),
         }
-

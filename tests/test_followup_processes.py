@@ -22,7 +22,7 @@ from simulator.dataset import load_multi_objective_dataset
 
 
 class FollowupProcessDatasetTest(unittest.TestCase):
-    source_name = "fjsp.brandimarte.Mk03.m8j15c5.fjs"
+    source_name = "AMJS.T2.003.fjs"
 
     def test_generated_processes_are_loadable_and_reproducible(self):
         raw_path = ROOT / "raw" / self.source_name

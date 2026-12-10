@@ -264,7 +264,7 @@ class MaterialEventTest(unittest.TestCase):
 
     def test_all_four_processes_execute_material_event_chain(self):
         project_root = Path(__file__).resolve().parents[1]
-        source_name = "fjsp.brandimarte.Mk03.m8j15c5.fjs"
+        source_name = "AMJS.T2.003.fjs"
         process_directories = (
             ("raw", "add"),
             ("raw1", "add1"),
@@ -352,7 +352,7 @@ class MaterialEventTest(unittest.TestCase):
 
     def test_replenishment_tops_up_all_materials_to_threshold(self):
         project_root = Path(__file__).resolve().parents[1]
-        source_name = "fjsp.brandimarte.Mk03.m8j15c5.fjs"
+        source_name = "AMJS.T2.003.fjs"
         simulator = Simulator(realtime=False)
         simulator.log_tag = False
         simulator.init(

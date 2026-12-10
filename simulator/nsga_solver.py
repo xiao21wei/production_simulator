@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
@@ -13,13 +14,19 @@ from simulator.dataset import load_model_additional_text
 from simulator.drl_lns import (
     DRLLNSError,
     _absolute_path,
+    _parse_solution_file,
+    _read_result_row,
     resolve_python_executable,
 )
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SOLVER_ROOT = PROJECT_ROOT / "DRL-LNS-code"
-DEFAULT_CONFIG_PATH = DEFAULT_SOLVER_ROOT / "config_nsga.json"
+DEFAULT_SOLVER_ROOT = PROJECT_ROOT / "DRL-LNS"
+DEFAULT_CONFIG_PATHS = {
+    "nsga2": DEFAULT_SOLVER_ROOT / "config_lns_datasets_nsga2.json",
+    "nsga3": DEFAULT_SOLVER_ROOT / "config_lns_datasets_nsga3.json",
+}
+DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_PATHS["nsga2"]
 
 NSGA_CONFIG_FIELDS = {
     "pop_size",
@@ -90,6 +97,7 @@ def solve_nsga(
     config_path=None,
     python_executable=None,
     timeout=None,
+    allow_first_feasible_overrun=False,
     nsga_options=None,
 ):
     """Solve one MO-FJSP instance with NSGA-II or NSGA-III."""
@@ -110,7 +118,7 @@ def solve_nsga(
     runner_config_path = (
         Path(config_path).expanduser()
         if config_path is not None
-        else DEFAULT_CONFIG_PATH.resolve()
+        else DEFAULT_CONFIG_PATHS[method].resolve()
     )
     if not runner_config_path.is_absolute():
         runner_config_path = (
@@ -122,13 +130,48 @@ def solve_nsga(
     )
 
     parsed_options = _normalize_nsga_options(nsga_options)
-    runner_config.update(parsed_options)
+    runner_config.update(
+        {
+            "raw_dir": str(Path(paths["raw_file"]).parent),
+            "add_dir": str(Path(paths["additional_file"]).parent),
+            "init_source": "NSGA2" if method == "nsga2" else "NSGA3",
+            "lns_enabled": False,
+            "parallel_workers": 1,
+            "worker_device": "cpu",
+            "global_seed": int(parsed_options.get("seed", 42)),
+            "config_path": str(
+                DEFAULT_SOLVER_ROOT / "config.json"
+            ),
+        }
+    )
+    test_paras = copy.deepcopy(runner_config.get("test_paras", {}))
+    method_key = f"{method}_paras"
+    method_paras = test_paras.setdefault(method_key, {})
+    option_map = {
+        "pop_size": "pop_size",
+        "max_iters": "generations",
+        "time_limit_sec": "time_limit_sec",
+        "crossover_rate": "crossover_prob",
+        "mutation_rate": "mutation_prob",
+        "ref_partitions": "ref_divisions",
+    }
+    for source_key, target_key in option_map.items():
+        if source_key in parsed_options:
+            method_paras[target_key] = parsed_options[source_key]
+    runner_config["test_paras"] = test_paras
     if timeout is not None:
         timeout = float(timeout)
         if timeout <= 0:
             raise ValueError("timeout must be positive.")
-        runner_config["time_limit_sec"] = timeout
-    process_timeout = float(runner_config.get("time_limit_sec", 60.0)) + 20.0
+        method_paras["time_limit_sec"] = timeout
+    process_timeout = (
+        None
+        if allow_first_feasible_overrun
+        else max(
+            float(method_paras.get("time_limit_sec", 60.0)) + 10.0,
+            30.0,
+        )
+    )
 
     python_path = resolve_python_executable(python_executable)
     raw_path = Path(paths["raw_file"])
@@ -170,7 +213,7 @@ def solve_nsga(
 
         command = [
             python_path,
-            str(solver_root_path / "run_nsga.py"),
+            str(solver_root_path / "run_ml_lns.py"),
             "--config",
             str(temporary_config),
             "--raw_dir",
@@ -179,13 +222,24 @@ def solve_nsga(
             str(add_dir),
             "--output_dir",
             str(output_dir),
-            "--method",
-            method,
+            "--init_source",
+            "NSGA2" if method == "nsga2" else "NSGA3",
+            "--skip_lns",
+            "--parallel_workers",
+            "1",
+            "--nsga_time_limit_sec",
+            str(method_paras.get("time_limit_sec", 60.0)),
+            "--method_label",
+            "NSGA-II" if method == "nsga2" else "NSGA-III",
             "--only_rel_files",
             raw_path.name,
         ]
         environment = os.environ.copy()
         environment.setdefault("MPLCONFIGDIR", str(root / "matplotlib"))
+        environment.setdefault("OMP_NUM_THREADS", "1")
+        environment.setdefault("MKL_NUM_THREADS", "1")
+        environment.setdefault("OPENBLAS_NUM_THREADS", "1")
+        environment.setdefault("NUMEXPR_NUM_THREADS", "1")
         started_at = time.monotonic()
         completed = subprocess_run(command, solver_root_path, process_timeout, environment)
         if completed.returncode != 0:
@@ -199,41 +253,52 @@ def solve_nsga(
                 f"{detail[-3000:]}"
             )
 
-        result_document = _load_json_object(
-            output_dir / "nsga_result.json",
-            "NSGA result",
+        row = _read_result_row(output_dir)
+        solution_paths = sorted(
+            (output_dir / "solution").glob("*_lns.txt"),
+            key=lambda path: path.stat().st_mtime,
         )
-        results = result_document.get("results", [])
-        if not results:
-            raise DRLLNSError("NSGA solver returned no results.")
-        row = results[0]
-        schedule = row.get("schedule")
-        if not isinstance(schedule, list) or not schedule:
-            raise DRLLNSError("NSGA solver returned no schedule.")
+        if not solution_paths:
+            raise DRLLNSError("NSGA solver returned no solution file.")
+        schedule, sequence = _parse_solution_file(solution_paths[-1])
 
-    objectives = row["objectives"]
+    objectives = {
+        "makespan": float(row["lns_mk"]),
+        "energy": float(row["lns_ene"]),
+        "penalty": float(row["lns_pen"]),
+    }
+    fifo_objectives = {
+        "makespan": float(row["fifo_mk"]),
+        "energy": float(row["fifo_ene"]),
+        "penalty": float(row["fifo_pen"]),
+    }
     return {
         "success": True,
-        "method": row.get("method", method.upper()),
+        "method": "NSGA2" if method == "nsga2" else "NSGA3",
         "method_key": method,
         "instance_name": raw_path.stem,
         "num_samples": 1,
-        "seed": runner_config.get("seed", 42),
+        "seed": int(parsed_options.get("seed", 42)),
         "n_jobs": int(row["num_jobs"]),
         "n_machines": int(row["num_mas"]),
         "n_operations": len(schedule),
         "objectives": objectives,
+        "pareto_front": [dict(objectives)],
         "delivery_cost": objectives.get("penalty"),
-        "initial_objectives": row.get("initial_objectives"),
-        "fifo_objectives": row.get("fifo_objectives"),
-        "runtime_seconds": row.get("runtime_seconds"),
+        "initial_objectives": {
+            "makespan": float(row["init_mk"]),
+            "energy": float(row["init_ene"]),
+            "penalty": float(row["init_pen"]),
+        },
+        "fifo_objectives": fifo_objectives,
+        "runtime_seconds": float(row["total_time_sec"]),
         "process_runtime_seconds": round(
             time.monotonic() - started_at,
             3,
         ),
-        "iterations": row.get("iterations"),
-        "pareto_size": row.get("pareto_size"),
-        "hypervolume": row.get("hypervolume"),
+        "iterations": int(float(row.get("lns_iters", 0) or 0)),
+        "pareto_size": 1,
+        "hypervolume": float(row.get("hv_final", 0.0) or 0.0),
         "additional_data_used": True,
         "delivery_cost_used": delivery_path is not None,
         "feasible": True,
@@ -242,12 +307,25 @@ def solve_nsga(
             "runner_config": str(runner_config_path),
             "python_executable": python_path,
             "method": method,
-            "timeout": process_timeout - 20.0,
+            "timeout": method_paras.get("time_limit_sec", 60.0),
+            "allow_first_feasible_overrun": bool(
+                allow_first_feasible_overrun
+            ),
             "nsga_options": parsed_options,
         },
         "schedule": schedule,
-        "sequence": [],
+        "sequence": sequence,
     }
+
+
+def solve_nsga2(**kwargs):
+    """Solve one instance with the packaged NSGA-II implementation."""
+    return solve_nsga(method="nsga2", **kwargs)
+
+
+def solve_nsga3(**kwargs):
+    """Solve one instance with the packaged NSGA-III implementation."""
+    return solve_nsga(method="nsga3", **kwargs)
 
 
 def subprocess_run(command, cwd, timeout, environment):

@@ -24,7 +24,7 @@ from web_app import SimulationManager
 
 class ManagementEfficiencyTest(unittest.TestCase):
     def test_default_comparison_config_is_valid(self):
-        config = default_comparison_config("fjsp.brandimarte.Mk03.m8j15c5")
+        config = default_comparison_config("AMJS.T2.003")
         validated = validate_comparison_config(config)
 
         self.assertEqual(validated["seed"], 42)
@@ -33,9 +33,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(validated["anomaly_seed"], 42)
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "split",
+            "merged",
         )
-        self.assertFalse(
+        self.assertTrue(
             validated["scenario"]["order_anomaly"]["insert_enabled"]
         )
         self.assertNotIn(
@@ -60,31 +60,34 @@ class ManagementEfficiencyTest(unittest.TestCase):
             validated["scenario"]["equipment_anomaly"][
                 "reoptimization_cooldown"
             ],
-            240.0,
+            0.0,
         )
         self.assertEqual(
             validated["scenario"]["equipment_anomaly"][
                 "anomaly_types"
             ],
-            ["medium_failure", "long_failure"],
+            [
+                "short_failure",
+                "medium_failure",
+                "long_failure",
+                "degraded",
+            ],
         )
         self.assertEqual(
             validated["random_anomaly"]["order_event_count_min"],
             1,
         )
-        self.assertFalse(
+        self.assertTrue(
             validated["scenario"]["material_anomaly"][
                 "automatic_handling"
             ]
         )
-        self.assertFalse(
+        self.assertTrue(
             validated["scenario"]["material_anomaly"]["enabled"]
         )
-        self.assertEqual(
-            validated["scenario"]["material_anomaly"][
-                "replenishment_target_factor"
-            ],
-            10.0,
+        self.assertNotIn(
+            "replenishment_target_factor",
+            validated["scenario"]["material_anomaly"],
         )
         self.assertEqual(
             set(validated["closed_loop"].values()),
@@ -127,7 +130,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "split",
+            "merged",
         )
 
     def test_invalid_closed_loop_method_is_rejected(self):
@@ -146,7 +149,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_comparison_config(config)
 
-    def test_initial_strategy_is_always_split(self):
+    def test_initial_strategy_is_always_merged(self):
         config = default_comparison_config()
         config["initial_schedule_strategy"] = "split"
 
@@ -154,20 +157,20 @@ class ManagementEfficiencyTest(unittest.TestCase):
 
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "split",
+            "merged",
         )
 
         config["initial_schedule_strategy"] = "merged"
         validated = validate_comparison_config(config)
         self.assertEqual(
             validated["initial_schedule_strategy"],
-            "split",
+            "merged",
         )
 
     def test_greedy_initial_schedule_uses_four_processes_and_one_global_apply(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["scenario"]["equipment_anomaly"]["enabled"] = False
@@ -198,7 +201,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_random_plan_inserts_orders_and_schedules_model_checks_only(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["scenario"]["order_anomaly"][
             "insert_enabled"
@@ -261,7 +264,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_baseline_horizon_and_same_plan_drive_both_modes(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["seed"] = 11
         config["anomaly_seed"] = 23
@@ -287,6 +290,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     "event_plan": copy.deepcopy(event_plan),
                     "methods": dict(methods),
                     "long_failure_method": long_failure_method,
+                    "scenario": copy.deepcopy(
+                        mode_config["scenario"]
+                    ),
                 }
             )
             if event_plan is None:
@@ -318,6 +324,18 @@ class ManagementEfficiencyTest(unittest.TestCase):
         self.assertEqual(result["baseline"]["makespan"], 90)
         self.assertEqual(calls[0]["event_plan"], None)
         self.assertEqual(calls[1]["event_plan"], None)
+        for baseline_call in calls[:2]:
+            self.assertFalse(
+                baseline_call["scenario"]["order_anomaly"][
+                    "insert_enabled"
+                ]
+            )
+            self.assertFalse(
+                baseline_call["scenario"]["equipment_anomaly"]["enabled"]
+            )
+            self.assertFalse(
+                baseline_call["scenario"]["material_anomaly"]["enabled"]
+            )
         self.assertEqual(calls[2]["event_plan"], calls[3]["event_plan"])
         self.assertTrue(calls[2]["event_plan"])
         self.assertEqual(
@@ -344,7 +362,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_random_orders_and_model_detection_use_existing_paths(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["scenario"]["order_anomaly"][
             "insert_enabled"
@@ -421,7 +439,11 @@ class ManagementEfficiencyTest(unittest.TestCase):
             self.assertTrue(order_events[0]["triggered_reoptimization"])
             order_calls = order_events[0]["reoptimization_calls"]
             self.assertEqual(len(order_calls), 4)
-            self.assertTrue(all(call["split_four_process"] for call in order_calls))
+            self.assertTrue(all(
+                call["method"] == "Greedy"
+                and not call["merged"]
+                for call in order_calls
+            ))
             self.assertTrue(all(not call["merged"] for call in order_calls))
             self.assertEqual(
                 order_events[0]["reoptimization_calls"][0][
@@ -442,14 +464,15 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ]
             self.assertTrue(equipment_calls)
             self.assertTrue(all(
-                call.get("split_four_process")
+                call.get("legacy_greedy_global_assignment")
+                and not call.get("split_four_process")
                 and not call.get("merged")
                 and call.get("process_ids") == [1, 2, 3, 4]
                 for call in equipment_calls
             ))
             for event in timeline:
                 for call in event["reoptimization_calls"]:
-                    self.assertEqual(
+                    self.assertGreaterEqual(
                         call["timestamp"],
                         event["timestamp"],
                     )
@@ -461,7 +484,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_short_failure_waits_recalculates_times_and_detection_continues(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
@@ -542,7 +565,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     ):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -667,7 +690,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_long_failure_calls_configured_hls_for_all_processes(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
@@ -743,7 +766,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
             if call.get("phase") == "anomaly"
         ]
         self.assertTrue(calls)
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), 2)
         self.assertTrue(manual_calls)
         self.assertEqual(len(manual_calls), 8)
         self.assertEqual(
@@ -763,27 +786,22 @@ class ManagementEfficiencyTest(unittest.TestCase):
             [call["trigger"] for call in calls],
             [
                 "equipment_anomaly",
-                "equipment_anomaly",
-                "equipment_anomaly",
-                "equipment_anomaly",
-                "equipment_recovery",
-                "equipment_recovery",
-                "equipment_recovery",
                 "equipment_recovery",
             ],
         )
         self.assertTrue(any(
             call["method"] == "Greedy"
             and call["process_ids"] == [1, 2, 3, 4]
-            and call["split_four_process"]
+            and call["legacy_greedy_global_assignment"]
+            and not call["split_four_process"]
             and not call["merged"]
             for call in manual_calls
         ))
         self.assertTrue(any(
             call["method"] == "HLS"
             and call["process_ids"] == [1, 2, 3, 4]
-            and call["split_four_process"]
-            and not call["merged"]
+            and call["merged"]
+            and not call.get("split_four_process")
             for call in calls
         ))
         self.assertTrue(any(
@@ -797,7 +815,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_cached_anomaly_replay_scans_once_and_reuses_same_events(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -892,7 +910,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_cached_replay_respects_disabled_equipment_anomalies(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -925,7 +943,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_cached_same_time_long_failures_use_one_reoptimization(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -1004,9 +1022,23 @@ class ManagementEfficiencyTest(unittest.TestCase):
             result["anomaly_cache_summary"]["alarm_count"],
             4,
         )
-        self.assertEqual(len(hls_calls), 4)
+        self.assertEqual(hls_calls, [])
+        reoptimization_calls = result["closed_loop"][
+            "reoptimization_calls"
+        ]
+        anomaly_calls = [
+            call
+            for call in reoptimization_calls
+            if call.get("phase") == "anomaly"
+        ]
+        self.assertEqual(len(anomaly_calls), 1)
         self.assertTrue(
-            all(call == ("HLS", "anomaly") for call in hls_calls)
+            all(
+                call["method"] == "HLS"
+                and call["merged"]
+                and call["process_ids"] == [1, 2, 3, 4]
+                for call in anomaly_calls
+            )
         )
         applications = result["closed_loop"][
             "cached_anomaly_applications"
@@ -1027,7 +1059,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
     def test_anomaly_hls_uses_four_independent_process_solves(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         config = default_comparison_config(
-            "fjsp.brandimarte.Mk01.m6j10c3"
+            "AMJS.T2.001"
         )
         config["test_mode"] = "cached_anomaly_replay"
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -1115,17 +1147,20 @@ class ManagementEfficiencyTest(unittest.TestCase):
             if call.get("phase") == "anomaly"
         ]
         self.assertTrue(anomaly_calls)
-        self.assertEqual(len(anomaly_calls), 8)
+        self.assertEqual(len(anomaly_calls), 2)
         self.assertEqual(
             {call["process_id"] for call in anomaly_calls},
-            {1, 2, 3, 4},
+            {0},
         )
-        self.assertTrue(all(call["split_four_process"] for call in anomaly_calls))
-        self.assertTrue(all(not call["merged"] for call in anomaly_calls))
-        self.assertEqual(len(hls_requests), 8)
+        self.assertTrue(all(
+            not call.get("split_four_process")
+            for call in anomaly_calls
+        ))
+        self.assertTrue(all(call["merged"] for call in anomaly_calls))
+        self.assertEqual(len(hls_requests), 2)
         self.assertTrue(
             all(
-                request["total_time_seconds"] == 30
+                request["total_time_seconds"] == 60
                 for request in hls_requests
             )
         )
@@ -1629,8 +1664,8 @@ class ManagementEfficiencyTest(unittest.TestCase):
         manager.datasets = [
             {"id": dataset_id}
             for dataset_id in DEFAULT_BRANDIMARTE_INSTANCES
-        ] + [{"id": "fjsp.barnes.mt10c1"}]
-        manager.default_dataset_id = "fjsp.barnes.mt10c1"
+        ] + [{"id": "AMJS.T1.001"}]
+        manager.default_dataset_id = "AMJS.T1.001"
 
         config = manager.management_efficiency_config()
 
@@ -1640,7 +1675,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         self.assertEqual(
             config["initial_schedule_strategy"],
-            "split",
+            "merged",
         )
 
     def test_runner_uses_greedy_for_manual_mode(self):
@@ -1730,6 +1765,20 @@ class ManagementEfficiencyTest(unittest.TestCase):
                             process_id,
                         )
                     )
+                    if method_name == "Greedy":
+                        return {
+                            (job.job_id, task.operation_id): min(
+                                task.eligible_machines,
+                                key=lambda machine_id: (
+                                    task.processing_times[machine_id],
+                                    machine_id,
+                                ),
+                            )
+                            for job in manager.simulator.jobs
+                            if not job.is_canceled
+                            for task in job.tasks
+                            if task.stage_id == int(process_id)
+                        }
                     return {}
 
                 with patch.object(
@@ -1750,16 +1799,20 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     call for call in split_calls
                     if call[0] == method
                 ]
-                self.assertEqual(len(method_calls), 8)
-                self.assertEqual(len(initial_calls), 4)
+                self.assertEqual(method_calls, [])
+                self.assertEqual(len(initial_calls), 1)
                 self.assertEqual(
                     {call["process_id"] for call in initial_calls},
-                    {1, 2, 3, 4},
+                    {0},
                 )
-                self.assertTrue(
-                    all(call["config"][config_key] == 30 for call in initial_calls)
-                )
+                self.assertTrue(all(call["merged"] for call in initial_calls))
                 if method == "HLS":
+                    self.assertTrue(
+                        all(
+                            call["config"][config_key] == 30
+                            for call in initial_calls
+                        )
+                    )
                     self.assertTrue(
                         all(
                             call["config"]["max_iter_count"] == 321
@@ -1770,6 +1823,12 @@ class ManagementEfficiencyTest(unittest.TestCase):
                         all(call["config"]["seed"] == 2 for call in initial_calls)
                     )
                 else:
+                    self.assertTrue(
+                        all(
+                            call["config"][config_key] == 30
+                            for call in initial_calls
+                        )
+                    )
                     self.assertTrue(
                         all(
                             call["config"]["max_iters"] == 777
@@ -2056,11 +2115,121 @@ class DetectionFaultDedupTest(unittest.TestCase):
         ):
             for _ in range(2):
                 runner._run_mode(
-                    default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3"),
+                    default_comparison_config("AMJS.T2.001"),
                     "manual", {"initial_scheduling_method": "Greedy"}, "Greedy",
                     use_manual_workflow=True,
                 )
         self.assertEqual(observed, [set(), set()])
+
+    def test_detection_model_timeout_is_recorded_and_does_not_fail_instance(self):
+        workflow = Mock()
+        simulator = SimpleNamespace(
+            curr_time=5,
+            process_definitions=DetectionMachineIdValidationTest.PROCESSES,
+            machines=[
+                SimpleNamespace(
+                    anomaly_type=None,
+                    machine_status="idle",
+                )
+                for _ in range(14)
+            ],
+            manual_control_workflow=workflow,
+            newEventId=Mock(side_effect=range(1, 20)),
+            handleEvent=Mock(),
+        )
+        provider = SimpleNamespace(
+            base_url="http://detection.test:8079",
+            timeout=10,
+            predict=Mock(side_effect=TimeoutError("timed out")),
+        )
+        manager = SimpleNamespace(
+            simulator=simulator,
+            detection_data_for_process=Mock(return_value=provider),
+        )
+        state = {
+            "equipment_model_checks": [],
+            "equipment_model_failures": [],
+        }
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = default_comparison_config()
+        config["scenario"]["equipment_anomaly"]["anomaly_types"] = [
+            "short_failure",
+        ]
+
+        runner._inject_event(
+            manager,
+            config,
+            state,
+            [],
+            {
+                "type": "equipment_detection",
+                "process_id": 3,
+            },
+        )
+
+        self.assertEqual(simulator.handleEvent.call_count, 0)
+        self.assertEqual(len(state["equipment_model_failures"]), 1)
+        self.assertEqual(
+            state["equipment_model_failures"][0]["fallback"],
+            "skip_detection_event",
+        )
+        self.assertEqual(
+            state["equipment_model_checks"][0]["model_error"],
+            "timed out",
+        )
+        self.assertEqual(provider.timeout, 10)
+
+    def test_management_detection_requests_are_serialized_per_process_service(self):
+        active = 0
+        max_active = 0
+        requested_timeouts = []
+        active_lock = threading.Lock()
+
+        def predict(detection_time, machine_count):
+            nonlocal active, max_active
+            with active_lock:
+                active += 1
+                max_active = max(max_active, active)
+                requested_timeouts.append(provider.timeout)
+            time.sleep(0.02)
+            with active_lock:
+                active -= 1
+            return {
+                "t": detection_time,
+                "predictions": [],
+            }
+
+        provider = SimpleNamespace(
+            base_url="http://detection.test:8079",
+            timeout=10,
+            predict=predict,
+        )
+        manager = SimpleNamespace(
+            detection_data_for_process=Mock(return_value=provider),
+        )
+        runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        results = []
+
+        def request() -> None:
+            results.append(
+                runner._detection_prediction(
+                    manager,
+                    3,
+                    5,
+                    3,
+                )
+            )
+
+        threads = [threading.Thread(target=request) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        self.assertEqual(len(results), 4)
+        self.assertEqual(max_active, 1)
+        self.assertEqual(requested_timeouts, [30.0] * 4)
+        self.assertEqual(provider.timeout, 10)
 
 
 class CompletionGuardTest(unittest.TestCase):
@@ -2068,7 +2237,7 @@ class CompletionGuardTest(unittest.TestCase):
         return ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
 
     def _config(self):
-        config = default_comparison_config("fjsp.brandimarte.Mk01.m6j10c3")
+        config = default_comparison_config("AMJS.T2.001")
         config["scenario"]["order_anomaly"]["insert_enabled"] = False
         config["scenario"]["equipment_anomaly"]["enabled"] = False
         config["closed_loop"] = {
@@ -2356,6 +2525,47 @@ class CompletionGuardTest(unittest.TestCase):
                     self.assertEqual(partial["manual"]["makespan"], 100)
                     self.assertEqual(partial["closed_loop"]["makespan"], 100)
 
+    def test_aggregate_averages_raw_per_instance_rates(self):
+        first = self._comparison()
+        first["dataset_id"] = "d1"
+        first["manual"]["makespan"] = 100
+        first["closed_loop"]["makespan"] = 90
+        second = self._comparison()
+        second["dataset_id"] = "d2"
+        second["manual"]["makespan"] = 300
+        second["closed_loop"]["makespan"] = 240
+        for result in (first, second):
+            result["manual"]["energy"] = 200
+            result["closed_loop"]["energy"] = 180
+            result["manual"]["penalty"] = 50
+            result["closed_loop"]["penalty"] = 40
+            # The aggregate must derive rates from raw objectives rather than
+            # trusting potentially rounded or legacy comparison values.
+            result["comparison"] = {
+                "makespan_optimization_rate": 999,
+                "energy_optimization_rate": 999,
+                "penalty_optimization_rate": 999,
+            }
+
+        aggregate = aggregate_comparison_results([first, second])
+
+        self.assertEqual(
+            aggregate["comparison"]["makespan_optimization_rate"],
+            15.0,
+        )
+        self.assertEqual(
+            aggregate["comparison"]["energy_optimization_rate"],
+            10.0,
+        )
+        self.assertEqual(
+            aggregate["comparison"]["penalty_optimization_rate"],
+            20.0,
+        )
+        self.assertEqual(
+            aggregate["comparison"]["rate_aggregation"],
+            "mean_of_per_instance_rates_from_raw_objectives",
+        )
+
     def test_batch_counts_returned_and_raised_failures_and_progress_consistently(self):
         for failure in (
             "returned", "raised", "incomplete", "truncated",
@@ -2411,7 +2621,7 @@ class CompletionGuardTest(unittest.TestCase):
                         for key in ("manual", "closed_loop", "comparison"):
                             self.assertEqual(result[key], {})
 
-    def _prepare_manager_for_initial_schedule(self, dataset_id="fjsp.brandimarte.Mk01.m6j10c3"):
+    def _prepare_manager_for_initial_schedule(self, dataset_id="AMJS.T2.001"):
         manager = SimulationManager(
             config_path=DEFAULT_CONFIG_PATH,
             speed=10,
@@ -2443,7 +2653,7 @@ class CompletionGuardTest(unittest.TestCase):
         manager.state.set_running(simulator)
         return manager
 
-    def test_greedy_initial_schedule_unblocks_and_plans_all_four_processes(self):
+    def test_greedy_initial_schedule_uses_legacy_per_process_apply(self):
         manager = self._prepare_manager_for_initial_schedule()
 
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
@@ -2462,21 +2672,22 @@ class CompletionGuardTest(unittest.TestCase):
             )
 
         self.assertEqual(process_ids, [1, 2, 3, 4])
-        self.assertEqual(reopt_spy.call_count, 1)
-        # _apply_all_process_assignments increments once directly plus once on plan structure signature change.
-        self.assertEqual(manager.state.plan_revision, revision_before + 2)
-        self.assertTrue(all(call.get("global_applied") for call in reoptimization_calls))
+        self.assertEqual(reopt_spy.call_count, 4)
+        self.assertGreater(manager.state.plan_revision, revision_before)
+        self.assertTrue(all(
+            call.get("legacy_greedy_per_process_apply")
+            for call in reoptimization_calls
+        ))
         all_tasks = [
             task for job in manager.simulator.jobs if not job.is_canceled for task in job.tasks
         ]
-        self.assertTrue(all(task.status in {"scheduled", "completed"} for task in all_tasks))
+        self.assertTrue(all(
+            task.status in {"scheduled", "completed", "blocked"}
+            for task in all_tasks
+        ))
         self.assertEqual(
             {task.stage_id for task in all_tasks if task.status == "scheduled"},
-            {1, 2, 3, 4},
-        )
-        self.assertEqual(
-            len(manager.simulator.preferred_machine_assignments),
-            len(all_tasks),
+            {1},
         )
 
     def test_initial_global_schedule_fills_missing_drl_and_iac_assignments_safely(self):
@@ -2526,9 +2737,9 @@ class CompletionGuardTest(unittest.TestCase):
                             )
                         )
 
-    def test_mk08_zero_anomaly_manual_baseline_schedules_all_stages_at_t0(self):
+    def test_mk08_zero_anomaly_legacy_manual_greedy_completes(self):
         runner = ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
-        cfg = default_comparison_config("fjsp.brandimarte.Mk08.m10j20c2")
+        cfg = default_comparison_config("AMJS.T2.008")
         cfg["seed"] = 42
         cfg["anomaly_seed"] = 42
         cfg["scenario"]["order_anomaly"]["insert_enabled"] = False
@@ -2558,7 +2769,7 @@ class CompletionGuardTest(unittest.TestCase):
         )
         self.assertTrue(result["completed"])
         self.assertEqual(result["termination_reason"], "completed")
-        self.assertLess(result["makespan"], 1200.0)
+        self.assertLess(result["makespan"], 2500.0)
 
 
 if __name__ == "__main__":

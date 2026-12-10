@@ -51,7 +51,6 @@ const HLS_TEST_METHOD_OPTIONS = [
 
 const LNS_TEST_METHOD_OPTIONS = [
   ["lns", "LNS"],
-  ["fifo_spt", "FIFO+SPT"],
   ["drl", "DRL"],
   ["nco", "NCO"],
   ["nsga2", "NSGA2"],
@@ -442,6 +441,9 @@ const elements = {
   managementDatasetDialogCount: document.querySelector(
     "#management-dataset-dialog-count"
   ),
+  managementInitialScheduleStrategy: document.querySelector(
+    "#management-initial-schedule-strategy"
+  ),
   managementEfficiencyStatus: document.querySelector(
     "#management-efficiency-status"
   ),
@@ -450,9 +452,6 @@ const elements = {
   ),
   managementAnomalySeed: document.querySelector(
     "#management-anomaly-seed"
-  ),
-  managementTestMode: document.querySelector(
-    "#management-test-mode"
   ),
   managementOrderAnomalyEnabled: document.querySelector(
     "#management-order-anomaly-enabled"
@@ -469,9 +468,6 @@ const elements = {
   managementJobsPerOrderMax: document.querySelector(
     "#management-jobs-per-order-max"
   ),
-  managementClosedLoopMethodSelects: [
-    ...document.querySelectorAll("[data-closed-loop-method]"),
-  ],
   manualManagementKpis: document.querySelector(
     "#manual-management-kpis"
   ),
@@ -2468,6 +2464,8 @@ function renderBatchComparison(results, label) {
     const dataset = payload.dataset_id || result.instance_name || "";
     const makespan = result.objectives?.makespan ?? "--";
     const hypervolume = Number(result.hypervolume);
+    const runsRequested = Number(result.runs_requested);
+    const runsCompleted = Number(result.runs_completed);
     const groupButton = document.createElement("button");
     groupButton.type = "button";
     groupButton.className = "batch-test-group-button";
@@ -2481,7 +2479,12 @@ function renderBatchComparison(results, label) {
       `${dataset} · Makespan ${makespan}`
       + (Number.isFinite(hypervolume)
         ? ` · HV ${hypervolume.toFixed(4)}`
-        : "");
+        : "")
+      + (
+        Number.isFinite(runsRequested) && Number.isFinite(runsCompleted)
+          ? ` · 运行 ${runsCompleted}/${runsRequested}`
+          : ""
+      );
     groupButton.append(groupMethod, groupStats);
     groupButton.addEventListener("click", () => {
       renderBatchGroupDetail(payload);
@@ -2531,6 +2534,15 @@ function renderBatchGroupDetail(payload) {
     metricEntries.push([
       "hypervolume",
       Number(result.hypervolume).toFixed(4),
+    ]);
+  }
+  if (
+    Number.isFinite(Number(result.runs_requested))
+    && Number.isFinite(Number(result.runs_completed))
+  ) {
+    metricEntries.push([
+      "运行次数",
+      `${Number(result.runs_completed)}/${Number(result.runs_requested)}`,
     ]);
   }
   for (const [key, value] of metricEntries) {
@@ -4259,27 +4271,6 @@ function openManagementDatasetsDialog() {
   elements.managementDatasetsDialog.showModal();
 }
 
-function populateManagementMethodSelects(config = {}) {
-  for (const select of elements.managementClosedLoopMethodSelects) {
-    const key = select.dataset.closedLoopMethod;
-    const options = key === "equipment_anomaly_method"
-      ? MANAGEMENT_METHOD_OPTIONS.filter(
-        ([value]) => value === "HLS" || value === "LNS",
-      )
-      : MANAGEMENT_METHOD_OPTIONS;
-    select.replaceChildren();
-    for (const [value, label] of options) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      select.append(option);
-    }
-    select.value = options.some(([value]) => value === config[key])
-      ? config[key]
-      : options[0][0];
-  }
-}
-
 function readManagementComparisonConfig() {
   const orderInsertEnabled =
     elements.managementOrderAnomalyEnabled.checked;
@@ -4291,9 +4282,8 @@ function readManagementComparisonConfig() {
     dataset_ids: datasetIds,
     seed: 42,
     anomaly_seed: Number(elements.managementAnomalySeed.value || 42),
-    test_mode:
-      elements.managementTestMode.value || "event_driven",
-    initial_schedule_strategy: "split",
+    test_mode: "event_driven",
+    initial_schedule_strategy: "merged",
     max_simulation_time: 5000,
     scenario: {
       order_anomaly: {
@@ -4325,40 +4315,27 @@ function readManagementComparisonConfig() {
         elements.managementJobsPerOrderMax.value || 5
       ),
     },
-    closed_loop: Object.fromEntries(
-      elements.managementClosedLoopMethodSelects.map((select) => [
-        select.dataset.closedLoopMethod,
-        select.value,
-      ])
-    ),
+    closed_loop: {
+      initial_scheduling_method: "HLS",
+      order_anomaly_method: "HLS",
+      equipment_anomaly_method: "HLS",
+    },
     method_options: {
       HLS: {
         seed: 2,
-        total_time_seconds: 30,
-        search_mode: 0.85,
-        random_strategy: 0.15,
+        total_time_seconds: 60,
+        search_mode: 0.75,
+        random_strategy: 0.3,
         max_repeat_count: 100000,
-        max_iter_count: 400,
-        population_size: 160,
-        tabu_length: 100,
-        processing_time_factor: 1.1,
+        max_iter_count: 200,
+        population_size: 96,
+        tabu_length: 60,
       },
       LNS: {
         seed: 42,
-        timeout: 30,
+        timeout: 60,
         num_samples: 1,
         max_iters: 5000,
-        lns_options: {
-          weights: {
-            makespan: 100.0,
-            energy: 0.01,
-            penalty: 0.01,
-          },
-          polish: true,
-          intensification_passes: 10,
-          intensification_max_targets: 30,
-          no_improve_restart: 20,
-        },
       },
     },
   };
@@ -4380,10 +4357,10 @@ function applyManagementConfig(config) {
   const scenario = config.scenario || {};
   const order = scenario.order_anomaly || {};
   const randomAnomaly = config.random_anomaly || {};
+  elements.managementInitialScheduleStrategy.value =
+    config.initial_schedule_strategy || "merged";
   elements.managementAnomalySeed.value =
     config.anomaly_seed ?? 42;
-  elements.managementTestMode.value =
-    config.test_mode || "event_driven";
   elements.managementOrderAnomalyEnabled.checked =
     order.insert_enabled !== false;
   elements.managementOrderEventCountMin.value =
@@ -4395,7 +4372,6 @@ function applyManagementConfig(config) {
   elements.managementJobsPerOrderMax.value =
     randomAnomaly.jobs_per_order_max ?? 5;
   populateManagementDatasetOptions();
-  populateManagementMethodSelects(config.closed_loop || {});
   renderClosedLoopMethodSummary(config.closed_loop || {});
 }
 
@@ -4511,11 +4487,50 @@ function renderManagementKpis(container, result) {
   }
 }
 
+function managementInstanceOptimizationRate(item, objectiveKey) {
+  const manualValue = Number(item?.manual?.[objectiveKey]);
+  const closedValue = Number(item?.closed_loop?.[objectiveKey]);
+  if (
+    !item?.success
+    || !Number.isFinite(manualValue)
+    || !Number.isFinite(closedValue)
+    || manualValue === 0
+  ) {
+    return null;
+  }
+  return (manualValue - closedValue) / Math.abs(manualValue) * 100;
+}
+
+function managementAverageOptimizationRate(result, objectiveKey) {
+  const rates = (result.results || [])
+    .map((item) => managementInstanceOptimizationRate(item, objectiveKey))
+    .filter((value) => value != null);
+  if (rates.length === 0) {
+    return null;
+  }
+  return rates.reduce((sum, value) => sum + value, 0) / rates.length;
+}
+
 function renderManagementComparison(result) {
   elements.managementComparisonDeltas.replaceChildren();
-  const comparison = result.comparison || {};
+  const comparison = { ...(result.comparison || {}) };
+  for (const [objectiveKey, rateKey] of [
+    ["makespan", "makespan_optimization_rate"],
+    ["energy", "energy_optimization_rate"],
+    ["penalty", "penalty_optimization_rate"],
+  ]) {
+    const rate = managementAverageOptimizationRate(result, objectiveKey);
+    if (rate != null) {
+      comparison[rateKey] = Number(rate.toFixed(2));
+    }
+  }
+  if (Number.isFinite(Number(comparison.makespan_optimization_rate))) {
+    comparison.makespan_target_met = (
+      Number(comparison.makespan_optimization_rate) >= 30
+    );
+  }
   const averagePrefix = Number(result.dataset_count || 0) > 1
-    ? "平均"
+    ? "平均（单实例等权）"
     : "";
   const items = [
     [
@@ -4570,12 +4585,6 @@ function renderManagementEventCounts(result) {
   const scenarioSummary = document.createElement("div");
   scenarioSummary.className = "management-scenario-summary";
   const summaryItems = [
-    [
-      "测试模式",
-      result.test_mode === "cached_anomaly_replay"
-        ? "异常缓存快速对比"
-        : "实时事件驱动",
-    ],
     [
       "人工无异常完工",
       formatManagementMetric(baseline.manual_makespan, 1),
@@ -5411,19 +5420,24 @@ function fillSelectOptions(select, options, selectedValue) {
 
 function datasetDisplayLabel(dataset) {
   const source = String(dataset.id || dataset.name || "");
-  const parts = source.split(".").filter(Boolean);
-  const target = parts[0] === "fjsp"
-    ? parts.slice(1, 3)
-    : parts.slice(0, 2);
-  return target.length > 0
-    ? target.join(".")
-    : source;
+  return source;
 }
 
 function datasetFamily(dataset) {
+  if (dataset.family) {
+    return String(dataset.family);
+  }
   const source = String(dataset.id || dataset.name || "");
-  const parts = source.split(".").filter(Boolean);
-  return parts[0] === "fjsp" ? parts[1] : parts[0] || "";
+  const amjsMatch = source.match(/^AMJS\.(T[1-4])\.\d{3}$/);
+  if (amjsMatch) {
+    return {
+      T1: "barnes",
+      T2: "brandimarte",
+      T3: "dauzere",
+      T4: "hurink",
+    }[amjsMatch[1]];
+  }
+  return source.split(".").find(Boolean) || "";
 }
 
 function constructionMethodDisplayName(method) {
@@ -6397,17 +6411,36 @@ async function requestModelTestBatch(suite, tasks, label) {
       || `HTTP ${response.status}`,
     );
   }
-  const results = (payload.results || []).filter(
+  const allResults = payload.results || [];
+  const results = allResults.filter(
     (result) => result.success,
   );
   if (results.length === 0) {
     throw new Error(`${label}没有返回有效测试结果。`);
   }
-  if (payload.failed_jobs > 0) {
+  if (payload.failed_jobs > 0 || payload.incomplete_groups > 0) {
+    const failedDetails = allResults
+      .filter((result) => !result.success)
+      .slice(0, 8)
+      .map((result) => (
+        `${result.method || "未知方法"} / `
+        + `${result.dataset_id || "未知数据集"}：`
+        + `${result.error || "运行失败"}`
+      ));
     elements.errorBanner.classList.remove("hidden");
     elements.errorBanner.textContent =
       `${label}完成 ${payload.completed_jobs} 组，`
-      + `${payload.failed_jobs} 组失败，失败结果已写入完整运行结果。`;
+      + `${payload.failed_jobs} 组失败`
+      + (
+        payload.incomplete_groups > 0
+          ? `，${payload.incomplete_groups} 组未完成运行。`
+          : "。"
+      )
+      + (
+        failedDetails.length > 0
+          ? ` ${failedDetails.join("；")}`
+          : " 失败详情已写入本地运行结果。"
+      );
   }
   return { payload, results };
 }
@@ -6424,7 +6457,8 @@ async function runHlsModelTest() {
   elements.runHlsModelTestButton.disabled = true;
   setModelTestStatus("批量测试中", "running");
   showModelTestResult(
-    `正在执行 ${methods.length} 个方法 × ${datasetIds.length} 个数据集 ...`,
+    `正在执行 ${methods.length} 个方法 × ${datasetIds.length} 个数据集`
+      + " × 每方法每实例 1 次运行 ...",
   );
   try {
     const tasks = datasetIds.flatMap((datasetId) => (
@@ -6491,27 +6525,20 @@ async function runLnsModelTest() {
   try {
     const tasks = datasetIds.flatMap((datasetId) => (
       methods.map((method) => {
-        const options = {
-          max_iters: Number(elements.lnsTestMaxIters.value || 2000),
-        };
+        const options = {};
         if (method === "nco") {
-          options.timeout = Math.max(totalTime, 300);
-          options.num_candidates = 2;
+          options.timeout = totalTime;
+          options.num_candidates = 105;
           options.seed = Number(elements.lnsTestSeed.value || 50);
         } else {
           options.timeout = totalTime;
         }
-        if (method === "lns") {
-          options.num_samples = Number(
-            elements.lnsTestNumSamples.value || 2
-          );
+        if (["nsga2", "nsga3"].includes(method)) {
           options.seed = Number(elements.lnsTestSeed.value || 42);
         } else if (method === "drl") {
           options.num_samples = Number(
-            elements.lnsTestNumSamples.value || 1
+            elements.lnsTestNumSamples.value || 20
           );
-          options.seed = Number(elements.lnsTestSeed.value || 42);
-        } else if (!["fifo_spt", "nco"].includes(method)) {
           options.seed = Number(elements.lnsTestSeed.value || 42);
         }
         return {
@@ -10735,18 +10762,6 @@ elements.runManagementEfficiencyButton.addEventListener(
   "click",
   runManagementEfficiencyComparison,
 );
-for (const select of elements.managementClosedLoopMethodSelects) {
-  select.addEventListener("change", () => {
-    renderClosedLoopMethodSummary(
-      Object.fromEntries(
-        elements.managementClosedLoopMethodSelects.map((item) => [
-          item.dataset.closedLoopMethod,
-          item.value,
-        ])
-      )
-    );
-  });
-}
 elements.anomalyModelTab?.addEventListener(
   "click",
   () => setModelTestTab("anomaly"),

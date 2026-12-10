@@ -32,7 +32,7 @@ class ConstructionClientTest(unittest.TestCase):
 
     def test_resolves_process_specific_split_dataset_paths(self):
         paths = resolve_construction_paths(
-            instance="fjsp.brandimarte.Mk03.m8j15c5.fjs",
+            instance="AMJS.T2.003.fjs",
             process_id=3,
         )
 
@@ -76,7 +76,7 @@ class ConstructionClientTest(unittest.TestCase):
         )
 
         result = construct_schedule(
-            instance="fjsp.brandimarte.Mk03.m8j15c5.fjs",
+            instance="AMJS.T2.003.fjs",
             process_id=2,
             method="mopnr_eet",
             executable="/tmp/scheduler",
@@ -120,7 +120,7 @@ class ConstructionClientTest(unittest.TestCase):
             return_value=fake_result,
         ) as runner:
             result = manager.construct_schedule(
-                dataset_id="fjsp.brandimarte.Mk03.m8j15c5",
+                dataset_id="AMJS.T2.003",
                 process_id=4,
                 method="FIFO_SPT",
             )
@@ -137,7 +137,7 @@ class ConstructionClientTest(unittest.TestCase):
         self.assertEqual(result["process_id"], 4)
         self.assertEqual(
             result["dataset_id"],
-            "fjsp.brandimarte.Mk03.m8j15c5",
+            "AMJS.T2.003",
         )
 
     def test_construction_method_reoptimizes_unfinished_operations(self):

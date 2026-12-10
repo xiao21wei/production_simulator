@@ -43,6 +43,7 @@ python --version
 | `rescheduling.auto_job_insertion_method` | 自动插单后的调度方法，默认 `Greedy` |
 | `rescheduling.job_cancellation_method` | 取消 Job 后的调度方法，默认 `Greedy` |
 | `rescheduling.order_cancellation_method` | 取消订单后的调度方法，默认 `Greedy` |
+| `model_test.reuse_latest_results` | 模型测试是否复用同一 instance、方法、工艺最近一次成功结果，默认 `true` |
 | `drl_lns.*` | DRL-LNS 求解器路径、采样数、随机种子、超时与 LNS 搜索参数 |
 | `drl_lns.lns_options` | LNS 迭代次数、销毁比例、三目标权重、接受策略等参数 |
 | `visualization.speed` | Web 动画使用的默认倍速 |
@@ -75,12 +76,18 @@ python --version
 
 ## 多目标优化数据
 
-默认实例为 `datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs`。同名的
+默认实例为 `datasets/raw/AMJS.T2.003.fjs`。同名的
 `datasets/add/*.fjs` 保存加工能耗和运输矩阵，
 `datasets/delivery_cost/*.fjs` 保存优先级、就绪时间、交付时间、
 提前成本和延期成本。加载器会自动按文件名关联三份数据；DRL/LNS/HLS/IAC
 请求时会
 自动把交付字段重新拼装为模型需要的附加数据格式。
+
+调度实例统一采用 `AMJS.T1.001.fjs` 格式。`T1/T2/T3/T4` 依次对应
+Barnes、Brandimarte、Dauzere、Hurink，三位序号按各家族原始文件顺序生成。
+Web 数据源选择框直接显示完整 AMJS 标识，并按 T1/T2/T3 分别筛选
+LNS、HLS、IAC 的模型测试实例。旧名与新名的对应关系保存在
+`datasets/AMJS.mapping.json`；`datasets_mo/` 保持原始文件名不变。
 
 四工艺交付时间按完整工艺链计算，包括各阶段平均加工时间、阶段内运输时间、
 机器负荷排队缓冲，以及冲压到焊装、焊装到涂装、涂装到总装的三段工艺间
@@ -91,7 +98,7 @@ python --version
 
 Web 启动仿真时会将同一实例的四个工艺数据加载到同一事件队列：
 
-| 工艺 | 数据目录 | Mk03 机器数 |
+| 工艺 | 数据目录 | `AMJS.T2.003` 机器数 |
 | --- | --- | ---: |
 | 冲压 | `raw/add` | 8 |
 | 焊装 | `raw1/add1` | 6 |
@@ -280,7 +287,7 @@ from simulator.construction import construct_schedule
 
 result = construct_schedule(
     dataset_root="datasets",
-    instance="fjsp.brandimarte.Mk03.m8j15c5.fjs",
+    instance="AMJS.T2.003.fjs",
     process_id=1,
     method="InfluenceAwareConstruct",
 )
@@ -294,7 +301,7 @@ curl http://127.0.0.1:8000/api/construction/methods
 curl -X POST http://127.0.0.1:8000/api/construction \
   -H 'Content-Type: application/json' \
   -d '{
-    "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
+    "dataset_id": "AMJS.T2.003",
     "process_id": 2,
     "method": "MOPNR_SPT"
   }'
@@ -310,20 +317,18 @@ curl -X POST http://127.0.0.1:8000/api/construction \
 环境变量 `INFLUENCE_AWARE_SCHEDULER_BIN` 指定可执行文件。
 
 模型测试页按“异常检测模型、IAC 调度模型、HLS 调度模型、LNS 调度模型”
-顺序提供四个标签页。LNS 标签页选择数据集后
-可设置候选采样数、随机种子、总计算时间和最大迭代次数；默认总预算为
-60 秒，并通过 `POST /api/model-test/lns` 执行：
+顺序提供四个标签页。LNS 标签页选择数据集后可设置总计算时间；其它 LNS
+默认运行参数直接读取 `DRL-LNS-code/config_lns_benchmark.json`，页面设置的
+求解时间会覆盖该配置中的时间上限。默认总预算为 60 秒，并通过
+`POST /api/model-test/lns` 执行：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/model-test/lns \
   -H 'Content-Type: application/json' \
   -d '{
-    "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
+    "dataset_id": "AMJS.T2.003",
     "process_id": 1,
-    "num_samples": 2,
-    "seed": 42,
-    "timeout": 60,
-    "max_iters": 2000
+    "timeout": 60
   }'
 ```
 
@@ -335,9 +340,21 @@ LNS 单组结果摘要显示模型优化后的五个关键值：
 - 最终方案 HV。
 - 计算时间，四舍五入为整数秒。
 
-LNS 标签页中的 FIFO+SPT、DRL、LNS、NSGA2、NSGA3 和 NCO 都会计算同一个
-FIFO 归一化三维 HV。每个优化目标除以该实例 FIFO 基准，参考点为
-`(2, 2, 2)`；批量结果表格、平均值/标准差和对比图均包含每个方法的 HV。
+LNS 标签页中的 DRL、LNS、NSGA2、NSGA3 和 NCO 在每个实例上各运行 1 次。
+每次运行使用
+`DRL-LNS-code/eval/moo_metrics.py` 中的 `hv_single_norm01`，以该实例
+FIFO+SPT 为基准计算代表解 HV。方法级 HV 直接使用该次运行结果和 HV 明细。
+批量结果表格、平均值/标准差和对比图使用方法级 HV。
+
+模型测试执行前会按 `simulator_config.json → model_test.reuse_latest_results`
+检查最近一次结果。命中成功结果时直接复用；页面单组结果不区分历史复用和本次
+实际运行，该配置也不在 Web 页面中展示。
+
+NSGA-II 和 NSGA-III 从同一候选组选择最终代表解时，先对组内三个目标做
+Min-Max 归一化，再按配置权重计算标量化分数并选择最小者。
+模型测试中的这两项对比方法通过 `simulator/nsga_solver.py` 调用
+`DRL-LNS/run_ml_lns.py` 的 NSGA2/NSGA3 模式，实际算法入口为
+`DRL-LNS/test.py` 的 `get_nsga2_solution` / `get_nsga3_solution`。
 测试结果仍绘制最终方案甘特图，彩色条表示加工，橙黄色条表示根据
 `datasets/add` 运输时间矩阵计算的跨机运输。
 
@@ -352,7 +369,7 @@ IAC 标签页选择数据集和构造方法后点击
 curl -X POST http://127.0.0.1:8000/api/model-test/construction \
   -H 'Content-Type: application/json' \
   -d '{
-    "dataset_id": "fjsp.brandimarte.Mk03.m8j15c5",
+    "dataset_id": "AMJS.T2.003",
     "process_id": 1,
     "method": "InfluenceAwareConstruct"
   }'
@@ -483,7 +500,7 @@ DRL 接口正在进行加工的工序保留原机器和实际开始时间，已�
 from simulator.drl_lns import solve_drl_lns
 
 result = solve_drl_lns(
-    "datasets/raw/fjsp.brandimarte.Mk03.m8j15c5.fjs",
+    "datasets/raw/AMJS.T2.003.fjs",
     num_samples=2,
     seed=42,
     timeout=60,

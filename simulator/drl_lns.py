@@ -46,17 +46,22 @@ LNS_OPTION_FIELDS = {
     "accept_fastpath_eps",
     "intensification_passes",
     "intensification_max_targets",
+    "selection_mode",
 }
 DRL_LNS_CONFIG_FIELDS = {
     "num_samples",
     "seed",
     "allow_cross_scale",
+    "allow_first_feasible_overrun",
     "timeout",
     "solver_root",
     "config_path",
     "python_executable",
     "model_path",
     "lns_policy_path",
+    "portfolio_seeds",
+    "portfolio_weight_sets",
+    "portfolio_num_samples",
     "lns_options",
     *LNS_OPTION_FIELDS,
 }
@@ -199,6 +204,20 @@ def _normalize_lns_options(options):
     return normalized
 
 
+def load_lns_runner_settings(config_path=None, solver_root=None):
+    """Load the DRL-LNS runner config and return its resolved path."""
+    solver_root_path = _absolute_path(solver_root or DEFAULT_SOLVER_ROOT)
+    runner_config_path = _resolve_runner_config_path(
+        config_path,
+        solver_root_path,
+    )
+    runner_config = _load_json_object(
+        runner_config_path,
+        "DRL-LNS runner config",
+    )
+    return runner_config_path, runner_config
+
+
 def _parse_solution_file(path):
     lines = [
         line.strip()
@@ -322,6 +341,31 @@ def _number(row, key):
         ) from exc
 
 
+def _objective_front(row):
+    raw = row.get("pareto_objectives_json")
+    if not raw:
+        return []
+    try:
+        values = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    front = []
+    for item in values:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            continue
+        try:
+            front.append(
+                {
+                    "makespan": float(item[0]),
+                    "energy": float(item[1]),
+                    "penalty": float(item[2]),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+    return front
+
+
 def solve_drl_lns(
     raw_file,
     additional_file=None,
@@ -335,6 +379,7 @@ def solve_drl_lns(
     num_samples=1,
     seed=42,
     allow_cross_scale=True,
+    allow_first_feasible_overrun=False,
     model_path=None,
     lns_policy_path=None,
     timeout=None,
@@ -354,16 +399,10 @@ def solve_drl_lns(
         delivery_cost_file=delivery_cost_file,
         process_id=process_id,
     )
-    solver_root_path = _absolute_path(
-        solver_root or DEFAULT_SOLVER_ROOT
-    )
-    runner_config_path = _resolve_runner_config_path(
-        config_path,
-        solver_root_path,
-    )
-    runner_config = _load_json_object(
-        runner_config_path,
-        "DRL-LNS runner config",
+    solver_root_path = _absolute_path(solver_root or DEFAULT_SOLVER_ROOT)
+    runner_config_path, runner_config = load_lns_runner_settings(
+        config_path=config_path,
+        solver_root=solver_root_path,
     )
     base_config_path = _absolute_path(
         runner_config.get("config_path", "config.json"),
@@ -417,7 +456,11 @@ def solve_drl_lns(
         raise ValueError("timeout must be positive.")
     # Keep the requested timeout as the search budget while allowing enough
     # time to serialize and return the incumbent solution.
-    process_timeout = max(timeout + 30.0, 60.0)
+    process_timeout = (
+        None
+        if allow_first_feasible_overrun
+        else max(timeout + 10.0, 30.0)
+    )
 
     python_path = resolve_python_executable(python_executable)
     runner_config.update(
@@ -585,6 +628,7 @@ def solve_drl_lns(
         "n_machines": int(_number(result_row, "num_mas")),
         "n_operations": len(schedule),
         "objectives": final_objectives,
+        "pareto_front": _objective_front(result_row),
         "delivery_cost": final_objectives["penalty"],
         "initial_objectives": {
             "makespan": _number(result_row, "init_mk"),
@@ -624,6 +668,9 @@ def solve_drl_lns(
             "seed": seed,
             "allow_cross_scale": allow_cross_scale,
             "timeout": timeout,
+            "allow_first_feasible_overrun": bool(
+                allow_first_feasible_overrun
+            ),
             "lns_options": configured_lns_options,
         },
         "schedule": schedule,

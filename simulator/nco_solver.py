@@ -46,10 +46,11 @@ def solve_nco(
     solver_root=None,
     model_path=None,
     device="cpu",
-    num_candidates=2,
+    num_candidates=105,
     seed=50,
     python_executable=None,
     timeout=300,
+    allow_first_feasible_overrun=False,
 ):
     """Run the NCO model for one MO-FJSP instance."""
     paths = resolve_construction_paths(
@@ -111,6 +112,10 @@ def solve_nco(
         ]
         environment = os.environ.copy()
         environment.setdefault("MPLCONFIGDIR", str(root / "matplotlib"))
+        environment.setdefault("OMP_NUM_THREADS", "1")
+        environment.setdefault("MKL_NUM_THREADS", "1")
+        environment.setdefault("OPENBLAS_NUM_THREADS", "1")
+        environment.setdefault("NUMEXPR_NUM_THREADS", "1")
         started_at = time.monotonic()
         try:
             completed = subprocess.run(
@@ -119,7 +124,11 @@ def solve_nco(
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=float(timeout) + 120.0,
+                timeout=(
+                    None
+                    if allow_first_feasible_overrun
+                    else max(float(timeout) + 10.0, 30.0)
+                ),
                 env=environment,
             )
         except subprocess.TimeoutExpired as exc:
@@ -162,9 +171,18 @@ def solve_nco(
         ) + 1 if result.get("schedule") else 0,
         "n_operations": len(result.get("schedule", [])),
         "objectives": selected,
+        "pareto_front": [
+            _map_objectives(item)
+            for item in result.get("pareto_front", [])
+        ],
         "delivery_cost": selected.get("penalty"),
         "initial_objectives": fifo,
         "fifo_objectives": fifo,
+        "fifo_baseline_method": result.get(
+            "fifo_baseline_method",
+            "unknown",
+        ),
+        "fifo_baseline_error": result.get("fifo_baseline_error"),
         "runtime_seconds": round(time.monotonic() - started_at, 3),
         "process_runtime_seconds": round(time.monotonic() - started_at, 3),
         "hypervolume": result.get("selected_hypervolume"),
@@ -177,6 +195,9 @@ def solve_nco(
             "num_candidates": num_candidates,
             "seed": seed,
             "model_path": str(resolved_model),
+            "allow_first_feasible_overrun": bool(
+                allow_first_feasible_overrun
+            ),
         },
         "schedule": result.get("schedule", []),
         "sequence": [],
