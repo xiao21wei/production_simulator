@@ -1,0 +1,49 @@
+{
+  "raw_dir": "./data_test1/1508/raw",
+  "add_dir": "./data_test1/1508/add",
+  "output_dir": "./save/ml_lns_results_1508_w111_t300_random_safe",
+  "config_path": "./config.json",
+  "init_source": "RANDOM",
+  "lns_enabled": true,
+  "allow_cross_scale": false,
+  "model_num_jobs": 15,
+  "model_num_mas": 8,
+  "global_seed": 42,
+  "max_instances": 0,
+  "parallel_workers": 32,
+  "worker_device": "cpu",
+  "lns_paras": {
+    "max_iters": 5000,
+    "time_limit_sec": 60,
+    "destroy_fraction": 0.25,
+    "destroy_fraction_boost": 0.40,
+    "weights": {
+      "makespan": 1.0,
+      "energy": 1.0,
+      "penalty": 1.0
+    },
+    "accept_mode": "mo_total_vs_init",
+    "use_simulated_annealing": false,
+    "use_drl_accept": false,
+    "elite_size": 16,
+    "no_improve_restart": 50,
+    "polish": true,
+    "seed": 42,
+    "repair_mode": "heuristic",
+    "accept_fastpath_eps": 0.005,
+    "intensification_passes": 5,
+    "intensification_max_targets": 20,
+    "destroy_operator_weights": {
+      "high_penalty_seq": 2.0,
+      "random_jobs_ma": 2.0
+    },
+    "destroy_operators": [
+      "random_ops_seq",
+      "random_ops_ma",
+      "critical_path_seq",
+      "critical_path_ma",
+      "high_penalty_seq",
+      "random_jobs_ma"
+    ]
+  }
+}

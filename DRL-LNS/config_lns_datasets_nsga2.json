@@ -1,0 +1,36 @@
+{
+  "raw_dir": "../datasets/raw",
+  "add_dir": "../datasets/add",
+  "output_dir": "./save/ml_lns_results_datasets_nsga2",
+  "config_path": "./config.json",
+  "init_source": "NSGA2",
+  "lns_enabled": false,
+  "global_seed": 42,
+  "max_instances": 0,
+  "parallel_workers": 32,
+  "worker_device": "cpu",
+  "test_paras": {
+    "nsga2_paras": {
+      "pop_size": 24,
+      "generations": 20,
+      "time_limit_sec": 300,
+      "mutation_sigma": 0.1,
+      "mutation_prob": 0.2,
+      "crossover_prob": 0.9,
+      "verbose": false
+    }
+  },
+  "lns_paras": {
+    "max_iters": 1,
+    "time_limit_sec": 0,
+    "destroy_fraction": 0.25,
+    "weights": {
+      "makespan": 1.0,
+      "energy": 1.0,
+      "penalty": 1.0
+    },
+    "accept_mode": "mo_total_vs_init",
+    "seed": 42,
+    "repair_mode": "heuristic"
+  }
+}

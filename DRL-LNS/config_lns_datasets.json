@@ -1,0 +1,45 @@
+{
+  "raw_dir": "../datasets/raw",
+  "add_dir": "../datasets/add",
+  "output_dir": "./save/ml_lns_results_datasets",
+  "model_path": "./model/save_best_15_8_110.pt",
+  "config_path": "./config.json",
+  "init_source": "AUTO",
+  "fallback_rule": "FIFO",
+  "allow_cross_scale": true,
+  "model_num_jobs": 15,
+  "model_num_mas": 8,
+  "global_seed": 42,
+  "num_sample": 100,
+  "max_instances": 0,
+  "parallel_workers": 20,
+  "worker_device": "cpu",
+  "lns_paras": {
+    "max_iters": 2000,
+    "time_limit_sec": 60,
+    "destroy_fraction": 0.25,
+    "weights": {
+      "makespan": 1.0,
+      "energy": 1.0,
+      "penalty": 1.0
+    },
+    "accept_mode": "relative_improvement",
+    "use_simulated_annealing": true,
+    "initial_temperature": 0.05,
+    "cooling_rate": 0.995,
+    "elite_size": 8,
+    "polish": true,
+    "seed": 42,
+    "repair_mode": "hybrid",
+    "drl_repair_sample": false,
+    "destroy_operators": [
+      "random_ops_seq",
+      "random_ops_ma",
+      "critical_path_seq",
+      "critical_path_ma",
+      "high_penalty_seq",
+      "high_penalty_seq",
+      "random_jobs_ma"
+    ]
+  }
+}
