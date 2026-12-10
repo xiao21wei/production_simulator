@@ -144,7 +144,12 @@ def run_drl(
     model = _load_model(model_path, model_paras, train_paras, "cpu")
     memories = PPO_model.Memory()
     start = time.time()
-    solution = get_drl_initial_solution(env, model, memories)
+    solution, candidates = get_drl_initial_solution(
+        env,
+        model,
+        memories,
+        return_candidates=True,
+    )
     result = _result_from_solution(
         "DRL",
         raw_path,
@@ -154,6 +159,14 @@ def run_drl(
         time.time() - start,
     )
     result["num_samples"] = num_sample
+    result["pareto_front"] = [
+        {
+            "makespan": float(objective[0]),
+            "energy": float(objective[1]),
+            "penalty": float(objective[2]),
+        }
+        for objective in candidates
+    ]
     result["fifo_objectives"] = {
         "makespan": fifo_obj[0],
         "energy": fifo_obj[1],

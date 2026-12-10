@@ -17,7 +17,12 @@ def setup_seed(seed):
     torch.backends.cudnn.deterministic = True
 
 
-def get_drl_initial_solution(env, model, memories):
+def get_drl_initial_solution(
+    env,
+    model,
+    memories,
+    return_candidates=False,
+):
     env.reset()
     state = env.state
     dones = env.done_batch
@@ -38,6 +43,9 @@ def get_drl_initial_solution(env, model, memories):
         print("Warning: DRL construction failed the schedule validation check")
 
     best_idx = 0
+    candidates = [
+        tuple(float(value) for value in env.objectives(best_idx))
+    ] if hasattr(env, "objectives") else []
     if flag_sample:
         objectives = torch.stack(
             (env.makespan_batch, env.energy_batch, env.penalty_batch), dim=1
@@ -45,4 +53,11 @@ def get_drl_initial_solution(env, model, memories):
         candidates = [tuple(row) for row in objectives.tolist()]
         sample_minima = tuple(objectives.min(dim=0).values.tolist())
         best_idx = pick_by_fifo_ratio(candidates, sample_minima)
-    return build_solution_from_env(env, best_idx)
+    solution = build_solution_from_env(env, best_idx)
+    if not candidates and solution.objectives is not None:
+        candidates = [
+            tuple(float(value) for value in solution.objectives)
+        ]
+    if return_candidates:
+        return solution, candidates
+    return solution

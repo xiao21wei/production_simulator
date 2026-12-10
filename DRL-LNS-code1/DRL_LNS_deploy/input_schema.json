@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "properties": {
+    "raw_lines": {
+      "type": "string",
+      "minLength": 1,
+      "description": "FJSP raw file content. The first line is num_jobs num_machines metadata, followed by one job row per job."
+    },
+    "additional_lines": {
+      "type": "string",
+      "minLength": 1,
+      "description": "FJSP add file content: processing energy rows, job feature rows and the transport-time and transport-energy matrices."
+    },
+    "instance_name": {
+      "type": "string",
+      "description": "Instance name returned by the case_data_service. It is used as the display identifier and must identify the same instance as raw_lines and additional_lines."
+    },
+    "num_samples": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 10,
+      "description": "Number of stochastic DRL initial-solution trajectories. The best feasible construction is kept for LNS."
+    },
+    "seed": {
+      "type": "integer",
+      "default": 0,
+      "description": "Random seed for reproducible DRL construction and LNS search."
+    },
+    "lns_time_limit_seconds": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 300,
+      "default": 60,
+      "description": "Wall-clock budget for the LNS improvement stage."
+    },
+    "allow_cross_scale": {
+      "type": "boolean",
+      "default": true,
+      "description": "Allow instances whose job/machine scale differs from the trained 15x8 checkpoint."
+    }
+  },
+  "required": [
+    "raw_lines",
+    "additional_lines",
+    "instance_name"
+  ],
+  "additionalProperties": false
+}

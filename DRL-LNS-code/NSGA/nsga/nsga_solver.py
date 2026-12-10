@@ -16,15 +16,15 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from common.instance import FJSPInstance
-from eval.fast_scheduler import FastScheduleEvaluator
-from eval.moo_metrics import (
+from ..common.instance import FJSPInstance
+from ..eval.fast_scheduler import FastScheduleEvaluator
+from ..eval.moo_metrics import (
     ParetoArchive,
     fast_non_dominated_sort,
     scalarized_score,
 )
-from eval.schedule_solution import ScheduleSolution, build_fifo_solution
-from lns.repair import polish_sequence_swaps, repair_ma_local_search
+from ..eval.schedule_solution import ScheduleSolution, build_fifo_solution
+from ..lns.repair import polish_sequence_swaps, repair_ma_local_search
 
 
 Obj3 = Tuple[float, float, float]

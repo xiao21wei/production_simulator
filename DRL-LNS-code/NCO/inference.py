@@ -15,12 +15,14 @@ import copy
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
+SOLVER_ROOT = PACKAGE_ROOT.parent
 sys.path.insert(0, str(PACKAGE_ROOT / "nco_lib"))
 
 
@@ -208,23 +210,54 @@ class NCOSolver:
     def _fifo_action(env: Any) -> Any:
         import numpy as np
 
-        ready_times = env.candidate_free_time[0].copy()
+        unfinished = env.mask[0] == 0
+        if not np.any(unfinished):
+            raise RuntimeError("FIFO heuristic received a completed environment")
+        ready_times = np.where(
+            unfinished,
+            env.candidate_free_time[0],
+            np.inf,
+        )
         chosen_job = int(np.argmin(ready_times))
         chosen_op = env.candidate[0, chosen_job]
-        available_mch = -1
-        min_start_time = float("inf")
-        for mch in range(env.number_of_machines):
-            if env.process_relation[0, chosen_op, mch]:
-                start_time = max(
-                    env.candidate_free_time[0, chosen_job],
-                    env.mch_free_time[0, mch],
-                )
-                if start_time < min_start_time:
-                    min_start_time = start_time
-                    available_mch = mch
-        if available_mch < 0:
+        feasible_machines = [
+            mch
+            for mch in range(env.number_of_machines)
+            if env.process_relation[0, chosen_op, mch]
+        ]
+        if not feasible_machines:
             raise RuntimeError("FIFO heuristic found no available machine")
+        available_mch = min(
+            feasible_machines,
+            key=lambda mch: env.op_pt[0, chosen_op, mch],
+        )
         return np.array([chosen_job * env.number_of_machines + available_mch])
+
+    @staticmethod
+    def _independent_fifo_objective(
+        instance_text: str,
+        add_data_text: Any,
+    ) -> Any:
+        """Evaluate the shared repository FIFO+SPT baseline."""
+        import numpy as np
+
+        if not add_data_text:
+            return None
+        if str(SOLVER_ROOT) not in sys.path:
+            sys.path.insert(0, str(SOLVER_ROOT))
+        from common.instance import load_instance
+        from eval.schedule_solution import build_fifo_solution
+
+        with tempfile.TemporaryDirectory(prefix="nco_fifo_") as temp_dir:
+            root = Path(temp_dir)
+            raw_path = root / "instance.fjs"
+            add_path = root / "instance.add.fjs"
+            raw_path.write_text(instance_text, encoding="utf-8")
+            add_path.write_text(add_data_text, encoding="utf-8")
+            instance = load_instance(str(raw_path), str(add_path))
+            solution = build_fifo_solution(instance)
+        makespan, energy, penalty = solution.objectives
+        return np.asarray([makespan, penalty, energy], dtype=np.float64)
 
     def _fifo_baseline(
         self,
@@ -319,9 +352,21 @@ class NCOSolver:
         self._run_policy(candidate_env, preferences)
         candidate_objectives = self._objectives(candidate_env, batch_size)
 
-        fifo_objective = self._fifo_baseline(
-            n_j, n_m, job_length, op_pt, add_data
-        )
+        fifo_baseline_method = "independent_fifo_spt"
+        fifo_baseline_error = None
+        try:
+            fifo_objective = self._independent_fifo_objective(
+                instance_text,
+                add_data_text,
+            )
+            if fifo_objective is None:
+                raise RuntimeError("Additional data is required for FIFO+SPT")
+        except Exception as exc:  # noqa: BLE001
+            fifo_objective = self._fifo_baseline(
+                n_j, n_m, job_length, op_pt, add_data
+            )
+            fifo_baseline_method = "nco_environment_fallback"
+            fifo_baseline_error = f"{type(exc).__name__}: {exc}"
 
         pareto_objectives = self._find_pareto(candidate_objectives)
 
@@ -406,6 +451,8 @@ class NCOSolver:
             ],
             "num_candidates": batch_size,
             "fifo_baseline": objective_dict(fifo_objective),
+            "fifo_baseline_method": fifo_baseline_method,
+            "fifo_baseline_error": fifo_baseline_error,
             "pareto_front": [
                 objective_dict(obj) for obj in pareto_objectives
             ],

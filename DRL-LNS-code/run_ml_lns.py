@@ -409,6 +409,15 @@ def run_single_instance(
     def imp_pct(old, new):
         return 100.0 * (old - new) / (old + 1e-9)
 
+    pareto_objectives = []
+    seen_pareto = set()
+    for objective in [final_obj, *lns_result.elite_objectives]:
+        objective = tuple(float(value) for value in objective)
+        if objective in seen_pareto:
+            continue
+        seen_pareto.add(objective)
+        pareto_objectives.append(objective)
+
     return {
         "file_name": rel_file,
         "raw_path": raw_path,
@@ -426,6 +435,10 @@ def run_single_instance(
         "lns_mk": final_obj[0],
         "lns_ene": final_obj[1],
         "lns_pen": final_obj[2],
+        "pareto_objectives_json": json.dumps(
+            pareto_objectives,
+            ensure_ascii=False,
+        ),
         "lns_time_sec": lns_elapsed,
         "hv_init": hv_init,
         "hv_lns": hv_lns,

@@ -6,8 +6,6 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 
-from eval.schedule_solution import ScheduleSolution
-
 Obj3 = Tuple[float, float, float]
 _EPS = 1e-9
 
@@ -126,6 +124,41 @@ def scalarized_score(
     weights: Tuple[float, float, float] = (1.0, 1.0, 1.0),
 ) -> float:
     return sum(w * v for w, v in zip(weights, objectives))
+
+
+def normalized_scalarized_scores(
+    objectives: Sequence[Obj3],
+    weights: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+) -> List[float]:
+    """Min-max normalize one candidate group before weighted scoring."""
+    if not objectives:
+        return []
+    points = np.asarray(objectives, dtype=np.float64)
+    ideal = points.min(axis=0)
+    nadir = points.max(axis=0)
+    scale = nadir - ideal
+    normalized = np.zeros_like(points)
+    active = scale > 1e-12
+    if np.any(active):
+        normalized[:, active] = (
+            points[:, active] - ideal[active]
+        ) / scale[active]
+    weight_array = np.asarray(weights, dtype=np.float64)
+    return [
+        float(score)
+        for score in normalized.dot(weight_array)
+    ]
+
+
+def best_normalized_scalarized(
+    objectives: Sequence[Obj3],
+    weights: Tuple[float, float, float] = (1.0, 1.0, 1.0),
+) -> Tuple[int, Obj3]:
+    if not objectives:
+        raise ValueError("objectives is empty")
+    scores = normalized_scalarized_scores(objectives, weights)
+    index = int(np.argmin(scores))
+    return index, objectives[index]
 
 
 def dominates(a: Tuple[float, float, float], b: Tuple[float, float, float], eps: float = 1e-9) -> bool:

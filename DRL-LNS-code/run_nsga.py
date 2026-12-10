@@ -14,7 +14,7 @@ from common.instance import load_instance
 from eval.fast_scheduler import FastScheduleEvaluator
 from eval.moo_metrics import hv_single
 from eval.schedule_solution import build_fifo_solution
-from nsga import NSGAConfig, run_nsga2, run_nsga3
+from nsga_old import NSGAConfig, run_nsga2, run_nsga3
 
 
 def _list_raw_files(raw_dir: str) -> List[str]:
@@ -107,6 +107,14 @@ def run_one(
         "process_runtime_seconds": elapsed,
         "iterations": result.iterations,
         "pareto_size": len(result.elites),
+        "pareto_front": [
+            {
+                "makespan": float(objective[0]),
+                "energy": float(objective[1]),
+                "penalty": float(objective[2]),
+            }
+            for objective in result.elite_objectives
+        ],
         "hypervolume": hv_single(best_obj, fifo_obj),
         "schedule": schedule,
         "config": {
