@@ -205,6 +205,56 @@ class HLSWSLBridgeTest(unittest.TestCase):
         )
         self.assertEqual(check.returncode, 1, check.stdout)
 
+    def test_native_solver_raw_compacts_unused_trailing_machines(self):
+        engine = self._engine()
+        full_raw, full_dims = engine._normalize_raw("2 2 1\n1 1 1 5\n1 1 2 4\n")
+        self.assertEqual(engine._native_solver_raw(full_raw, full_dims), full_raw)
+        self.assertEqual(full_dims["num_machines"], 2)
+
+        sparse_raw, sparse_dims = engine._normalize_raw("2 10 1\n1 1 3 5\n1 1 7 4\n")
+        compacted = engine._native_solver_raw(sparse_raw, sparse_dims)
+        self.assertEqual(compacted, "2 7 1\n1 1 3 5\n1 1 7 4\n")
+        self.assertEqual(sparse_dims["num_machines"], 10)
+        self.assertEqual(sparse_raw.splitlines()[0], "2 10 1")
+
+    @unittest.skipUnless(os.name == "nt", "Windows WSL integration")
+    def test_real_windows_wsl_predict_handles_unused_trailing_machines(self):
+        root = Path(__file__).resolve().parents[1]
+        config = json.loads((root / "HLS_test/config.json").read_text(encoding="utf-8"))
+        engine = HLSDeploymentEngine(config, root / "HLS_test/runtime/bin/production_scheduling")
+        self.assertTrue(engine._use_wsl)
+
+        t001_lines = (root / "datasets/raw/AMJS.T2.001.fjs").read_text(encoding="utf-8").splitlines()
+        t001_header = t001_lines[0].split()
+        t001_header[1] = "7"
+        t001_bumped = "\n".join([" ".join(t001_header), *t001_lines[1:]]) + "\n"
+
+        cases = [
+            ("AMJS.T2.006", (root / "datasets/raw/AMJS.T2.006.fjs").read_text(encoding="utf-8"), 15),
+            ("AMJS.T2.001_M7", t001_bumped, 7),
+            ("only_m1_M10", "1 10 1\n2 1 1 5 1 1 4\n", 10),
+            ("only_m3_m7_M10", "2 10 1\n1 1 3 5\n1 1 7 4\n", 10),
+        ]
+        for instance_name, raw_lines, orig_m in cases:
+            with self.subTest(instance_name=instance_name):
+                result = engine.predict({
+                    "raw_lines": raw_lines,
+                    "instance_name": instance_name,
+                    "seed": 2,
+                    "total_time_seconds": 1,
+                })
+                self.assertTrue(result["success"])
+                self.assertTrue(result["feasible"])
+                self.assertEqual(result["n_machines"], orig_m)
+                self.assertEqual(len(result["schedule"]), result["n_operations"])
+
+        check = subprocess.run(
+            ["wsl.exe", "-d", engine._wsl_distro, "--exec", "pgrep", "-f",
+             "^/mnt/.*/production_scheduling "],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(check.returncode, 1, check.stdout)
+
     @unittest.skipUnless(os.name == "nt", "Windows WSL integration")
     def test_real_windows_wsl_fjs_predict_is_feasible_and_leaves_no_process(self):
         root = Path(__file__).resolve().parents[1]

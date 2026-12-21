@@ -357,7 +357,10 @@ class HLSDeploymentEngine:
 
         with tempfile.TemporaryDirectory(prefix="hls_fjsp_") as temp_dir:
             instance_path = Path(temp_dir) / f"{instance_name}.fjs"
-            instance_path.write_text(normalized_raw, encoding="utf-8")
+            instance_path.write_text(
+                self._native_solver_raw(normalized_raw, dimensions),
+                encoding="utf-8",
+            )
             started_at = time.monotonic()
             portfolio_seeds = self._portfolio_seeds(seed)
             native_results = self._run_native_portfolio(
@@ -702,6 +705,43 @@ class HLSDeploymentEngine:
                 "jobs": normalized_jobs,
             },
         )
+
+    @staticmethod
+    def _native_solver_raw(
+        normalized_raw: str,
+        dimensions: dict[str, Any],
+    ) -> str:
+        """Compact header machine count so native C++ always detects 1-based input.
+
+        The compiled ``production_scheduling`` binary treats an ``.fjs`` file as
+        1-based only when the maximum machine ID appearing in the operations
+        equals the header's ``num_machines`` field. When trailing machines are
+        unused or temporarily excluded during closed-loop reoptimization,
+        ``max_used_machine < num_machines`` causes the binary to skip ``-1``
+        conversion and emit 1-based machine IDs. Only the temporary native input
+        header is compacted; Python-side ``dimensions["num_machines"]``,
+        ``n_machines``, validation, and downstream matrices remain unchanged.
+        """
+        used_machines = [
+            machine_id
+            for job in dimensions["jobs"]
+            for operations in job
+            for machine_id, _ in operations
+        ]
+        if not used_machines:
+            return normalized_raw
+        max_used_machine = max(used_machines)
+        if max_used_machine >= int(dimensions["num_machines"]):
+            return normalized_raw
+        lines = normalized_raw.splitlines()
+        if not lines:
+            return normalized_raw
+        header = lines[0].split()
+        if len(header) < 2:
+            return normalized_raw
+        header[1] = str(max_used_machine)
+        lines[0] = " ".join(header)
+        return "\n".join(lines) + ("\n" if normalized_raw.endswith("\n") else "")
 
     def _solve_cpsat(
         self,
