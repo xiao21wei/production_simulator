@@ -141,6 +141,7 @@ class ManualEpisode:
     outcome: Optional[str] = None
     action_failed_reason: Optional[str] = None
     execution_receipt: Optional[Dict[str, Any]] = None
+    preempted_by: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -163,6 +164,7 @@ class ManualEpisode:
             "t_apply": None if self.t_apply is None else float(self.t_apply),
             "t_closed": None if self.t_closed is None else float(self.t_closed),
             "outcome": self.outcome,
+            "preempted_by": self.preempted_by,
             "obsolete_reason": self.obsolete_reason,
             "action_failed_reason": self.action_failed_reason,
             "execution_receipt": (
@@ -467,6 +469,26 @@ class ManualControlWorkflow:
             for ep in self.episodes.values()
         )
 
+    def cancel_source_anomaly(self, sim, old_source_id, new_source_id, now, machine_id=None):
+        cancelled = []
+        for ep in self.episodes.values():
+            if (ep.source_anomaly_id != old_source_id or ep.t_apply is not None
+                    or (machine_id is not None and ep.machine_id != int(machine_id))):
+                continue
+            ep.obsolete_reason = "preempted_by_new_anomaly"
+            ep.outcome = "obsolete"
+            ep.preempted_by = str(new_source_id)
+            self.pool.cancel_pending(ep.episode_id)
+            self._release_open_cause(ep)
+            cancelled.append(ep.episode_id)
+        # Running phases retain finish events so occupied labor is charged and released.
+        sim.event_queue = [
+            event for event in sim.event_queue
+            if not (isinstance(event, (ManualCommandApplyEvent, ManualPhaseStartEvent))
+                    and event.episode_id in cancelled)
+        ]
+        return cancelled
+
     def on_machine_anomaly(
         self,
         sim: Any,
@@ -537,6 +559,7 @@ class ManualControlWorkflow:
                 "is_fp": bool(info.get("is_fp", False)),
                 "true_anomaly_type": info.get("true_anomaly_type"),
                 "true_duration": info.get("true_duration"),
+                "repair_duration": info.get("repair_duration"),
                 "true_disposal_method": info.get("true_disposal_method"),
             },
         )
@@ -566,6 +589,7 @@ class ManualControlWorkflow:
                 ep = self.episodes[eid]
                 if (
                     ep.category == "machine_anomaly"
+                    and ep.machine_id == machine_id
                     and ep.source_anomaly_id == target_source_id
                     and ep.t_recover is None
                 ):
@@ -761,7 +785,9 @@ class ManualControlWorkflow:
                     ep.payload["anomaly_type"] = true_anomaly.value
                     ep.payload["disposal_method"] = true_disposal.value
                     if ep.payload.get("true_duration") is not None:
-                        ep.payload["duration"] = float(ep.payload["true_duration"])
+                        ep.payload["duration"] = float(
+                            ep.payload.get("repair_duration") or ep.payload["true_duration"]
+                        )
                     ep.disposal_method = true_disposal.value
                     ep.action_type = action_map[true_disposal]
                     ep.needs_coordinate = true_disposal in {
@@ -806,18 +832,32 @@ class ManualControlWorkflow:
                     "obsolete_reason": ep.obsolete_reason,
                 }
                 return True
-            if self.action_executor is not None:
-                result = self.action_executor(sim, ep, now) or {}
-                applied = result.get("applied", True) is True
+            try:
+                active_source = None
+                if ep.machine_id is not None:
+                    machine = sim.machines[ep.machine_id]
+                    active_source = getattr(machine, "_active_anomaly_id", None)
+                    active_source = (getattr(machine, "unnoticed_anomaly_context", None) or {}).get(
+                        "source_anomaly_id", active_source
+                    )
+                if ep.source_anomaly_id is not None and ep.source_anomaly_id != active_source:
+                    result = {"applied": False, "obsolete_reason": "stale_source_anomaly_id"}
+                elif self.action_executor is None:
+                    result = {"applied": False, "action_failed_reason": "missing_action_executor"}
+                else:
+                    result = self.action_executor(sim, ep, now)
+                if not isinstance(result, dict):
+                    result = {"applied": False, "action_failed_reason": "invalid_execution_receipt"}
+                applied = result.get("applied") is True
+                if not applied and not (result.get("obsolete_reason") or result.get("action_failed_reason")):
+                    result["action_failed_reason"] = "missing_explicit_applied_receipt"
                 receipt = result.get("execution_receipt")
-                if receipt is not None:
+                if isinstance(receipt, dict):
                     ep.execution_receipt = dict(receipt)
                 if applied:
                     ep.t_apply = now
                     ep.t_action = now
                     ep.outcome = result.get("outcome", "applied")
-                    if result.get("t_verified") is not None:
-                        ep.t_verified = float(result["t_verified"])
                 else:
                     ep.t_apply = None
                     ep.t_action = None
@@ -833,14 +873,15 @@ class ManualControlWorkflow:
                         ep.obsolete_reason = reason
                         ep.action_failed_reason = reason
                         ep.outcome = result.get("outcome", "action_failed")
-                self._release_open_cause(ep)
                 event.result = result
-            else:
-                ep.t_apply = now
-                ep.t_action = now
-                ep.outcome = "applied"
+            except Exception as exc:
+                ep.t_apply = ep.t_action = None
+                ep.action_failed_reason = str(exc)
+                ep.obsolete_reason = "action_executor_error"
+                ep.outcome = "action_failed"
+                event.result = {"applied": False, "action_failed_reason": str(exc)}
+            finally:
                 self._release_open_cause(ep)
-                event.result = {"applied": True}
             return True
 
         if isinstance(event, ManualFeedbackFinishEvent):

@@ -6,6 +6,7 @@ from simulator.event import *
 from simulator.anomaly import (
     DEFAULT_DISPOSAL_BY_ANOMALY,
     DEGRADED_PROCESSING_FACTOR,
+    MACHINE_ANOMALY_DEFAULT_DURATIONS,
     MachineAnomalyDisposal,
     MachineAnomalyType,
     normalize_machine_anomaly_disposal,
@@ -34,7 +35,7 @@ EVENT_QUEUE_PRIORITIES = {
     OrderInsertEvent: 1,
     OrderCancelEvent: 1,
     MachineAnomalyEvent: 1,
-    # Same-timestamp tie-break (ascending event ID):
+    # Same-timestamp type order precedes the event-ID tie-break:
     # MachinePhysicalAnomalyEvent -> AnomalyDetectedEvent -> ClosedLoopCommandApplyEvent.
     # Priority 1 intentionally executes before MachineRecoveryEvent (priority 3)
     # when t_detected coincides with t_recover.
@@ -1639,7 +1640,7 @@ class Simulator:
             now = max(now, float(current_time))
         recovery_time = now + duration
         machine = self.machines[machine_id]
-        if machine.machine_status in {"failed", "repairing"}:
+        if machine.machine_status in {"failed", "repairing", "unnoticed_stopped", "unnoticed_degraded"}:
             raise ValueError(
                 f"Machine {machine_id} already has an active anomaly."
             )
@@ -2323,7 +2324,10 @@ class Simulator:
         if not 0 <= machine_id < len(self.machines):
             raise ValueError(f"Unknown machine_id: {machine_id}")
         anomaly = MachineAnomalyType.normalize(anomaly_type)
-        duration = validate_machine_anomaly_duration(anomaly, duration)
+        duration = float(duration)
+        if not math.isfinite(duration) or duration <= 0 or not duration.is_integer():
+            raise ValueError("Physical truth duration must be a positive finite integer.")
+        duration = int(duration)
         disposal = normalize_machine_anomaly_disposal(disposal_method, anomaly)
         now = max(
             float(self.curr_time),
@@ -2335,6 +2339,11 @@ class Simulator:
             raise ValueError(f"Non-finite anomaly start time: {now!r}")
         source_id = str(source_anomaly_id)
         machine = self.machines[machine_id]
+        prior_visible_view = self.get_scheduler_visible_machine_view(machine_id)
+        prior_visible_tasks = {
+            (task.job_id, task.operation_id): self.get_scheduler_visible_task_view(task)
+            for job in self.jobs for task in job.tasks if task.assigned_machine == machine_id
+        }
 
         # Physical conflict: do not raise ValueError; report for lifecycle ledger.
         if machine.machine_status in {"unnoticed_stopped", "failed", "repairing"}:
@@ -2442,6 +2451,14 @@ class Simulator:
             "preempted_source_anomaly_id": preempted_source_id,
             **dict(metadata or {}),
         }
+        context["scheduler_visible_view"] = prior_visible_view
+        context["scheduler_visible_view"]["machine_status"] = (
+            "processing" if current_tasks else ("scheduled" if machine.pending_operations else "idle")
+        )
+        context["scheduler_visible_view"].update({
+            "anomaly_type": None, "anomaly_started_at": None, "recovery_time": None, "performance_factor": 1.0,
+        })
+        context["scheduler_visible_tasks"] = prior_visible_tasks
 
         if anomaly == MachineAnomalyType.DEGRADED:
             machine.machine_status = "unnoticed_degraded"
@@ -2601,7 +2618,7 @@ class Simulator:
                 "duration": int(dur),
                 "disposal_method": disposal.value,
                 "machine_status": result["machine_status"],
-                "recovery_time": float(result["recovery_time"]),
+                "recovery_time": (None if result["recovery_time"] is None else float(result["recovery_time"])),
                 "ordered_released_keys": [],
                 "interrupted_task_key": None,
                 "blocked_task_order": [],
@@ -2641,7 +2658,8 @@ class Simulator:
         )
         dur = validate_machine_anomaly_duration(
             anomaly,
-            ctx.get("duration") if duration is None else duration,
+            ctx.get("repair_duration", MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly])
+            if duration is None else duration,
         )
         disposal = normalize_machine_anomaly_disposal(
             ctx.get("disposal_method") if disposal_method is None else disposal_method,
@@ -2662,7 +2680,8 @@ class Simulator:
             )
         ]
 
-        if machine.machine_status == "unnoticed_degraded":
+        if (machine.machine_status == "unnoticed_degraded"
+                and disposal in {MachineAnomalyDisposal.DEGRADED_CONTINUE, MachineAnomalyDisposal.NO_ACTION}):
             machine.machine_status = "degraded"
             machine.anomaly_type = anomaly.value
             machine.anomaly_started_at = t_occ
@@ -2702,6 +2721,21 @@ class Simulator:
                 "interrupted_task_keys": [],
             }
 
+        if machine.machine_status == "unnoticed_degraded":
+            current_tasks = [
+                task for job in self.jobs for task in job.tasks
+                if task.status == "processing" and task.actual_end is None and task.assigned_machine == machine_id
+            ]
+            for task in current_tasks:
+                self._interruptTask(task, now)
+                key = (task.job_id, task.operation_id)
+                machine.unnoticed_interrupted_task_key = key
+                task.suspended_unnoticed = True
+                task.suspended_by_anomaly_id = resolved_source_id
+                self.unnoticed_suspended_task_keys.add(key)
+            self._removeMachinePendingEvents(machine_id, remove_starts=True,
+                                             remove_transports=False, remove_finishes=True)
+
         # Stage-2 takeover for unnoticed_stopped (L2~L4)
         machine.machine_status = (
             "failed"
@@ -2731,6 +2765,7 @@ class Simulator:
             if key not in ordered_released_keys
             and resolved_source_id is not None
             and self.jobs[key[0]].tasks[key[1]].suspended_by_anomaly_id == resolved_source_id
+            and self.jobs[key[0]].tasks[key[1]].assigned_machine == machine_id
         )
         ordered_released_keys.extend(extra_keys)
 
@@ -2806,6 +2841,19 @@ class Simulator:
             None,
         )
         if machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
+            previous = (machine.unnoticed_anomaly_context or {}).get("scheduler_visible_view")
+            if previous is not None:
+                visible = dict(previous)
+                if machine.machine_status == "unnoticed_degraded":
+                    visible["machine_status"] = (
+                        "processing" if processing_task is not None
+                        else ("scheduled" if machine.pending_operations else "idle")
+                    )
+                    visible["processing_task_planned_end"] = (
+                        processing_task._masked_planned_end
+                        if processing_task is not None else None
+                    )
+                return visible
             visible_status = (
                 "processing"
                 if processing_task is not None
@@ -2825,6 +2873,7 @@ class Simulator:
                 "anomaly_started_at": None,
                 "recovery_time": None,
                 "performance_factor": 1.0,
+                "ready_time": float(machine.ready_time),
                 "processing_task_planned_end": masked_end,
             }
         return {
@@ -2834,19 +2883,37 @@ class Simulator:
             "anomaly_started_at": machine.anomaly_started_at,
             "recovery_time": machine.recovery_time,
             "performance_factor": getattr(machine, "performance_factor", 1.0),
+            "ready_time": float(machine.ready_time),
             "processing_task_planned_end": (
                 processing_task.planned_end if processing_task is not None else None
             ),
         }
 
+    def get_scheduler_visible_task_view(self, task):
+        view = {"status": task.status, "planned_start": task.planned_start, "planned_end": task.planned_end}
+        if task.assigned_machine is None:
+            return view
+        machine = self.machines[task.assigned_machine]
+        if machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
+            stored = (machine.unnoticed_anomaly_context or {}).get("scheduler_visible_tasks", {}).get(
+                (task.job_id, task.operation_id)
+            )
+            if stored is not None:
+                view.update(stored)
+            elif task._masked_planned_end is not None:
+                view["planned_end"] = task._masked_planned_end
+        return view
+
     def clear_unnoticed_anomalies_on_horizon_timeout(self):
         """Clean up residual unnoticed states/flags when max_simulation_time terminates a run."""
         cleaned_source_ids = []
+        self.last_unnoticed_cleanup_keys = []
         for machine in self.machines:
             if machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
                 ctx = machine.unnoticed_anomaly_context or {}
                 if ctx.get("source_anomaly_id"):
                     cleaned_source_ids.append(str(ctx["source_anomaly_id"]))
+                    self.last_unnoticed_cleanup_keys.append((machine.machine_id, str(ctx["source_anomaly_id"])))
                 machine.unnoticed_anomaly_context = None
                 machine.unnoticed_interrupted_task_key = None
                 machine.unnoticed_blocked_task_order.clear()
@@ -2854,7 +2921,10 @@ class Simulator:
                 machine.performance_factor = 1.0
                 machine.machine_status = "idle"
                 self._clear_machine_masked_planned_ends(machine.machine_id)
-        for key in list(self.unnoticed_suspended_task_keys):
+        for key in set(self.unnoticed_suspended_task_keys) | {
+            (task.job_id, task.operation_id) for job in self.jobs for task in job.tasks
+            if getattr(task, "suspended_unnoticed", False)
+        }:
             job_id, op_id = key
             if 0 <= job_id < len(self.jobs) and 0 <= op_id < len(self.jobs[job_id].tasks):
                 task = self.jobs[job_id].tasks[op_id]
@@ -2867,6 +2937,12 @@ class Simulator:
     def handleMachineRecoveryEvent(self, event):
         machine = self.machines[event.machine_id]
         event_source_id = getattr(event, "source_anomaly_id", None)
+        active_id = getattr(machine, "_active_anomaly_id", None)
+        if (machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}
+                or (active_id is not None and active_id != event_source_id)):
+            event.machine_status = machine.machine_status
+            event.result = {"success": False, "ignored": True, "reason": "stale_source_anomaly_id"}
+            return False
         if event_source_id is not None:
             active_ctx = machine.unnoticed_anomaly_context or {}
             if (
@@ -2896,6 +2972,9 @@ class Simulator:
         machine.performance_factor = 1.0
         machine.degraded_since = None
         machine._active_anomaly_id = None
+        observer = getattr(self, "machine_recovery_observer", None)
+        if callable(observer):
+            observer(event.machine_id, event_source_id, float(event.timestamp))
         released_tasks = self._releaseDeferredTasksForMachine(
             event.machine_id, event.timestamp,
         )
@@ -4854,6 +4933,8 @@ class Simulator:
         solver's cross-process operation order and start/end times rather than
         rebuilding the plan with release-time heuristics.
         """
+        if self.has_unnoticed_anomalies():
+            raise RuntimeError("Cannot apply full model schedule while unnoticed anomalies are active.")
         if self.curr_time > 1e-9:
             raise ValueError(
                 "A model schedule can only be applied at simulation time 0."
@@ -4866,7 +4947,25 @@ class Simulator:
             operation_id = int(
                 row.get("operation_index", row.get("operation_id"))
             )
-            rows_by_key[(job_id, operation_id)] = row
+            key = (job_id, operation_id)
+            if key in rows_by_key:
+                raise ValueError(f"Duplicate model task: {key}.")
+            if not (0 <= job_id < len(self.jobs) and
+                    0 <= operation_id < len(self.jobs[job_id].tasks)):
+                raise ValueError(f"Unknown model task: {key}.")
+            task = self.jobs[job_id].tasks[operation_id]
+            machine_id = int(row["machine_id"])
+            start_time, end_time = float(row["start_time"]), float(row["end_time"])
+            if not 0 <= machine_id < len(self.machines) or machine_id not in task.eligible_machines:
+                raise ValueError(f"Task {task.task_id} cannot run on machine {machine_id}.")
+            if not (math.isfinite(start_time) and math.isfinite(end_time)) or start_time < 0 or end_time < start_time:
+                raise ValueError(f"Invalid model time for task {task.task_id}.")
+            rows_by_key[key] = row
+        for job in self.jobs:
+            if not job.is_canceled:
+                for task in job.tasks:
+                    if (job.job_id, task.operation_id) not in rows_by_key:
+                        raise ValueError(f"Model schedule is missing task {task.task_id}.")
 
         self.event_queue = [
             event
@@ -4883,10 +4982,6 @@ class Simulator:
             )
         ]
         for machine in self.machines:
-            if self.has_unnoticed_anomalies():
-                raise RuntimeError(
-                    "Cannot apply full model schedule while unnoticed anomalies are active."
-                )
             machine.clearPendingOperations()
             machine.machine_status = "idle"
             machine.ready_time = 0
@@ -5231,6 +5326,12 @@ class Simulator:
             key=lambda event: (
                 event.timestamp,
                 EVENT_QUEUE_PRIORITIES.get(type(event), 99),
+                {
+                    OrderInsertEvent: 0,
+                    MachinePhysicalAnomalyEvent: 1,
+                    AnomalyDetectedEvent: 2,
+                    ClosedLoopCommandApplyEvent: 3,
+                }.get(type(event), 4),
                 event.id,
             )
         )
@@ -5564,7 +5665,23 @@ class Simulator:
         再把同一作业的后续工序加入规划队列。这样既保证同一作业的工序顺序，
         也能让不同作业的工序在机器之间交错排队。
         """
+        if self.has_unnoticed_anomalies():
+            raise RuntimeError("Cannot reset schedule via generatePlan while unnoticed anomalies are active.")
         queued_orders = list(self.job_queue)
+        for order in queued_orders:
+            if not 0 <= order.job_id < len(self.jobs):
+                raise ValueError(f"Unknown queued job: {order.job_id}.")
+            job = self.jobs[order.job_id]
+            if not math.isfinite(float(job.ready_time)) or not math.isfinite(float(order.priority)):
+                raise ValueError(f"Invalid queued job timing: {order.job_id}.")
+            for task in job.tasks:
+                if not task.eligible_machines or any(
+                    not 0 <= int(machine_id) < len(self.machines)
+                    or not math.isfinite(float(task.processing_times[machine_id]))
+                    or task.processing_times[machine_id] < 0
+                    for machine_id in task.eligible_machines
+                ):
+                    raise ValueError(f"Invalid processing options for {task.task_id}.")
         queued_job_ids = {
             order.job_id for order in queued_orders
         }
@@ -5610,10 +5727,6 @@ class Simulator:
                 task.material_consumption_committed = False
 
         for machine in self.machines:
-            if self.has_unnoticed_anomalies():
-                raise RuntimeError(
-                    "Cannot reset schedule via generatePlan while unnoticed anomalies are active."
-                )
             machine.clearPendingOperations()
             machine.machine_status = "idle"
             machine.ready_time = 0

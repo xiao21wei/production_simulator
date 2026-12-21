@@ -799,7 +799,7 @@ def serialize_job_states(simulator):
         processing_tasks = [
             task
             for task in job.tasks
-            if task.status == "processing" and task.actual_end is None
+            if simulator.get_scheduler_visible_task_view(task)["status"] == "processing" and task.actual_end is None
         ]
         completed_count = sum(
             task.status == "completed" for task in job.tasks
@@ -979,6 +979,10 @@ def serialize_job_detail(simulator, job_id, events=None, current_time=None):
             if machine_id is not None
             else None
         )
+        visible_task = simulator.get_scheduler_visible_task_view(task)
+        visible_machine = (
+            simulator.get_scheduler_visible_machine_view(machine.machine_id) if machine is not None else {}
+        )
         operations.append(
             {
                 "operation_id": task.operation_id,
@@ -992,10 +996,10 @@ def serialize_job_detail(simulator, job_id, events=None, current_time=None):
                     int(getattr(task, "stage_id", 1)),
                     "",
                 ),
-                "status": task.status,
+                "status": visible_task["status"],
                 "machine_id": machine_id,
                 "machine_status": (
-                    machine.machine_status
+                    visible_machine["machine_status"]
                     if machine is not None
                     else None
                 ),
@@ -1024,8 +1028,8 @@ def serialize_job_detail(simulator, job_id, events=None, current_time=None):
                     )
                 ),
                 "planned_end": (
-                    task.planned_end
-                    if task.planned_end is not None
+                    visible_task["planned_end"]
+                    if visible_task["planned_end"] is not None
                     else (
                         planned.end_time
                         if planned is not None
@@ -1093,15 +1097,16 @@ def serialize_job_detail(simulator, job_id, events=None, current_time=None):
         machine = machines_by_id.get(related_machine_id)
         if machine is None:
             continue
+        visible_machine = simulator.get_scheduler_visible_machine_view(machine.machine_id)
         related_machines.append(
             {
                 "machine_id": machine.machine_id,
                 "stage_id": getattr(machine, "stage_id", 1),
-                "status": machine.machine_status,
-                "anomaly_type": machine.anomaly_type,
-                "anomaly_started_at": machine.anomaly_started_at,
-                "recovery_time": machine.recovery_time,
-                "performance_factor": machine.performance_factor,
+                "status": visible_machine["machine_status"],
+                "anomaly_type": visible_machine["anomaly_type"],
+                "anomaly_started_at": visible_machine["anomaly_started_at"],
+                "recovery_time": visible_machine["recovery_time"],
+                "performance_factor": visible_machine["performance_factor"],
             }
         )
 
@@ -1342,6 +1347,19 @@ class DashboardState:
         serialized_plan = serialize_plan(
             simulator.planned_operations
         )
+        for operation in serialized_plan:
+            task = simulator.jobs[operation["job_id"]].tasks[operation["operation_id"]]
+            view = simulator.get_scheduler_visible_task_view(task)
+            if view["planned_end"] is not None:
+                operation["end_time"] = view["planned_end"]
+            if view["planned_start"] is not None:
+                operation["start_time"] = view["planned_start"]
+        visible_machines = {
+            machine.machine_id: simulator.get_scheduler_visible_machine_view(machine.machine_id)
+            for machine in simulator.machines
+        }
+        if simulator.has_unnoticed_anomalies():
+            self.makespan = max((operation["end_time"] for operation in serialized_plan), default=0)
         self.plan = serialized_plan
         structure_signature = tuple(
             (
@@ -1379,19 +1397,19 @@ class DashboardState:
             100,
             int(self.current_time) + 20,
             max(
-                (operation.end_time for operation in simulator.planned_operations),
+                (operation["end_time"] for operation in serialized_plan),
                 default=0,
             ),
         )
         self.machine_states = [
             {
                 "id": machine.machine_id,
-                "status": machine.machine_status,
+                "status": visible_machines[machine.machine_id]["machine_status"],
                 "pending": len(machine.pending_operations),
-                "anomaly_type": machine.anomaly_type,
-                "anomaly_started_at": machine.anomaly_started_at,
-                "recovery_time": machine.recovery_time,
-                "performance_factor": machine.performance_factor,
+                "anomaly_type": visible_machines[machine.machine_id]["anomaly_type"],
+                "anomaly_started_at": visible_machines[machine.machine_id]["anomaly_started_at"],
+                "recovery_time": visible_machines[machine.machine_id]["recovery_time"],
+                "performance_factor": visible_machines[machine.machine_id]["performance_factor"],
                 "materials": dict(
                     getattr(machine, "materials", {}) or {}
                 ),
@@ -2188,6 +2206,10 @@ class SimulationManager:
                 "instance_name": source["id"],
                 "num_samples": int(num_samples),
                 "seed": int(seed),
+                "scheduler_visible_machines": [
+                    self.simulator.get_scheduler_visible_machine_view(machine.machine_id)
+                    for machine in self.simulator.machines
+                ],
             }
         )
         assignments = {
@@ -5629,7 +5651,7 @@ class SimulationManager:
                             ),
                             "context": {
                                 "machine_status": str(
-                                    machine.machine_status
+                                    self.simulator.get_scheduler_visible_machine_view(machine_id)["machine_status"]
                                 ),
                                 "pending_count": len(
                                     getattr(
@@ -5761,11 +5783,17 @@ class SimulationManager:
                             det_now = float(self.simulator.curr_time)
                         result = self.simulator.acknowledgeUnnoticedAnomaly(
                             machine_id,
+                            source_anomaly_id=(machine.unnoticed_anomaly_context or {}).get("source_anomaly_id"),
                             detected_at=det_now,
                             anomaly_type=anomaly.value,
                             duration=duration,
                             disposal_method=selected_disposal_method,
                             insert_source="detection",
+                        )
+                        from simulator.management_efficiency_feat_1c66547 import ManagementEfficiencyRunner
+                        ManagementEfficiencyRunner._recalculate_unfinished_times(
+                            self, current_time=det_now, injected_events=[result],
+                            ordered_released_keys=result.get("ordered_released_keys"),
                         )
                     elif kg_summary is None:
                         result = self.handle_machine_anomaly(
@@ -5821,6 +5849,7 @@ class SimulationManager:
                         ),
                         "machine_status": result.get("machine_status"),
                         "recovery_time": result.get("recovery_time"),
+                        "ordered_released_keys": list(result.get("ordered_released_keys") or []),
                         "disposal_method": result.get("disposal_method"),
                         "insert_source": result.get("insert_source"),
                         "knowledge_decision": result.get(

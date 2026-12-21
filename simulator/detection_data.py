@@ -351,6 +351,7 @@ class MachineDetectionDataProvider:
                     }
                 )
             return {
+                **payload,
                 "t": int(payload.get("t", t)),
                 "prediction_interval": self.prediction_interval,
                 "detector": payload.get("detector", normalized_detector),
@@ -358,6 +359,10 @@ class MachineDetectionDataProvider:
                 "model_release": payload.get("model_release"),
                 "seed": payload.get("seed"),
                 "measured_inference_ms": payload.get("measured_inference_ms"),
+                "total_inference_ms": payload.get("total_inference_ms"),
+                "insufficient_evidence_count": sum(
+                    item.get("data_quality") == "insufficient_evidence" for item in predictions
+                ),
                 "predictions": predictions,
             }
         machine_ids = range(machine_count)
@@ -387,6 +392,8 @@ class MachineDetectionDataProvider:
                     payload = future.result()
                     predictions.append(
                         {
+                            **payload,
+                            "available": payload.get("available", True),
                             "machine_id": machine_id,
                             "t": int(payload.get("t", t)),
                             "t_effective": int(
@@ -401,7 +408,7 @@ class MachineDetectionDataProvider:
                             "threshold": float(
                                 payload.get("threshold", 0)
                             ),
-                            "is_alarm": bool(
+                            "is_alarm": None if payload.get("available") is False else bool(
                                 payload.get("is_alarm", False)
                             ),
                             "model": payload.get("model"),
@@ -424,7 +431,8 @@ class MachineDetectionDataProvider:
                             "machine_id": machine_id,
                             "t": int(t),
                             "error": str(exc),
-                            "is_alarm": False,
+                            "available": False,
+                            "is_alarm": None,
                             "detector": normalized_detector,
                             "decision_mode": None,
                             "model_release": None,
@@ -438,4 +446,8 @@ class MachineDetectionDataProvider:
             "t": int(t),
             "prediction_interval": self.prediction_interval,
             "predictions": predictions,
+            "available": all(item.get("available") is not False for item in predictions),
+            "insufficient_evidence_count": sum(
+                item.get("data_quality") == "insufficient_evidence" for item in predictions
+            ),
         }

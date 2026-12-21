@@ -7,6 +7,8 @@ import math
 import shutil
 import subprocess
 import unittest
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -32,10 +34,372 @@ from simulator.event import (
     ManualCommandApplyEvent,
     OperationFinishEvent,
     OperationStartEvent,
+    OrderInsertEvent,
 )
 from simulator.human_control import ManualControlWorkflow
 from simulator.simulator import EVENT_QUEUE_PRIORITIES, Simulator
 from system.machine import ANOMALY_PRESERVED_STATUSES, Machine
+
+
+class TestStage2Contracts(unittest.TestCase):
+    def _bind(self, kg_client=None):
+        sim = _build_simple_simulator()
+        task, machine_id = _find_processing_or_start_first(sim)
+        manager = SimpleNamespace(simulator=sim, kg_client=kg_client,
+                                  state=SimpleNamespace(lock=__import__("threading").Lock(),
+                                                        _update_simulator=lambda _: None))
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        state = {"anomaly_records": {}}
+        config = feat_me.default_comparison_config("AMJS.T2.001")
+        runner._bind_l2_handlers(manager, sim, config, "closed_loop", state, None)
+        return runner, manager, sim, task, machine_id, state, config
+
+    def test_ai_wrong_class_uses_prediction_and_real_kg_not_truth(self):
+        for kg_decision, expected_type, expected_duration in (
+            (None, "short_failure", 10),
+            ({"decision": {"anomaly_type": "long_failure", "disposal_method": "reoptimize",
+                           "recommended_duration": 30}}, "long_failure", 30),
+        ):
+            with self.subTest(kg_decision=kg_decision):
+                kg = SimpleNamespace(enabled=True, infer=Mock(return_value=kg_decision))
+                runner, manager, sim, task, mid, state, _ = self._bind(kg)
+                now = float(sim.curr_time)
+                with patch.object(runner, "_recalculate_unfinished_times", return_value={"applied": True}):
+                    sim.handleEvent(MachinePhysicalAnomalyEvent(
+                        sim.newEventId(), now, mid, "medium_failure", 9,
+                        source_anomaly_id="truth", raw_true_class="hidden_truth",
+                    ))
+                    sim.handleEvent(AnomalyDetectedEvent(
+                        sim.newEventId(), now + 1, mid, source_anomaly_id="truth",
+                        anomaly_type="medium_failure", duration=20, raw_pred_class="Cooler_3",
+                        payload={"pred_anomaly_type": "short_failure",
+                                 "pred_recommended_duration": 10, "pred_disposal_method": "wait"},
+                    ))
+                rec = state["anomaly_records"]["truth"]
+                self.assertEqual(rec.true_duration, 9)
+                self.assertEqual(rec.repair_duration, expected_duration)
+                self.assertEqual(sim.machines[mid].anomaly_type, expected_type)
+                self.assertIsNone(rec.t_verified)
+                self.assertIsNotNone(rec.t_plan)
+                self.assertTrue(rec.batch_id)
+                self.assertTrue(rec.scenario_id)
+                self.assertNotIn("hidden_truth", json.dumps(kg.infer.call_args.args[0]))
+
+    def test_failed_migrate_and_reoptimize_roll_back_and_unlock(self):
+        for action, receipt in (("migrate", {"applied": False}),
+                                ("reoptimize", {"success": False}), ("reoptimize", {})):
+            with self.subTest(action=action, receipt=receipt):
+                runner, manager, sim, task, mid, state, _ = self._bind()
+                task.status = "pending"
+                task.assigned_machine = mid
+                task.ready_not_before = 99
+                sim.machines[mid].machine_status = "failed"
+                sim.machines[mid]._active_anomaly_id = "s"
+                sim.machines[mid].recovery_time = 100
+                state["anomaly_records"]["s"] = AnomalyLifecycleRecord(
+                    source_anomaly_id="s", machine_id=mid, outcome="tp")
+                sim.migrateInterruptedTasksSPT = Mock(return_value=receipt)
+                manager.reoptimize_command = Mock(return_value=receipt)
+                event = ClosedLoopCommandApplyEvent(sim.newEventId(), sim.curr_time + 1, "s", mid,
+                                                    action, target_task_keys=[(task.job_id, task.operation_id)],
+                                                    disposal_method=action)
+                sim.pending_closed_loop_commands["s"] = {"machine_id": mid}
+                sim.handleEvent(event)
+                self.assertIs(event.result["applied"], False)
+                self.assertIs(state["anomaly_records"]["s"].execution_accepted, False)
+                self.assertIs(state["anomaly_records"]["s"].end_to_end_success, False)
+                self.assertEqual(task.ready_not_before, 99)
+                self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_scheduler_and_web_mask_latent_physical_extension(self):
+        from web_app import DashboardState
+        _, _, sim, task, mid, _, _ = self._bind()
+        original_end = task.planned_end
+        sim.startUnnoticedMachineAnomaly(mid, "degraded", 10, "s", current_time=sim.curr_time)
+        self.assertGreater(task.planned_end, original_end)
+        view = sim.get_scheduler_visible_machine_view(mid)
+        self.assertEqual(view["machine_status"], "processing")
+        self.assertEqual(view["performance_factor"], 1)
+        self.assertEqual(view["processing_task_planned_end"], original_end)
+        dashboard = DashboardState()
+        dashboard._update_simulator(sim)
+        operation = next(p for p in dashboard.plan if
+                         (p["job_id"], p["operation_id"]) == (task.job_id, task.operation_id))
+        self.assertEqual(operation["end_time"], original_end)
+        self.assertEqual(dashboard.machine_states[mid]["status"], "processing")
+
+    def test_actual_recovery_callback_writes_verified_not_forecast(self):
+        _, _, sim, _, mid, state, _ = self._bind()
+        record = AnomalyLifecycleRecord(source_anomaly_id="s", machine_id=mid, outcome="tp",
+                                        execution_accepted=True, t_recover=999)
+        state["anomaly_records"]["s"] = record
+        self.assertIsNone(record.t_verified)
+        sim.machines[mid].machine_status = "repairing"
+        sim.machines[mid]._active_anomaly_id = "s"
+        event = MachineRecoveryEvent(sim.newEventId(), sim.curr_time + 5, mid, "short_failure",
+                                     source_anomaly_id="s")
+        sim.handleEvent(event)
+        self.assertEqual(record.t_verified, event.timestamp)
+        self.assertTrue(record.end_to_end_success)
+
+    def test_horizon_fn_retained_and_queue_exhaustion_cleans_latent_state(self):
+        provider = SimpleNamespace(
+            events=lambda _: {"T": 100, "resolved_machine_id": 0, "events": [
+                {"start": 8, "end": 15, "anomaly_type": "short_failure",
+                 "recommended_duration": 10, "truth_event_id_template": "p1_m0_c{cycles}_8_15"}]},
+            predict=lambda t, machine_count=1, **_: {"predictions": [
+                {"machine_id": m, "is_alarm": False} for m in range(machine_count)]},
+            kpi_thresholds=lambda: {"debounce_steps": 1},
+        )
+        fake = SimpleNamespace(default_dataset_id="AMJS.T2.001",
+                               datasets_by_id={"AMJS.T2.001": {"processes": [{"id": 1, "machine_count": 1}]}},
+                               detection_data_for_process=lambda _: provider)
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = feat_me.default_comparison_config("AMJS.T2.001")
+        config["max_simulation_time"] = 10
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        with patch("web_app.SimulationManager", return_value=fake):
+            manual, closed, meta, error = runner._build_l2_paired_event_plans(config, 20)
+        self.assertIsNone(error)
+        fns = [e for e in closed if e["type"] == "l2_anomaly_detected"]
+        self.assertEqual(len(fns), 1)
+        self.assertGreater(fns[0]["time"], 10)
+        self.assertTrue(fns[0]["payload"]["truncated_at_horizon"])
+        sim = _build_simple_simulator()
+        state = {"anomaly_records": {}}
+        manager = SimpleNamespace(simulator=sim)
+        runner._bind_l2_handlers(manager, sim, config, "closed_loop", state, None)
+        result = runner._run_scenario(manager, config, state, [], event_plan=closed)
+        record = next(r for r in state["anomaly_records"].values() if r.source_anomaly_id == "p1_m0_c0_8_15")
+        self.assertEqual(record.outcome, "fn")
+        self.assertEqual(record.timeout_or_obsolete_reason, "truncated_by_max_simulation_time")
+        self.assertFalse(result["completed"])
+        self.assertFalse(sim.has_unnoticed_anomalies())
+        self.assertFalse(sim.unnoticed_suspended_task_keys)
+        sim2 = _build_simple_simulator()
+        sim2.startUnnoticedMachineAnomaly(0, "short_failure", 10, "left")
+        sim2.event_queue.clear()
+        result2 = runner._run_scenario(SimpleNamespace(simulator=sim2), config, {}, [])
+        self.assertEqual(result2["termination_reason"], "incomplete_queue_exhausted")
+        self.assertFalse(sim2.has_unnoticed_anomalies())
+
+    def test_mfddt_inference_header_and_legal_insufficient_evidence(self):
+        provider = MachineDetectionDataProvider()
+        provider.protocol = "mfddt"
+        provider._get_json = Mock(return_value={"total_inference_ms": 7.5, "results": [
+            {"machine_id": 0, "is_alarm": False, "data_quality": "insufficient_evidence"}]})
+        batch = provider.predict()
+        self.assertEqual(batch["total_inference_ms"], 7.5)
+        self.assertEqual(batch["insufficient_evidence_count"], 1)
+        self.assertIs(batch["predictions"][0]["is_alarm"], False)
+        self.assertNotIn("detector", provider._get_json.call_args.args[1])
+
+    def test_l2_quality_counter_warns_threshold_mismatch_but_only_unavailability_disables(self):
+        provider = SimpleNamespace(events=lambda _: {"T": 100, "events": []},
+                                   kpi_thresholds=lambda: {"debounce_steps": 2})
+        fake = SimpleNamespace(default_dataset_id="AMJS.T2.001",
+                               datasets_by_id={"AMJS.T2.001": {"processes": [{"id": 1, "machine_count": 1}]}},
+                               detection_data_for_process=lambda _: provider)
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = feat_me.default_comparison_config("AMJS.T2.001")
+        config["scenario"]["order_anomaly"]["insert_enabled"] = False
+        provider.predict = lambda *_args, **_kwargs: {
+            "insufficient_evidence_count": 1, "predictions": [{
+                "machine_id": 0, "is_alarm": False, "data_quality": "insufficient_evidence",
+            }]}
+        with patch("web_app.SimulationManager", return_value=fake):
+            _, _, metadata, error = runner._build_l2_paired_event_plans(config, 20)
+        self.assertIsNone(error)
+        self.assertTrue(metadata["summary"]["l2_mode_active"])
+        self.assertTrue(metadata["summary"]["threshold_warnings"])
+        self.assertGreater(metadata["summary"]["insufficient_evidence_counts"]["ai"], 0)
+        provider.predict = lambda *_args, **_kwargs: {
+            "available": False, "predictions": [{"available": False, "is_alarm": None, "error": "HTTP 503"}]}
+        with patch("web_app.SimulationManager", return_value=fake):
+            _, _, metadata, error = runner._build_l2_paired_event_plans(config, 20)
+        self.assertIsNone(metadata)
+        self.assertIn("detector_unavailable", error)
+
+    def test_same_backend_source_keeps_global_ledgers_and_suspended_tasks_isolated(self):
+        runner, manager, sim, task, mid, state, _ = self._bind()
+        for machine_id in range(len(sim.machines), 51):
+            sim.machines.append(Machine(machine_id, "idle", 0, {}, {}))
+        source_id = "p1_m0_c0_1_4"
+        other = sim.jobs[0].tasks[0]
+        self.assertIsNot(other, task)
+        other.assigned_machine = 50
+        other.status = "pending"
+        for machine_id in (mid, 50):
+            sim.handleEvent(MachinePhysicalAnomalyEvent(
+                sim.newEventId(), sim.curr_time, machine_id, "short_failure", 4,
+                source_anomaly_id=source_id,
+            ))
+        sim.handleOperationStartEvent(OperationStartEvent(
+            sim.newEventId(), sim.curr_time, other.job_id, other.operation_id, 50,
+        ))
+        self.assertEqual(len(state["anomaly_records"]), 2)
+        self.assertTrue(other.suspended_unnoticed)
+        with patch.object(runner, "_recalculate_unfinished_times", return_value={"applied": True}):
+            sim.handleEvent(AnomalyDetectedEvent(
+                sim.newEventId(), sim.curr_time + 1, mid, source_anomaly_id=source_id,
+                payload={"pred_anomaly_type": "short_failure", "pred_recommended_duration": 10},
+            ))
+        self.assertTrue(other.suspended_unnoticed)
+        self.assertIn((other.job_id, other.operation_id), sim.unnoticed_suspended_task_keys)
+        self.assertIsNone(state["anomaly_records"][(50, source_id)].t_detected)
+
+    def test_physical_preemption_cancels_old_manual_command_with_labor_retained(self):
+        sim = _build_simple_simulator()
+        workflow = ManualControlWorkflow(action_executor=Mock(return_value={"applied": True}))
+        sim.manual_control_workflow = workflow
+        sim.machines[0].machine_status = "degraded"
+        sim.machines[0]._active_anomaly_id = "old"
+        episode = workflow.on_machine_anomaly(sim, {
+            "machine_id": 0, "anomaly_type": "degraded", "disposal_method": "degraded_continue",
+            "source_anomaly_id": "old",
+        }, 0)
+        self.assertIn("verify", episode.phases)
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        runner._bind_l2_handlers(SimpleNamespace(simulator=sim), sim,
+                                 feat_me.default_comparison_config("AMJS.T2.001"), "manual",
+                                 {"anomaly_records": {}}, workflow)
+        sim.handleEvent(MachinePhysicalAnomalyEvent(sim.newEventId(), 1, 0, "short_failure", 10,
+                                                    source_anomaly_id="new"))
+        self.assertEqual(episode.outcome, "obsolete")
+        self.assertEqual(episode.preempted_by, "new")
+        self.assertFalse(workflow._open_causes)
+        self.assertTrue(any(getattr(e, "episode_id", None) == episode.episode_id and
+                            type(e).__name__ == "ManualPhaseFinishEvent" for e in sim.event_queue))
+        command = ManualCommandApplyEvent(sim.newEventId(), 2, episode.episode_id, episode.action_type)
+        workflow.handle_event(sim, command)
+        workflow.action_executor.assert_not_called()
+        self.assertIs(command.result["applied"], False)
+
+    def test_legacy_anomaly_and_full_plan_reject_without_mutation(self):
+        sim = _build_simple_simulator()
+        sim.startUnnoticedMachineAnomaly(0, "short_failure", 10, "s", current_time=0)
+        before = [(e.id, e.timestamp, type(e)) for e in sim.event_queue]
+        task_before = [(t.status, t.planned_start, t.planned_end) for j in sim.jobs for t in j.tasks]
+        with self.assertRaises(ValueError):
+            sim.startMachineAnomaly(0, "short_failure", 10, current_time=0)
+        with self.assertRaises(RuntimeError):
+            sim.applyModelSchedule([{"job_id": 0, "operation_id": 0}])
+        with self.assertRaises(RuntimeError):
+            sim.generatePlan()
+        self.assertEqual(before, [(e.id, e.timestamp, type(e)) for e in sim.event_queue])
+        self.assertEqual(task_before, [(t.status, t.planned_start, t.planned_end) for j in sim.jobs for t in j.tasks])
+        recovery = MachineRecoveryEvent(999, 1, 0, "short_failure")
+        self.assertIs(sim.handleMachineRecoveryEvent(recovery), False)
+        self.assertEqual(sim.machines[0].machine_status, "unnoticed_stopped")
+
+    def test_manual_empty_receipt_fails_and_preemption_obsoletes(self):
+        sim = _build_simple_simulator()
+        workflow = ManualControlWorkflow(action_executor=lambda *_: {})
+        sim.machines[0]._active_anomaly_id = "old"
+        ep = workflow.on_machine_anomaly(sim, {
+            "machine_id": 0, "anomaly_type": "short_failure", "disposal_method": "wait",
+            "source_anomaly_id": "old",
+        }, 0)
+        self.assertIsNotNone(ep)
+        event = ManualCommandApplyEvent(99, 1, ep.episode_id, ep.action_type)
+        workflow.handle_event(sim, event)
+        self.assertIsNone(ep.t_apply)
+        self.assertEqual(ep.outcome, "action_failed")
+        self.assertFalse(workflow._open_causes)
+        ep2 = workflow.on_machine_anomaly(sim, {
+            "machine_id": 0, "anomaly_type": "short_failure", "disposal_method": "wait",
+            "source_anomaly_id": "old", "anomaly_started_at": 2,
+        }, 2)
+        workflow.cancel_source_anomaly(sim, "old", "new", 3, machine_id=0)
+        self.assertEqual(ep2.outcome, "obsolete")
+        self.assertEqual(ep2.preempted_by, "new")
+        self.assertFalse(workflow._open_causes)
+
+    def test_manual_none_and_false_receipts_release_cause(self):
+        for receipt in (None, {}, {"applied": False}):
+            with self.subTest(receipt=receipt):
+                sim = _build_simple_simulator()
+                sim.machines[0]._active_anomaly_id = "s"
+                workflow = ManualControlWorkflow(action_executor=lambda *_: receipt)
+                episode = workflow.on_machine_anomaly(sim, {
+                    "machine_id": 0, "anomaly_type": "short_failure", "disposal_method": "wait",
+                    "source_anomaly_id": "s",
+                }, 0)
+                workflow.handle_event(sim, ManualCommandApplyEvent(sim.newEventId(), 1,
+                                                                  episode.episode_id, episode.action_type))
+                self.assertIsNone(episode.t_apply)
+                self.assertIsNone(episode.t_action)
+                self.assertTrue(episode.action_failed_reason)
+                self.assertFalse(workflow._open_causes)
+
+    def test_max_events_termination_also_cleans_unnoticed_state(self):
+        sim = _build_simple_simulator()
+        sim.startUnnoticedMachineAnomaly(0, "short_failure", 10, "s")
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        config = feat_me.default_comparison_config("AMJS.T2.001")
+        with patch.object(feat_me, "MAX_SIMULATION_EVENTS", 0):
+            result = runner._run_scenario(SimpleNamespace(simulator=sim), config, {}, [])
+        self.assertEqual(result["termination_reason"], "max_events_exceeded")
+        self.assertFalse(sim.has_unnoticed_anomalies())
+        self.assertFalse(result["completed"])
+
+    def test_reversed_creation_same_time_keeps_event_type_order(self):
+        sim = _build_simple_simulator()
+        command = ClosedLoopCommandApplyEvent(1, 5, "s", 0, "wait")
+        detected = AnomalyDetectedEvent(2, 5, 0, source_anomaly_id="s")
+        physical = MachinePhysicalAnomalyEvent(3, 5, 0, "short_failure", 10, source_anomaly_id="s")
+        order = OrderInsertEvent(4, 5, 0)
+        sim.event_queue = [command, detected, physical, order]
+        sim.updateEventQueue()
+        self.assertEqual(sim.event_queue, [order, physical, detected, command])
+
+    def test_cache_complete_key_and_single_flight(self):
+        provider = SimpleNamespace(predict=Mock(side_effect=lambda t, count=1, **kw: (
+            time.sleep(0.02) or {"predictions": [{"machine_id": 0, "count": count, **kw}]}
+        )))
+        track = AnomalyEvalTrack()
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda _: track.cached_predict(provider, 1, None, 5, 1), range(6)))
+        self.assertEqual(provider.predict.call_count, 1)
+        self.assertEqual(len(results), 6)
+        track.cached_predict(provider, 1, None, 5, 2)
+        track.cached_predict(provider, 1, None, 5, 2, include_truth=True)
+        self.assertEqual(provider.predict.call_count, 3)
+        other = SimpleNamespace(predict=Mock(return_value={"predictions": []}))
+        track.cached_predict(other, 1, None, 5, 1)
+        other.predict.assert_called_once()
+
+    def test_reused_machine_truth_id_keeps_logical_matching_domain(self):
+        track = AnomalyEvalTrack()
+        raw = [{"start": 1, "end": 4, "resolved_machine_id": 0,
+                "truth_event_id_template": "p1_m0_c{cycles}_1_4"}]
+        truth = track.expand_truth_events(raw, 10, 10, 1, 50)
+        truth += track.expand_truth_events(raw, 10, 10, 1, 0)
+        reused = truth[0]
+        self.assertEqual(reused["source_anomaly_id"], "p1_m0_c0_1_4")
+        self.assertEqual((reused["requested_machine_id"], reused["global_machine_id"],
+                          reused["resolved_machine_id"]), (50, 50, 0))
+        result = track.evaluate_track(truth, [1], [{
+            "process_id": 1, "machine_id": 50, "t": 1, "is_alarm": True,
+            "fault_event_id": "p1_m0_c0_1_4",
+        }], 10)
+        self.assertEqual((result["tp_count"], result["fn_count"]), (1, 1))
+
+    def test_legacy_preserves_payload_and_unavailable_is_not_normal(self):
+        provider = MachineDetectionDataProvider()
+        provider.protocol = "legacy"
+        provider._get_json = Mock(side_effect=[
+            {"is_alarm": False, "raw_pred_class": "normal", "custom": {"a": 1},
+             "total_inference_ms": 4.5, "data_quality": "insufficient_evidence"},
+            RuntimeError("HTTP 503"),
+        ])
+        batch = provider.predict(1, 2)
+        self.assertEqual(batch["predictions"][0]["custom"], {"a": 1})
+        self.assertEqual(batch["insufficient_evidence_count"], 1)
+        failed = batch["predictions"][1]
+        self.assertIs(failed["available"], False)
+        self.assertIsNone(failed["is_alarm"])
+        self.assertIn("503", failed["error"])
 
 
 def _build_simple_simulator():
@@ -370,25 +734,31 @@ class TestModeL2AndDualMetric(unittest.TestCase):
             sim2.newEventId(), sim2.curr_time + 5.0, m2, source_anomaly_id="deg2"
         )
         sim2.addEvent(old_det)
-        nxt = sim2.machines[m2].nextPendingOperation()
-        if nxt is not None:
-            ntask = sim2.jobs[nxt.job_id].tasks[nxt.operation_id]
-            ntask.transport_completed = True
-            ntask.ready_not_before = None
-            base_dur = sim2.jobs[nxt.job_id].operation_times[nxt.operation_id][m2]
-            start_t = sim2.curr_time
-            started = sim2.handleOperationStartEvent(
-                OperationStartEvent(sim2.newEventId(), start_t, nxt.job_id, nxt.operation_id, m2)
+        ntask = next((job.tasks[0] for job in sim2.jobs
+                      if job.tasks[0].actual_start is None and m2 in job.tasks[0].eligible_machines), None)
+        self.assertIsNotNone(ntask)
+        nxt = next(operation for operation in sim2.planned_operations if
+                   (operation.job_id, operation.operation_id) == (ntask.job_id, ntask.operation_id))
+        sim2.machines[nxt.machine_id].pending_operations.remove(nxt)
+        nxt.machine_id = m2
+        ntask.assigned_machine = m2
+        sim2.machines[m2].pending_operations.insert(0, nxt)
+        ntask.transport_completed = True
+        ntask.ready_not_before = None
+        base_dur = sim2.jobs[nxt.job_id].operation_times[nxt.operation_id][m2]
+        start_t = sim2.curr_time
+        started = sim2.handleOperationStartEvent(
+            OperationStartEvent(sim2.newEventId(), start_t, nxt.job_id, nxt.operation_id, m2)
+        )
+        self.assertTrue(started)
+        self.assertEqual(ntask.planned_end, start_t + math.floor(base_dur * 1.5))
+        self.assertEqual(ntask._masked_planned_end, start_t + base_dur)
+        sim2.handleOperationFinishEvent(
+            OperationFinishEvent(
+                sim2.newEventId(), ntask.planned_end, nxt.job_id, nxt.operation_id, m2
             )
-            if started:
-                self.assertEqual(ntask.planned_end, start_t + math.floor(base_dur * 1.5))
-                self.assertEqual(ntask._masked_planned_end, start_t + base_dur)
-                sim2.handleOperationFinishEvent(
-                    OperationFinishEvent(
-                        sim2.newEventId(), ntask.planned_end, nxt.job_id, nxt.operation_id, m2
-                    )
-                )
-                self.assertIsNone(ntask._masked_planned_end)
+        )
+        self.assertIsNone(ntask._masked_planned_end)
 
         # Preemption of unnoticed_degraded cancels old AnomalyDetectedEvent.
         pre2 = sim2.startUnnoticedMachineAnomaly(
@@ -500,13 +870,14 @@ class TestModeL2AndDualMetric(unittest.TestCase):
             state["anomaly_records"]["cl_b3"].action_failed_reason,
             "no_eligible_tasks_after_revalidation",
         )
-        self.assertEqual(state["anomaly_records"]["cl_b3"].t_verified, now + 32.5)
+        self.assertIsNone(state["anomaly_records"]["cl_b3"].t_verified)
 
         # Branch 1: machine already recovered -> obsolete & lock released
         sim.machines[m_other].machine_status = "idle"
         sim.machines[m_other]._active_anomaly_id = None
         state["anomaly_records"]["cl_b1"] = AnomalyLifecycleRecord(
             source_anomaly_id="cl_b1",
+            machine_id=m_other,
             group="closed_loop",
             t_occ=now,
             t_recover=now + 10.0,
@@ -548,6 +919,7 @@ class TestModeL2AndDualMetric(unittest.TestCase):
             now=12.0,
         )
         self.assertIn(ep.cause_id, wf._open_causes)
+        sim.machines[m_id]._active_anomaly_id = ep.source_anomaly_id
         cmd_ev = ManualCommandApplyEvent(sim.newEventId(), 20.0, ep.episode_id, ep.action_type)
         wf.handle_event(sim, cmd_ev)
         self.assertIsNone(ep.t_apply)

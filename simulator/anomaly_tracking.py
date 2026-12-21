@@ -19,6 +19,7 @@ import json
 import math
 import statistics
 import threading
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field
 from numbers import Integral, Real
 from pathlib import Path
@@ -48,6 +49,12 @@ LEDGER_FIELDS: Tuple[str, ...] = (
     "category",
     "process_id",
     "machine_id",
+    "requested_machine_id",
+    "local_machine_id",
+    "global_machine_id",
+    "resolved_machine_id",
+    "true_duration",
+    "repair_duration",
     "true_anomaly_type",
     "pred_anomaly_type",
     "raw_true_class",
@@ -167,6 +174,12 @@ class AnomalyLifecycleRecord:
     category: str = "equipment_anomaly"
     process_id: int = 1
     machine_id: Optional[int] = None
+    requested_machine_id: Optional[int] = None
+    local_machine_id: Optional[int] = None
+    global_machine_id: Optional[int] = None
+    resolved_machine_id: Optional[int] = None
+    true_duration: Optional[float] = None
+    repair_duration: Optional[float] = None
     true_anomaly_type: Optional[str] = None
     pred_anomaly_type: Optional[str] = None
     raw_true_class: Optional[str] = None
@@ -214,6 +227,8 @@ class AnomalyLifecycleRecord:
             "measured_inference_ms",
             "kg_ms",
             "solver_ms",
+            "true_duration",
+            "repair_duration",
         ):
             payload[key] = _safe_float(payload.get(key))
         return assert_finite_values(payload, "AnomalyLifecycleRecord")
@@ -226,14 +241,17 @@ class AnomalyEvalTrack:
         self.miss_detection_delay = float(miss_detection_delay)
         if not math.isfinite(self.miss_detection_delay) or self.miss_detection_delay < 0:
             raise ValueError("miss_detection_delay must be a finite non-negative number.")
-        self._cache: Dict[Tuple[int, int, int, str], Dict[str, Any]] = {}
-        self._batch_cache: Dict[Tuple[int, int, str], Dict[str, Any]] = {}
+        self._cache: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        self._batch_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        self._inflight: Dict[Tuple[Any, ...], Future] = {}
+        self._generation = 0
         self._lock = threading.Lock()
 
     def clear_cache(self) -> None:
         with self._lock:
             self._cache.clear()
             self._batch_cache.clear()
+            self._generation += 1
 
     def cached_predict(
         self,
@@ -245,48 +263,60 @@ class AnomalyEvalTrack:
         detector: str = "ai",
         include_truth: bool = False,
     ) -> Dict[str, Any]:
-        """Thread-safe in-process read-only cache keyed by (process_id, machine_id, t, detector)."""
+        """Cache one service batch with a single request for concurrent readers."""
         process_id = int(process_id)
         timestamp = int(t)
         normalized_detector = str(detector or "ai").strip().lower()
-        cache_key = (
-            process_id,
-            -1 if machine_id is None else int(machine_id),
-            timestamp,
-            normalized_detector,
+        service_sig = (
+            id(provider),
+            str(getattr(provider, "base_url", "")),
+            str(getattr(provider, "protocol", "")),
+            str(getattr(provider, "service_signature", "")),
+            str(getattr(provider, "prediction_interval", "")),
+            str(getattr(provider, "meta_payload", "")),
+            str(getattr(provider, "selected_features", "")),
         )
-        batch_key = (process_id, timestamp, normalized_detector)
+        batch_key = (process_id, int(machine_count), timestamp, normalized_detector,
+                     bool(include_truth), service_sig)
+        cache_key = batch_key + (None if machine_id is None else int(machine_id),)
         with self._lock:
             if machine_id is not None and cache_key in self._cache:
                 return copy.deepcopy(self._cache[cache_key])
             if machine_id is None and batch_key in self._batch_cache:
                 return copy.deepcopy(self._batch_cache[batch_key])
-
-        if not include_truth and normalized_detector == "ai":
-            payload = provider.predict(timestamp, int(machine_count))
-        else:
-            payload = provider.predict(
-                timestamp,
-                machine_count=int(machine_count),
-                include_truth=bool(include_truth),
-                detector=normalized_detector,
-            )
-
-        with self._lock:
-            self._batch_cache[batch_key] = copy.deepcopy(payload)
+            future = self._inflight.get(batch_key)
+            leader = future is None
+            if leader:
+                future = Future()
+                self._inflight[batch_key] = future
+            generation = self._generation
+        if leader:
+            try:
+                if not include_truth and normalized_detector == "ai":
+                    payload = provider.predict(timestamp, int(machine_count))
+                else:
+                    payload = provider.predict(
+                        timestamp, machine_count=int(machine_count),
+                        include_truth=bool(include_truth), detector=normalized_detector,
+                    )
+                with self._lock:
+                    if generation == self._generation:
+                        self._batch_cache[batch_key] = copy.deepcopy(payload)
+                        for item in payload.get("predictions", []):
+                            if isinstance(item, dict) and item.get("machine_id") is not None:
+                                self._cache[batch_key + (int(item["machine_id"]),)] = copy.deepcopy(item)
+                future.set_result(payload)
+            except BaseException as exc:
+                future.set_exception(exc)
+            finally:
+                with self._lock:
+                    self._inflight.pop(batch_key, None)
+        payload = future.result()
+        if machine_id is not None:
             for item in payload.get("predictions", []):
-                if not isinstance(item, dict) or item.get("machine_id") is None:
-                    continue
-                item_key = (
-                    process_id,
-                    int(item["machine_id"]),
-                    timestamp,
-                    normalized_detector,
-                )
-                self._cache[item_key] = copy.deepcopy(item)
-            if machine_id is not None and cache_key in self._cache:
-                return copy.deepcopy(self._cache[cache_key])
-            return copy.deepcopy(payload)
+                if isinstance(item, dict) and item.get("machine_id") == int(machine_id):
+                    return copy.deepcopy(item)
+        return copy.deepcopy(payload)
 
     @staticmethod
     def expand_truth_events(
@@ -296,6 +326,7 @@ class AnomalyEvalTrack:
         process_id: int,
         machine_id: int,
         machine_offset: int = 0,
+        resolved_machine_id: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """Expand backend closed-interval events across cycles covering [0, H_k)."""
         horizon = float(horizon_h)
@@ -328,21 +359,30 @@ class AnomalyEvalTrack:
                 if t_occ >= horizon:
                     continue
                 duration = int(end_i - start_i + 1)
-                source_id = (
-                    f"p{int(process_id)}_m{int(machine_id)}_c{cycle}_{start_i}_{end_i}"
-                )
+                resolved_id = int(raw.get("resolved_machine_id", (
+                    machine_id if resolved_machine_id is None else resolved_machine_id
+                )))
+                template = raw.get("truth_event_id_template")
+                source_id = (str(template).format(cycles=cycle, cycle=cycle)
+                             if template else
+                             f"p{int(process_id)}_m{resolved_id}_c{cycle}_{start_i}_{end_i}")
                 expanded.append(
                     {
                         "source_anomaly_id": source_id,
                         "cycle": cycle,
                         "process_id": int(process_id),
                         "local_machine_id": int(machine_id),
+                        "requested_machine_id": int(machine_id),
+                        "global_machine_id": global_machine_id,
+                        "resolved_machine_id": resolved_id,
+                        "truth_event_id": source_id,
                         "machine_id": global_machine_id,
                         "interval_start": start_i,
                         "interval_end": end_i,
                         "t_occ": t_occ,
                         "t_end": t_end,
                         "duration": duration,
+                        "true_duration": duration,
                         "anomaly_type": raw.get("anomaly_type") or raw.get("severity_level"),
                         "raw_true_class": (
                             raw.get("raw_true_class")
