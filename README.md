@@ -340,7 +340,7 @@ LNS 单组结果摘要显示模型优化后的五个关键值：
 - 最终方案 HV。
 - 计算时间，四舍五入为整数秒。
 
-LNS 标签页中的 DRL、LNS、NSGA2、NSGA3 和 NCO 在每个实例上各运行 1 次。
+LNS 标签页中的 LNS、NSGA2、NSGA3 和 NCO 在每个实例上各运行 1 次。
 每次运行使用
 `DRL-LNS-code/eval/moo_metrics.py` 中的 `hv_single_norm01`，以该实例
 FIFO+SPT 为基准计算代表解 HV。方法级 HV 直接使用该次运行结果和 HV 明细。

@@ -240,6 +240,9 @@ def solve_nsga(
         environment.setdefault("MKL_NUM_THREADS", "1")
         environment.setdefault("OPENBLAS_NUM_THREADS", "1")
         environment.setdefault("NUMEXPR_NUM_THREADS", "1")
+        environment["PYTHONHASHSEED"] = str(
+            runner_config["global_seed"]
+        )
         started_at = time.monotonic()
         completed = subprocess_run(command, solver_root_path, process_timeout, environment)
         if completed.returncode != 0:

@@ -126,6 +126,19 @@ class ModelTestParallelControllerTest(unittest.TestCase):
         self.assertEqual(execution["completed_jobs"], 4)
         self.assertEqual(execution["failed_jobs"], 0)
 
+    def test_explicit_higher_limit_is_isolated_from_model_test_default(self):
+        controller = ModelTestParallelController(
+            max_workers=5,
+            max_parallel_limit=5,
+        )
+
+        self.assertEqual(controller.profile().parallel_workers, 5)
+        self.assertEqual(
+            ModelTestParallelController().profile().parallel_workers,
+            detect_resource_profile().parallel_workers,
+        )
+        controller.close()
+
     def test_manager_batch_returns_tasks_and_execution_metadata(self):
         manager = object.__new__(SimulationManager)
         manager.model_test_controller = ModelTestParallelController(

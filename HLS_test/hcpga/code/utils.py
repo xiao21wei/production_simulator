@@ -52,6 +52,61 @@ def select_alternative(alternatives, alt_index):
     return alternatives[alt_index % len(alternatives)]
 
 
+def schedule_makespan(schedule):
+    """Return the maximum completion time of a non-empty schedule."""
+    if not schedule:
+        return None
+    return max(
+        task.start_time + task.duration
+        for tasks in schedule.values()
+        for task in tasks
+    )
+
+
+def schedule_signature(schedule):
+    """Return a stable, comparable representation of a complete schedule."""
+    rows = []
+    for machine_id in sorted(schedule):
+        tasks = sorted(
+            schedule[machine_id],
+            key=lambda task: (
+                task.job_id,
+                task.task_id,
+                task.start_time,
+                task.duration,
+                task.machine,
+            ),
+        )
+        rows.extend(
+            (
+                task.job_id,
+                task.task_id,
+                task.machine,
+                task.start_time,
+                task.duration,
+            )
+            for task in tasks
+        )
+    return tuple(rows)
+
+
+def canonical_schedule(schedules):
+    """Deduplicate schedules and select by makespan then stable signature."""
+    unique = {}
+    for schedule in schedules:
+        if schedule and schedule_makespan(schedule) is not None:
+            unique.setdefault(schedule_signature(schedule), schedule)
+    if not unique:
+        return None
+    return min(
+        unique.values(),
+        key=lambda schedule: (
+            schedule_makespan(schedule),
+            schedule_signature(schedule),
+        ),
+    )
+
+
 def _parse_jsp_line(numbers):
     """Parse one JSP job line into operation alternatives."""
     job_tasks = []

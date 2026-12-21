@@ -2,7 +2,6 @@ import collections
 import numpy as np
 from typing import List, Dict, Tuple
 import argparse
-import random
 import psutil
 
 from code.cpsatc import *
@@ -38,15 +37,19 @@ class HCPGA:
         self.ga_args = ga_args
 
         # CP-SAT solver
-        # allocate time for CP-SAT solver (default 30% of the total time)
-        self.cpsat_solver = CPSATC(instance, self.time_budget * self.split)
-        self.cpsat_solver.solver.parameters.random_seed = seed
+        # One deterministic time unit approximates the original 60-second
+        # run's CP-SAT share on the reference machine.
+        cpsat_limit = max(0.25, float(self.time_budget) / 60.0)
+        self.cpsat_solver = CPSATC(
+            instance,
+            cpsat_limit,
+            seed=seed,
+            deterministic_time_limit=cpsat_limit,
+        )
 
         # GA solver
         # set hybrid to True
         self.ga_solver = GA(instance, seed=seed, hybrid=True)
-        # allocate remaining time for GA solver (default 70% of the total time)
-        self.ga_solver.max_time = self.time_budget * (1 - self.split)
 
     def create_initial_population(self, base_chromosomes, pop_size=50,
                                   num_copies=1,  num_random=1):
@@ -60,6 +63,7 @@ class HCPGA:
             num_random : int, number of random chromosomes to add to the population
         """
         initial_population = []
+        rng = self.ga_solver.prng
 
         # Add exact copies of the original solution
         for _ in range(num_copies):
@@ -69,7 +73,7 @@ class HCPGA:
         # Add random chromosomes using generator
         for _ in range(num_random):
             initial_population.append(
-                self.ga_solver.generator_chromosome(self.ga_solver.prng, None))
+                self.ga_solver.generator_chromosome(rng, None))
 
         # Add remaining population applying mutation to the base chromosome
         remaining = int((pop_size - len(base_chromosomes) -
@@ -80,11 +84,11 @@ class HCPGA:
                 mutated = base_chromosome.copy()
 
                 # Mutation attempts for each chromosome (1 to 5)
-                attempts = random.randint(1, 5)
+                attempts = rng.randint(1, 5)
                 for _ in range(attempts):
                     # Choose two random positions to swap
-                    pos1 = random.randint(0, len(mutated) - 1)
-                    pos2 = random.randint(0, len(mutated) - 1)
+                    pos1 = rng.randint(0, len(mutated) - 1)
+                    pos2 = rng.randint(0, len(mutated) - 1)
 
                     # Swap
                     mutated[pos1], mutated[pos2] = mutated[pos2], mutated[pos1]
@@ -104,7 +108,7 @@ class HCPGA:
             remaining = pop_size - len(initial_population)
             for _ in range(remaining):
                 initial_population.append(
-                    self.ga_solver.generator_chromosome(self.ga_solver.prng, None))
+                    self.ga_solver.generator_chromosome(rng, None))
 
         # resize the population to the required size
         initial_population = initial_population[:pop_size]

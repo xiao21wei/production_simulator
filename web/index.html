@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>全流程生产调度与异常闭环管控平台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/styles.css?v=20261207-local-top5-results">
+  <link rel="stylesheet" href="/styles.css?v=20261211-no-web-history">
   <link rel="stylesheet" href="/kg_panel.css?v=20261205-larger-font">
   <link rel="stylesheet" href="/theme-light.css?v=20261207-local-top5-results">
   <link rel="stylesheet" href="/monitor-layout.css?v=20261205-panel-focus-xl">
@@ -1065,7 +1065,7 @@
             <label class="model-test-field" hidden>
               <span>随机种子</span>
               <small>范围：0–4294967295 · 默认：0</small>
-          <input id="hls-test-seed" type="number" min="0" value="2">
+          <input id="hls-test-seed" type="number" min="0" value="42">
             </label>
             <label class="model-test-field">
               <span>求解时间（秒）</span>
@@ -1170,16 +1170,6 @@
               <div id="lns-test-dataset-options" class="model-test-checkbox-list"></div>
             </div>
             <label class="model-test-field" hidden>
-              <span>DRL 对比采样数</span>
-              <small>LNS 默认参数取自 DRL-LNS-code · 范围：≥1</small>
-              <input
-                id="lns-test-num-samples"
-                type="number"
-                min="1"
-                value="20"
-              >
-            </label>
-            <label class="model-test-field" hidden>
               <span>随机种子</span>
               <small>范围：≥0 · 默认：42</small>
               <input
@@ -1191,23 +1181,23 @@
             </label>
             <label class="model-test-field">
               <span>求解时间（秒）</span>
-              <small>范围：1–300 · 默认：60</small>
+              <small>范围：1–300 · 默认：120</small>
               <input
                 id="lns-test-time"
                 type="number"
                 min="1"
                 max="300"
-                value="60"
+                value="120"
               >
             </label>
             <label class="model-test-field" hidden>
               <span>最大迭代次数</span>
-              <small>范围：≥1 · 默认：5000</small>
+              <small>固定迭代次数 · 默认：4</small>
               <input
                 id="lns-test-max-iters"
                 type="number"
                 min="1"
-                value="5000"
+                value="4"
               >
             </label>
           </div>
@@ -1779,7 +1769,7 @@
 
   <div id="error-banner" class="error-banner hidden"></div>
   <script src="/vendor/echarts.min.js?v=20261205-larger-font"></script>
-  <script src="/app.js?v=20261209-management-config"></script>
+  <script src="/app.js?v=20261217-iac-combined-cost"></script>
   <script src="/kg_panel.js?v=20261205-model-test-chart-text"></script>
 </body>
 </html>

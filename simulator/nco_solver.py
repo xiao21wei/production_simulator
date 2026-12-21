@@ -116,6 +116,7 @@ def solve_nco(
         environment.setdefault("MKL_NUM_THREADS", "1")
         environment.setdefault("OPENBLAS_NUM_THREADS", "1")
         environment.setdefault("NUMEXPR_NUM_THREADS", "1")
+        environment["PYTHONHASHSEED"] = str(seed)
         started_at = time.monotonic()
         try:
             completed = subprocess.run(

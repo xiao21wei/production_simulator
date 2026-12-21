@@ -41,7 +41,7 @@ class SimulatorConfigTest(unittest.TestCase):
             config["drl_lns"]["timeout"],
             60,
         )
-        self.assertFalse(
+        self.assertTrue(
             config["model_test"]["reuse_latest_results"]
         )
         self.assertNotIn(

@@ -1,6 +1,8 @@
 const UI_FONT_SCALE = 1.25;
 const CHART_FONT_SCALE = 1.5;
 const MODEL_TEST_CHART_FONT_SCALE = 1.8;
+const HLS_MODEL_TEST_FIXED_SEED = 42;
+const LNS_MODEL_TEST_FIXED_SEED = 42;
 
 const STATUS_TEXT = {
   idle: "等待启动",
@@ -51,7 +53,6 @@ const HLS_TEST_METHOD_OPTIONS = [
 
 const LNS_TEST_METHOD_OPTIONS = [
   ["lns", "LNS"],
-  ["drl", "DRL"],
   ["nco", "NCO"],
   ["nsga2", "NSGA2"],
   ["nsga3", "NSGA3"],
@@ -382,7 +383,6 @@ const elements = {
     "#lns-test-method-options"
   ),
   lnsTestMaxIters: document.querySelector("#lns-test-max-iters"),
-  lnsTestNumSamples: document.querySelector("#lns-test-num-samples"),
   lnsTestSeed: document.querySelector("#lns-test-seed"),
   lnsTestTime: document.querySelector("#lns-test-time"),
   localInferenceAccuracyChart: document.querySelector(
@@ -2281,7 +2281,7 @@ const MODEL_METRIC_LABELS = {
   total_energy: "能耗",
   energy_consumption: "能耗",
   earliness_tardiness_cost: "交付",
-  combined_objective: "联合",
+  combined_objective: "多目标综合成本",
   hypervolume: "HV",
 };
 
@@ -2524,7 +2524,7 @@ function renderBatchGroupDetail(payload) {
     penalty: "交付成本",
     delivery_cost: "交付成本",
     total_energy: "能源开销",
-    combined_objective: "联合优化目标",
+    combined_objective: "多目标综合成本",
     energy_consumption: "能源开销",
     earliness_tardiness_cost: "交付成本",
     hypervolume: "HV",
@@ -2586,6 +2586,7 @@ function renderBatchObjectiveBlock(results, methodSet, datasetSet, objective) {
     makespan: "最大完工时间",
     energy: "总能耗",
     penalty: "交付成本",
+    combined_objective: "多目标综合成本",
   };
   const section = document.createElement("section");
   section.className = "batch-objective-section";
@@ -6466,7 +6467,7 @@ async function runHlsModelTest() {
         dataset_id: datasetId,
         method,
         options: {
-          seed: Number(elements.hlsTestSeed.value || 0),
+          seed: HLS_MODEL_TEST_FIXED_SEED,
           total_time_seconds: Number(elements.hlsTestTime.value || 60),
           search_mode: Number(elements.hlsTestSearchMode.value || 0.75),
           random_strategy: Number(
@@ -6510,7 +6511,7 @@ async function runHlsModelTest() {
 async function runLnsModelTest() {
   const datasetIds = selectedCheckboxValues(elements.lnsTestDatasetOptions);
   const methods = selectedCheckboxValues(elements.lnsTestMethodOptions);
-  const totalTime = Number(elements.lnsTestTime.value || 60);
+  const totalTime = Number(elements.lnsTestTime.value || 120);
   if (datasetIds.length === 0 || methods.length === 0) {
     setModelTestStatus("参数无效", "failed");
     showModelTestResult("请至少选择一个方法和一个数据集。");
@@ -6528,18 +6529,14 @@ async function runLnsModelTest() {
         const options = {};
         if (method === "nco") {
           options.timeout = totalTime;
-          options.num_candidates = 105;
-          options.seed = Number(elements.lnsTestSeed.value || 50);
+          options.num_candidates = 50;
+          options.seed = LNS_MODEL_TEST_FIXED_SEED;
         } else {
           options.timeout = totalTime;
+          options.seed = LNS_MODEL_TEST_FIXED_SEED;
         }
         if (["nsga2", "nsga3"].includes(method)) {
-          options.seed = Number(elements.lnsTestSeed.value || 42);
-        } else if (method === "drl") {
-          options.num_samples = Number(
-            elements.lnsTestNumSamples.value || 20
-          );
-          options.seed = Number(elements.lnsTestSeed.value || 42);
+          options.seed = LNS_MODEL_TEST_FIXED_SEED;
         }
         return {
           dataset_id: datasetId,
@@ -9424,13 +9421,27 @@ function reoptimizationMethodDisplay(method, optimizer) {
   const value = String(method || optimizer || "").toLowerCase();
   const display = {
     drl: "DRL",
+    "drl-lns": "LNS",
     drl_lns: "LNS",
     hls: "HLS",
     iac: "IAC",
+    influence_aware: "IAC",
+    influenceawareconstruct: "IAC",
     construction: "IAC",
     greedy: "Greedy",
   };
   return display[value] || method || optimizer || "重调度";
+}
+
+function reoptimizationAnimationMethod(payload) {
+  const optimizer = String(payload?.optimizer || "").toLowerCase();
+  if (optimizer === "construction") {
+    return reoptimizationMethodDisplay(
+      payload?.construction_method,
+      optimizer,
+    );
+  }
+  return reoptimizationMethodDisplay(payload?.method, optimizer);
 }
 
 function machineAnomalyInsertSourceText(source) {
@@ -9898,7 +9909,8 @@ async function animateReoptimizationMoves(payload) {
   hud.setAttribute("role", "status");
   hud.setAttribute("aria-live", "polite");
   const hudTitle = document.createElement("strong");
-  hudTitle.textContent = "IAC 重调度 · 工序队列移动";
+  hudTitle.textContent =
+    `${reoptimizationAnimationMethod(payload)} 重调度 · 工序队列移动`;
   const hudOperation = document.createElement("span");
   hudOperation.textContent = "正在准备队列移动动画...";
   const hudHint = document.createElement("small");

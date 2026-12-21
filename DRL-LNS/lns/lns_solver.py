@@ -235,7 +235,14 @@ def run_lns(
 
     _record_best(0.0, force=True)
 
-    while iters < config.max_iters and (time.time() - start) < config.time_limit_sec:
+    time_limited = config.time_limit_sec > 0
+    while (
+        iters < config.max_iters
+        and (
+            not time_limited
+            or (time.time() - start) < config.time_limit_sec
+        )
+    ):
         iters += 1
         op_name = sample_destroy_operator(
             config.destroy_operators, rng, config.destroy_operator_weights or None

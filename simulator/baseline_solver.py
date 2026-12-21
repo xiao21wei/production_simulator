@@ -162,6 +162,7 @@ def solve_baseline(
         environment["MKL_NUM_THREADS"] = "1"
         environment["OPENBLAS_NUM_THREADS"] = "1"
         environment["NUMEXPR_NUM_THREADS"] = "1"
+        environment["PYTHONHASHSEED"] = str(seed)
         import subprocess
         started_at = time.monotonic()
         try:

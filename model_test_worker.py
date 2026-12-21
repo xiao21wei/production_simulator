@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import sys
 import warnings
 
@@ -41,6 +42,24 @@ PYTHON_MODEL_METHODS = {
 }
 
 
+def seed_random_generators(method, seed):
+    """Seed every random generator used by a comparison method."""
+    seed = int(seed)
+    random.seed(seed)
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        np.random.seed(seed)
+    if method == "drl":
+        import torch
+
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+
+
 def build_engine(method):
     if method == "drl":
         return DRLDeploymentEngine({})
@@ -57,6 +76,10 @@ def main():
     request = payload.get("request")
     if not isinstance(request, dict):
         raise ValueError("request must be an object")
+    seed_random_generators(
+        method,
+        request.get("seed", 0),
+    )
     if method == "drl":
         import torch
 

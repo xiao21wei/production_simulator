@@ -15,7 +15,7 @@ sys.path.insert(0, str(CODE_ROOT))
 
 DEFAULT_GA_ARGS = {
     "pop_size": 100,
-    "max_generations": 1000,
+    "max_generations": 200,
     "mutation_rate": 0.7,
     "crossover_rate": 0.6,
     "num_selected": 70,
@@ -23,6 +23,7 @@ DEFAULT_GA_ARGS = {
     "tournament_size": 5,
     "patience": 3,
 }
+DEFAULT_GA_GENERATIONS_PER_MINUTE = 200
 
 
 def _as_float(value):
@@ -68,6 +69,19 @@ class HCPGASolver:
         effective_ga_args = dict(DEFAULT_GA_ARGS)
         if ga_args:
             effective_ga_args.update(ga_args)
+        if not ga_args or "max_generations" not in ga_args:
+            effective_ga_args["max_generations"] = max(
+                1,
+                round(
+                    DEFAULT_GA_GENERATIONS_PER_MINUTE
+                    * float(
+                        self.time_budget
+                        if time_budget is None
+                        else time_budget
+                    )
+                    / 60.0
+                ),
+            )
 
         solver = HCPGA(
             instance=instance,

@@ -30,9 +30,21 @@ class Limiter(cp_model.CpSolverSolutionCallback):
 class CPSATC:
     """CP-SAT solver with solution collection for JSP/FJSP."""
 
-    def __init__(self, instance, time_limit):
+    def __init__(
+        self,
+        instance,
+        time_limit,
+        seed=42,
+        deterministic_time_limit=None,
+    ):
         self.instance = instance
         self.time_limit = time_limit
+        self.seed = int(seed)
+        self.deterministic_time_limit = (
+            float(time_limit)
+            if deterministic_time_limit is None
+            else float(deterministic_time_limit)
+        )
         self.model = cp_model.CpModel()
         self.solver = cp_model.CpSolver()
         self.status = None
@@ -40,6 +52,20 @@ class CPSATC:
         self._ends = {}
         self._selection = {}
         self._start_var_list = []
+        self._configure_deterministic_solver()
+
+    def _configure_deterministic_solver(self):
+        """Keep the CP-SAT search and stopping rule reproducible."""
+        parameters = self.solver.parameters
+        parameters.random_seed = self.seed
+        parameters.num_search_workers = 1
+        parameters.randomize_search = False
+        parameters.random_branches_ratio = 0.0
+        parameters.random_polarity_ratio = 0.0
+        parameters.permute_variable_randomly = False
+        parameters.search_random_variable_pool_size = 0
+        parameters.clear_max_time_in_seconds()
+        parameters.max_deterministic_time = self.deterministic_time_limit
 
     def _build_model(self):
         horizon = 0
@@ -130,7 +156,6 @@ class CPSATC:
         makespan = self._build_model()
 
         solver = self.solver
-        solver.parameters.max_time_in_seconds = self.time_limit
         limiter = Limiter(self._start_var_list, self._selection)
         status = solver.Solve(self.model, limiter)
         self.status = status
@@ -149,8 +174,21 @@ class CPSATC:
                 if presence is None or solver.Value(presence):
                     final_machines[key] = (machine, duration)
                     break
-        schedule = self._schedule_from_snapshot(
+        final_schedule = self._schedule_from_snapshot(
             [solver.Value(v) for v in self._start_var_list], final_machines)
+        schedules.append(final_schedule)
+        schedules = sorted(
+            {
+                schedule_signature(candidate): candidate
+                for candidate in schedules
+                if candidate
+            }.values(),
+            key=lambda candidate: (
+                schedule_makespan(candidate),
+                schedule_signature(candidate),
+            ),
+        )
+        schedule = canonical_schedule(schedules)
         makespan_value = solver.Value(makespan)
         cp_time = time.time() - start_time_t
 

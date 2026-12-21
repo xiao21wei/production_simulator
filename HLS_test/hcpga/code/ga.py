@@ -212,7 +212,17 @@ class GA():
         best = min(population, key=lambda l: l.fitness)
         schedule, makespan = self.decoder(best.candidate, args)
         if self.validate_schedule(schedule):
-            if makespan < self.best_makespan:
+            if (
+                makespan < self.best_makespan
+                or (
+                    makespan == self.best_makespan
+                    and (
+                        self.best_schedule is None
+                        or schedule_signature(schedule)
+                        < schedule_signature(self.best_schedule)
+                    )
+                )
+            ):
                 self.best_makespan = makespan
                 self.best_schedule = schedule
 
@@ -226,7 +236,7 @@ class GA():
 
         ga = ec.GA(random=self.prng)
         ga.observer = self.observer
-        ga.terminator = self.time_and_patient_terminator
+        ga.terminator = self.generation_terminator
         ga.replacer = ec.replacers.generational_replacement
         ga.variator = [self.multi_custom_crossover, self.custom_mutation]
         ga.selector = ec.selectors.tournament_selection
@@ -247,7 +257,7 @@ class GA():
             crossover_rate=args['crossover_rate'],
             num_selected=args['num_selected'],
             initial_population=initial_population,
-            max_time=self.max_time,
+            max_time=float('inf'),
             start_time=time.time(),
             num_elites=args['num_elites'],
             tournament_size=args['tournament_size'],
@@ -372,12 +382,12 @@ class GA():
             remaining -= length
         return self.instance.num_jobs - 1, self.lengths_jobs[-1] - 1
 
-    def time_and_patient_terminator(self, population, num_generations, num_evaluations, args):
-        time_elapsed = time.time() - args['start_time']
-        if time_elapsed >= args['max_time']:
-            return True
-
-        if len(self.history_best) >= args['patience']:
-            if all(i == self.history_best[-1] for i in self.history_best[-args['patience']:]):
-                return True
-        return False
+    def generation_terminator(
+        self,
+        population,
+        num_generations,
+        num_evaluations,
+        args,
+    ):
+        """Stop only at the configured generation count."""
+        return num_generations >= int(args['max_generations'])

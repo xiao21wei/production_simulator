@@ -166,9 +166,13 @@ class DRLLNSSolverTest(unittest.TestCase):
             captured["runner_config"]["total_time_limit_sec"],
             60,
         )
-        self.assertNotIn(
-            "time_limit_sec",
-            captured["runner_config"]["lns_paras"],
+        self.assertEqual(
+            captured["runner_config"]["lns_paras"]["time_limit_sec"],
+            0,
+        )
+        self.assertEqual(
+            captured["options"]["env"]["PYTHONHASHSEED"],
+            "7",
         )
         self.assertEqual(
             len(captured["add_text"].splitlines()),

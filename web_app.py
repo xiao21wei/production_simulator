@@ -3,6 +3,7 @@ import copy
 import csv
 import json
 import mimetypes
+import os
 import random
 import re
 import socket
@@ -54,10 +55,12 @@ from simulator.kg_client import (
 )
 from simulator.management_efficiency import (
     DEFAULT_BRANDIMARTE_INSTANCES,
+    default_comparison_config,
+)
+from simulator.management_efficiency_feat_1c66547 import (
     ManagementEfficiencyRunner,
     _is_valid_completed_comparison,
     aggregate_comparison_results,
-    default_comparison_config,
 )
 from simulator.model_test_controller import ModelTestParallelController
 from simulator.dataset import (
@@ -95,14 +98,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 WEB_ROOT = PROJECT_ROOT / "web"
 KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
+HLS_MODEL_TEST_FIXED_SEED = 42
+LNS_MODEL_TEST_FIXED_SEED = 42
+LNS_MODEL_TEST_FIXED_ITERS = 4
+NSGA_MODEL_TEST_FIXED_ITERS = 4
+NCO_MODEL_TEST_NUM_CANDIDATES = 50
+
+
 MODEL_TEST_LNS_METHOD_SOURCES = {
     "lns": {
-        "solver_root": str(PROJECT_ROOT / "DRL-LNS-code"),
-        "config_path": str(
-            PROJECT_ROOT / "DRL-LNS-code" / "config_lns_benchmark.json"
-        ),
-    },
-    "drl": {
         "solver_root": str(PROJECT_ROOT / "DRL-LNS-code"),
         "config_path": str(
             PROJECT_ROOT / "DRL-LNS-code" / "config_lns_benchmark.json"
@@ -1466,6 +1470,7 @@ class SimulationManager:
         log_dir=None,
         kg_client=None,
         model_test_controller=None,
+        management_efficiency_controller=None,
         rescheduling_methods=None,
         long_failure_reoptimization_method=None,
     ):
@@ -1527,6 +1532,28 @@ class SimulationManager:
             )
             for field in RESCHEDULING_METHOD_FIELDS
         }
+        self.management_efficiency_profile = str(
+            config.get("management_efficiency", {}).get(
+                "compatibility_profile",
+                "feat_1c66547",
+            )
+        ).strip()
+        if self.management_efficiency_profile != "feat_1c66547":
+            raise ValueError(
+                "management_efficiency.compatibility_profile must be "
+                "'feat_1c66547'."
+            )
+        management_parallel_workers = int(
+            config.get("management_efficiency", {}).get(
+                "parallel_workers",
+                5,
+            )
+        )
+        if management_parallel_workers < 1:
+            raise ValueError(
+                "management_efficiency.parallel_workers must be "
+                "a positive integer."
+            )
         self.management_efficiency_runner = (
             ManagementEfficiencyRunner(self.config_path)
         )
@@ -1555,6 +1582,13 @@ class SimulationManager:
         }
         self.model_test_controller = (
             model_test_controller or ModelTestParallelController()
+        )
+        self.management_efficiency_controller = (
+            management_efficiency_controller
+            or ModelTestParallelController(
+                max_workers=management_parallel_workers,
+                max_parallel_limit=management_parallel_workers,
+            )
         )
         self.scheduler_factory = scheduler_factory
         self.hls_scheduler_factory = hls_scheduler_factory
@@ -2385,13 +2419,18 @@ class SimulationManager:
                 for key in NSGA_CONFIG_FIELDS
                 if key in options
             }
+            nsga_options.update(
+                {
+                    "time_limit_sec": 0,
+                    "max_iters": NSGA_MODEL_TEST_FIXED_ITERS,
+                }
+            )
             common_options = {
                 key: options[key]
                 for key in (
                     "solver_root",
                     "config_path",
                     "python_executable",
-                    "timeout",
                     "allow_first_feasible_overrun",
                 )
                 if key in options
@@ -2405,30 +2444,6 @@ class SimulationManager:
                 method=method,
                 **common_options,
                 **nsga_options,
-            )
-        if method == "drl":
-            baseline_options = {
-                key: options[key]
-                for key in (
-                    "solver_root",
-                    "config_path",
-                    "python_executable",
-                    "timeout",
-                    "allow_first_feasible_overrun",
-                    "num_samples",
-                    "seed",
-                    "model_path",
-                )
-                if key in options
-            }
-            baseline_options["delivery_cost_dir"] = (
-                MODEL_TEST_LNS_DELIVERY_COST_DIR
-            )
-            return self.test_baseline_model(
-                dataset_id=dataset_id,
-                process_id=process_id,
-                method=method,
-                **baseline_options,
             )
         if method == "nco":
             nco_options = {
@@ -2448,6 +2463,9 @@ class SimulationManager:
             nco_options["delivery_cost_dir"] = (
                 MODEL_TEST_LNS_DELIVERY_COST_DIR
             )
+            nco_options["num_candidates"] = (
+                NCO_MODEL_TEST_NUM_CANDIDATES
+            )
             return self.test_nco_model(
                 dataset_id=dataset_id,
                 process_id=process_id,
@@ -2459,13 +2477,14 @@ class SimulationManager:
                 for key in DRL_LNS_CONFIG_FIELDS
                 if key in options
             }
+            lns_options["max_iters"] = LNS_MODEL_TEST_FIXED_ITERS
             return self.test_lns_model(
                 dataset_id=dataset_id,
                 process_id=process_id,
                 **lns_options,
             )
         raise ValueError(
-            "method must be one of: lns, drl, nco, "
+            "method must be one of: lns, nco, "
             "nsga2, nsga3."
         )
 
@@ -2574,6 +2593,10 @@ class SimulationManager:
             900.0,
             float(request.get("total_time_seconds", 60)) * 5.0 + 300.0,
         )
+        environment = os.environ.copy()
+        environment["PYTHONHASHSEED"] = str(
+            int(request.get("seed", 0))
+        )
         completed = subprocess.run(
             [
                 sys.executable,
@@ -2590,6 +2613,7 @@ class SimulationManager:
             text=True,
             timeout=timeout_seconds,
             cwd=str(PROJECT_ROOT),
+            env=environment,
         )
         try:
             payload = json.loads(completed.stdout)
@@ -2634,11 +2658,76 @@ class SimulationManager:
 
     @staticmethod
     def _model_test_task_key(task):
+        options = task.get("options")
+        seed = options.get("seed") if isinstance(options, dict) else None
         return (
             str(task.get("dataset_id")),
             str(task.get("method") or "").strip().lower(),
             int(task.get("process_id", 1)),
+            str(seed if seed is not None else ""),
         )
+
+    def _load_manifest_model_test_results(self, suite, tasks):
+        """Load matching chart results from manifest-described history."""
+        requested = {
+            self._model_test_task_key(task)
+            for task in tasks
+        }
+        if not requested:
+            return {}
+        cached = {}
+        for history in self.list_model_test_histories(suite):
+            try:
+                payload = self.load_model_test_history(
+                    history["history_id"]
+                )
+            except (OSError, ValueError):
+                continue
+            for item in payload.get("results", []):
+                if not isinstance(item, dict) or not item.get("success"):
+                    continue
+                result = item.get("result")
+                seed = (
+                    result.get("seed")
+                    if isinstance(result, dict)
+                    else None
+                )
+                base_task = {
+                    "dataset_id": item.get("dataset_id"),
+                    "method": item.get("method"),
+                    "process_id": item.get("process_id", 1),
+                }
+                if seed is None:
+                    matching_keys = [
+                        key
+                        for key in requested
+                        if key[:3]
+                        == self._model_test_task_key(
+                            {
+                                **base_task,
+                                "options": {},
+                            }
+                        )[:3]
+                    ]
+                else:
+                    matching_keys = [
+                        self._model_test_task_key(
+                            {
+                                **base_task,
+                                "options": {"seed": seed},
+                            }
+                        )
+                    ]
+                for key in matching_keys:
+                    if key not in requested:
+                        continue
+                    cached.setdefault(
+                        key,
+                        copy.deepcopy(item),
+                    )
+            if requested.issubset(cached):
+                break
+        return cached
 
     def _load_latest_model_test_results(self, suite, tasks):
         """Return successful results indexed by the suite's latest CSV."""
@@ -2652,19 +2741,18 @@ class SimulationManager:
             return {}
         latest_dir = Path(root) / "latest"
         csv_path = latest_dir / f"{suite}_latest.csv"
-        if not csv_path.is_file():
-            return {}
         requested = {
-            (
-                str(task.get("dataset_id")),
-                self._model_test_file_key(task.get("method")),
-                int(task.get("process_id", 1)),
-            )
+            self._model_test_task_key(task)
             for task in tasks
         }
         cached = {}
-        with csv_path.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
+        rows = []
+        if csv_path.is_file():
+            with csv_path.open(
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                rows = list(csv.DictReader(stream))
         for row in rows:
             success = str(row.get("success", "")).strip().lower() in {
                 "1",
@@ -2677,7 +2765,12 @@ class SimulationManager:
                 task_process_id = int(row.get("process_id") or 1)
             except (TypeError, ValueError):
                 task_process_id = 1
-            key = (dataset_id, method_key, task_process_id)
+            key = (
+                dataset_id,
+                method_key,
+                task_process_id,
+                str(row.get("seed") or ""),
+            )
             if not success or key not in requested:
                 continue
 
@@ -2725,6 +2818,11 @@ class SimulationManager:
                     "runs_completed": row.get("runs_completed"),
                 }
             cached[key] = full_result
+        for key, result in self._load_manifest_model_test_results(
+            suite,
+            tasks,
+        ).items():
+            cached[key] = result
         return cached
 
     def run_model_test_batch(self, suite, tasks, process_id=1):
@@ -2751,12 +2849,17 @@ class SimulationManager:
                 raise ValueError(
                     f"tasks[{index}].options must be an object."
                 )
+            options = dict(options)
+            if suite == "hls":
+                options["seed"] = HLS_MODEL_TEST_FIXED_SEED
+            elif suite == "lns":
+                options["seed"] = LNS_MODEL_TEST_FIXED_SEED
             normalized_tasks.append(
                 {
                     "dataset_id": str(dataset_id),
                     "method": str(method),
                     "process_id": int(task.get("process_id", process_id)),
-                    "options": dict(options),
+                    "options": options,
                 }
             )
 
@@ -2886,6 +2989,7 @@ class SimulationManager:
             "dataset_id",
             "method",
             "process_id",
+            "seed",
             "success",
             "error",
             "makespan",
@@ -2958,6 +3062,9 @@ class SimulationManager:
                         "process_id": int(
                             task_result.get("process_id")
                             or task.get("process_id", 1)
+                        ),
+                        "seed": (
+                            (task.get("options") or {}).get("seed")
                         ),
                         "success": bool(task_result.get("success")),
                         "error": task_result.get("error"),
@@ -3186,6 +3293,277 @@ class SimulationManager:
                 ),
             },
         )
+
+    def list_model_test_histories(self, suite=None):
+        """List manifest-described model-test history batches."""
+        root = getattr(self, "model_test_history_root", None)
+        if root is None:
+            return []
+        root = Path(root).resolve()
+        if not root.is_dir():
+            return []
+        requested_suite = (
+            str(suite).strip().lower()
+            if suite not in {None, ""}
+            else None
+        )
+        histories = []
+        for manifest_path in sorted(root.rglob("manifest.json")):
+            try:
+                manifest_path.resolve().relative_to(root)
+                manifest = json.loads(
+                    manifest_path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError):
+                continue
+            if not isinstance(manifest, dict):
+                continue
+            history_suite = str(
+                manifest.get("suite") or ""
+            ).strip().lower()
+            if requested_suite and history_suite != requested_suite:
+                continue
+            rounds = manifest.get("rounds")
+            if not isinstance(rounds, list):
+                rounds = []
+            histories.append(
+                {
+                    "history_id": str(
+                        manifest.get("history_id")
+                        or manifest_path.parent.name
+                    ),
+                    "suite": history_suite,
+                    "label": str(
+                        manifest.get("label")
+                        or manifest_path.parent.name
+                    ),
+                    "created_at": manifest.get("created_at"),
+                    "seed": manifest.get("seed"),
+                    "budget_seconds": manifest.get(
+                        "budget_seconds"
+                    ),
+                    "rounds": rounds,
+                    "instance_count": len(
+                        manifest.get("instances") or []
+                    ),
+                    "method_count": len(
+                        manifest.get("methods") or []
+                    ),
+                }
+            )
+        histories.sort(
+            key=lambda item: str(item.get("created_at") or ""),
+            reverse=True,
+        )
+        return histories
+
+    def load_model_test_history(self, history_id, round_number=None):
+        """Load one manifest-described CSV history for dashboard charts."""
+        root = getattr(self, "model_test_history_root", None)
+        if root is None:
+            raise FileNotFoundError("Model-test history root is not configured.")
+        root = Path(root).resolve()
+        selected = next(
+            (
+                history
+                for history in self.list_model_test_histories()
+                if history["history_id"] == str(history_id)
+            ),
+            None,
+        )
+        if selected is None:
+            raise FileNotFoundError(
+                f"Unknown model-test history: {history_id}"
+            )
+        manifest_path = None
+        for path in sorted(root.rglob("manifest.json")):
+            try:
+                candidate = json.loads(
+                    path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError):
+                continue
+            if not isinstance(candidate, dict):
+                continue
+            if (
+                str(
+                    candidate.get(
+                        "history_id",
+                        path.parent.name,
+                    )
+                )
+                == selected["history_id"]
+            ):
+                manifest_path = path
+                manifest = candidate
+                break
+        if manifest_path is None:
+            raise FileNotFoundError(
+                f"History manifest not found: {history_id}"
+            )
+        results_path = (
+            manifest_path.parent
+            / str(manifest.get("results_csv") or "results.csv")
+        ).resolve()
+        try:
+            results_path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("Invalid model-test history path.") from exc
+        if not results_path.is_file():
+            raise FileNotFoundError(
+                f"History results CSV not found: {results_path}"
+            )
+
+        available_rounds = selected.get("rounds") or []
+        selected_round = None
+        if round_number not in {None, ""}:
+            try:
+                selected_round = int(round_number)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("round must be an integer.") from exc
+            if selected_round not in available_rounds:
+                raise ValueError(
+                    f"Unknown history round: {selected_round}"
+                )
+
+        with results_path.open(
+            encoding="utf-8-sig",
+            newline="",
+        ) as stream:
+            source_rows = list(csv.DictReader(stream))
+        if selected_round is not None:
+            source_rows = [
+                row for row in source_rows
+                if str(row.get("round") or "") == str(selected_round)
+            ]
+
+        grouped = {}
+        for row in source_rows:
+            instance_id = (
+                row.get("instance")
+                or row.get("dataset_id")
+                or ""
+            )
+            method = row.get("method") or ""
+            if not instance_id or not method:
+                continue
+            grouped.setdefault(
+                (str(instance_id), str(method)),
+                [],
+            ).append(row)
+
+        results = []
+        for (instance_id, method), rows in sorted(grouped.items()):
+            row = rows[0]
+            makespan = None
+            energy = None
+            penalty = None
+            hypervolume = None
+            runtime_seconds = None
+            seed = None
+            for key, target in (
+                ("makespan", "makespan"),
+                ("energy", "energy"),
+                ("penalty", "penalty"),
+                ("hypervolume", "hypervolume"),
+            ):
+                try:
+                    value = float(row.get(key))
+                except (TypeError, ValueError):
+                    value = None
+                if target == "makespan":
+                    makespan = value
+                elif target == "energy":
+                    energy = value
+                elif target == "penalty":
+                    penalty = value
+                else:
+                    hypervolume = value
+            try:
+                runtime_seconds = float(row.get("runtime_seconds"))
+            except (TypeError, ValueError):
+                pass
+            try:
+                seed = int(row.get("seed"))
+            except (TypeError, ValueError):
+                pass
+            success = str(row.get("success", "")).strip().lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            makespan_values = {
+                value
+                for value in (item.get("makespan") for item in rows)
+                if value not in {None, ""}
+            }
+            schedule_hashes = {
+                value
+                for value in (item.get("schedule_hash") for item in rows)
+                if value not in {None, ""}
+            }
+            result = {
+                "method": method,
+                "instance_name": instance_id,
+                "seed": seed,
+                "objectives": {
+                    key: value
+                    for key, value in (
+                        ("makespan", makespan),
+                        ("energy", energy),
+                        ("penalty", penalty),
+                    )
+                    if value is not None
+                },
+                "hypervolume": hypervolume,
+                "runtime_seconds": runtime_seconds,
+                "schedule": [],
+                "history_schedule_hash": row.get("schedule_hash"),
+                "history_runs": len(rows),
+                "history_makespan_consistent": (
+                    len(makespan_values) <= 1
+                ),
+                "history_schedule_consistent": (
+                    len(schedule_hashes) <= 1
+                ),
+            }
+            results.append(
+                {
+                    "success": success,
+                    "dataset_id": instance_id,
+                    "method": method,
+                    "history_round": selected_round,
+                    "result": result,
+                    "error": row.get("error") or None,
+                }
+            )
+
+        completed_jobs = sum(item["success"] for item in results)
+        label = selected["label"]
+        if selected_round is not None:
+            label += f" · 第 {selected_round} 轮"
+        elif available_rounds:
+            label += " · 多轮代表结果"
+        return {
+            "success": bool(results),
+            "suite": selected["suite"],
+            "history": selected,
+            "label": label,
+            "round": selected_round,
+            "results": results,
+            "execution": {
+                "requested_jobs": len(results),
+                "completed_jobs": completed_jobs,
+                "failed_jobs": len(results) - completed_jobs,
+                "elapsed_seconds": round(
+                    sum(
+                        item["result"].get("runtime_seconds") or 0
+                        for item in results
+                    ),
+                    3,
+                ),
+            },
+        }
 
     @staticmethod
     def _write_management_efficiency_json(path, payload):
@@ -3698,7 +4076,12 @@ class SimulationManager:
             return result
 
         try:
-            results, execution = self.model_test_controller.run(
+            management_controller = getattr(
+                self,
+                "management_efficiency_controller",
+                self.model_test_controller,
+            )
+            results, execution = management_controller.run(
                 tasks,
                 run_instance,
             )
@@ -5923,6 +6306,50 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/model-test/history":
+            query = parse_qs(parsed.query)
+            suite = query.get("suite", [None])[0]
+            self._send_json(
+                {
+                    "success": True,
+                    "histories": (
+                        self.server.manager.list_model_test_histories(
+                            suite=suite
+                        )
+                    ),
+                }
+            )
+            return
+        if parsed.path.startswith("/api/model-test/history/"):
+            history_id = parsed.path.removeprefix(
+                "/api/model-test/history/"
+            ).strip("/")
+            query = parse_qs(parsed.query)
+            round_number = query.get("round", [None])[0]
+            try:
+                self._send_json(
+                    self.server.manager.load_model_test_history(
+                        history_id,
+                        round_number=round_number,
+                    )
+                )
+            except (TypeError, ValueError) as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=400,
+                )
+            except FileNotFoundError as exc:
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=404,
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=500,
+                )
+            return
         if parsed.path == "/api/state":
             after = int(parse_qs(parsed.query).get("after", ["0"])[0])
             self._send_json(self.server.manager.state.snapshot(after))
@@ -6757,29 +7184,6 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         **common_options,
                         **nsga_options,
                     )
-                elif method == "drl":
-                    baseline_options = {
-                        key: body[key]
-                        for key in (
-                            "dataset_id",
-                            "process_id",
-                            "solver_root",
-                            "config_path",
-                            "python_executable",
-                            "timeout",
-                            "num_samples",
-                            "seed",
-                            "model_path",
-                        )
-                        if key in body
-                    }
-                    baseline_options["delivery_cost_dir"] = (
-                        MODEL_TEST_LNS_DELIVERY_COST_DIR
-                    )
-                    result = self.server.manager.test_baseline_model(
-                        method=method,
-                        **baseline_options,
-                    )
                 elif method == "nco":
                     nco_options = {
                         key: body[key]
@@ -6802,7 +7206,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     result = self.server.manager.test_nco_model(
                         **nco_options,
                     )
-                else:
+                elif method_key == "lns":
                     options = {
                         key: body[key]
                         for key in DRL_LNS_CONFIG_FIELDS
@@ -6812,6 +7216,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         dataset_id=body.get("dataset_id"),
                         process_id=body.get("process_id", 1),
                         **options,
+                    )
+                else:
+                    raise ValueError(
+                        "method must be one of: lns, nco, "
+                        "nsga2, nsga3."
                     )
                 persist = getattr(
                     self.server.manager,

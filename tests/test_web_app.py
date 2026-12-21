@@ -32,6 +32,8 @@ from simulator.simulator import Simulator
 from system.schedule import PlannedOperation
 from web_app import (
     DashboardState,
+    HLS_MODEL_TEST_FIXED_SEED,
+    LNS_MODEL_TEST_FIXED_SEED,
     SimulationManager,
     LOCAL_INFERENCE_SPECS,
     MODEL_TEST_LNS_METHOD_SOURCES,
@@ -47,6 +49,69 @@ from web_app import (
 
 
 class WebAppTest(unittest.TestCase):
+    def test_hls_batch_forces_one_seed_for_every_comparison_method(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = SimulationManager(
+                config_path=DEFAULT_CONFIG_PATH,
+                speed=5,
+                realtime=False,
+                log_dir=temp_dir,
+            )
+            calls = []
+
+            def fake_hls_test(**kwargs):
+                calls.append(kwargs)
+                return {
+                    "success": True,
+                    "dataset_id": kwargs["dataset_id"],
+                    "method": kwargs["method"],
+                    "result": {"objectives": {"makespan": 100}},
+                }
+
+            manager.test_hls_model = fake_hls_test
+            manager._persist_model_test_batch = (
+                lambda *args, **kwargs: None
+            )
+            manager.model_test_controller = ModelTestParallelController(
+                max_workers=2
+            )
+            response = manager.run_model_test_batch(
+                "hls",
+                [
+                    {
+                        "dataset_id": manager.default_dataset_id,
+                        "method": "hls",
+                        "options": {
+                            "seed": 7,
+                            "total_time_seconds": 1,
+                        },
+                    },
+                    {
+                        "dataset_id": manager.default_dataset_id,
+                        "method": "nsga2",
+                        "options": {
+                            "seed": 42,
+                            "total_time_seconds": 1,
+                        },
+                    },
+                    {
+                        "dataset_id": manager.default_dataset_id,
+                        "method": "DRL",
+                        "options": {
+                            "seed": 99,
+                            "total_time_seconds": 1,
+                        },
+                    },
+                ],
+            )
+
+        self.assertTrue(response["success"])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(
+            {call["seed"] for call in calls},
+            {HLS_MODEL_TEST_FIXED_SEED},
+        )
+
     def test_lns_suite_waits_beyond_budget_for_first_feasible_result(self):
         manager = SimulationManager(
             config_path=DEFAULT_CONFIG_PATH,
@@ -75,11 +140,6 @@ class WebAppTest(unittest.TestCase):
             ),
             patch.object(
                 manager,
-                "test_baseline_model",
-                side_effect=fake_result("drl"),
-            ),
-            patch.object(
-                manager,
                 "test_nco_model",
                 side_effect=fake_result("nco"),
             ),
@@ -89,15 +149,15 @@ class WebAppTest(unittest.TestCase):
                 side_effect=fake_result("nsga"),
             ),
         ):
-            for method in ("lns", "drl", "nco", "nsga2", "nsga3"):
+            for method in ("lns", "nco", "nsga2", "nsga3"):
                 with self.subTest(method=method):
                     manager.test_lns_suite_model(
                         dataset_id=manager.default_dataset_id,
                         method=method,
-                        timeout=60,
+                        timeout=120,
                     )
 
-        for name in ("lns", "drl", "nco", "nsga2", "nsga3"):
+        for name in ("lns", "nco", "nsga2", "nsga3"):
             self.assertIs(
                 calls[name]["allow_first_feasible_overrun"],
                 True,
@@ -105,6 +165,18 @@ class WebAppTest(unittest.TestCase):
             expected = MODEL_TEST_LNS_METHOD_SOURCES[name]
             for key, value in expected.items():
                 self.assertEqual(calls[name][key], value)
+        self.assertEqual(calls["lns"]["max_iters"], 4)
+        self.assertEqual(calls["nco"]["num_candidates"], 50)
+        self.assertEqual(calls["nsga2"]["time_limit_sec"], 0)
+        self.assertEqual(calls["nsga2"]["max_iters"], 4)
+        self.assertEqual(calls["nsga3"]["time_limit_sec"], 0)
+        self.assertEqual(calls["nsga3"]["max_iters"], 4)
+        with self.assertRaises(ValueError):
+            manager.test_lns_suite_model(
+                dataset_id=manager.default_dataset_id,
+                method="drl",
+                timeout=120,
+            )
 
     def test_lns_model_test_defaults_follow_drl_lns_config(self):
         manager = SimulationManager(
@@ -899,7 +971,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="hls-test-tabu-length"', html)
         self.assertIn('id="lns-test-dataset-options"', html)
         self.assertIn('id="lns-test-method-options"', html)
-        self.assertIn('id="lns-test-num-samples"', html)
+        self.assertNotIn('id="lns-test-num-samples"', html)
         self.assertIn('id="lns-test-seed"', html)
         self.assertIn('id="lns-test-time"', html)
         self.assertIn('id="lns-test-max-iters"', html)
@@ -949,14 +1021,17 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="run-lns-model-test-button"', html)
         self.assertIn('id="run-construction-model-test-button"', html)
         self.assertIn('id="model-test-summary"', html)
+        self.assertNotIn('id="model-test-history-select"', html)
+        self.assertNotIn('id="model-test-history-round-select"', html)
+        self.assertNotIn('id="load-model-test-history-button"', html)
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261209-management-config",
+            "app.js?v=20261217-iac-combined-cost",
             html,
         )
         self.assertIn(
-            "styles.css?v=20261207-local-top5-results",
+            "styles.css?v=20261211-no-web-history",
             html,
         )
         self.assertIn("冲压异常检测", html)
@@ -991,6 +1066,11 @@ class WebAppTest(unittest.TestCase):
             'const LNS_TEST_METHOD_OPTIONS = [\n  ["lns", "LNS"],',
             javascript,
         )
+        lns_method_options = javascript.split(
+            "const LNS_TEST_METHOD_OPTIONS = [",
+            1,
+        )[1].split("];", 1)[0]
+        self.assertNotIn('["drl", "DRL"]', lns_method_options)
         self.assertIn(
             'const IAC_TEST_METHOD_OPTIONS = [\n'
             '  ["InfluenceAwareConstruct", "IAC"],',
@@ -1320,6 +1400,17 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("function modelTestMetricKeys", javascript)
         self.assertIn('keys.push("hypervolume")', javascript)
         self.assertIn('hypervolume: "HV"', javascript)
+        self.assertGreaterEqual(
+            javascript.count(
+                'combined_objective: "多目标综合成本"'
+            ),
+            3,
+        )
+        self.assertNotIn('combined_objective: "联合"', javascript)
+        self.assertNotIn(
+            'combined_objective: "联合优化目标"',
+            javascript,
+        )
         self.assertIn("Math.round(runtimeSeconds)", javascript)
         self.assertIn("橙黄色条为跨机运输", javascript)
         self.assertIn("transport_start_time", javascript)
@@ -1430,6 +1521,21 @@ class WebAppTest(unittest.TestCase):
             javascript,
         )
         self.assertIn('buttonLabel: "IAC 重调度"', javascript)
+        self.assertNotIn("refreshModelTestHistoryOptions", javascript)
+        self.assertNotIn("loadSelectedModelTestHistory", javascript)
+        self.assertNotIn("/api/model-test/history", javascript)
+        self.assertIn(
+            "function reoptimizationAnimationMethod(payload)",
+            javascript,
+        )
+        self.assertIn(
+            "${reoptimizationAnimationMethod(payload)} 重调度",
+            javascript,
+        )
+        self.assertNotIn(
+            'hudTitle.textContent = "IAC 重调度',
+            javascript,
+        )
         self.assertIn(
             'function constructionMethodDisplayName',
             javascript,
@@ -2583,13 +2689,14 @@ class WebAppTest(unittest.TestCase):
             speed=5,
             realtime=False,
         )
+        seeds = []
 
         def fake_task(suite, task):
+            seeds.append(task["options"]["seed"])
             run_index = int(task["run_index"])
-            offset = 2 if task["method"] == "drl" else 0
             objectives = {
-                "makespan": 100.0 - offset - run_index,
-                "energy": 200.0 + offset - run_index,
+                "makespan": 100.0 - run_index,
+                "energy": 200.0 + run_index,
                 "penalty": 300.0 - run_index,
             }
             return {
@@ -2631,7 +2738,7 @@ class WebAppTest(unittest.TestCase):
                 },
                 {
                     "dataset_id": manager.default_dataset_id,
-                    "method": "drl",
+                    "method": "nco",
                     "options": {"timeout": 5},
                 },
             ],
@@ -2642,6 +2749,10 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(response["requested_jobs"], 2)
         self.assertEqual(response["run_attempts"], 2)
         self.assertEqual(response["completed_runs"], 2)
+        self.assertEqual(
+            seeds,
+            [LNS_MODEL_TEST_FIXED_SEED] * 2,
+        )
         self.assertEqual(len(response["results"]), 2)
         for result in response["results"]:
             self.assertEqual(result["runs_requested"], 1)
@@ -3386,6 +3497,296 @@ class WebAppTest(unittest.TestCase):
                 "DRL test failure",
             )
 
+    def test_model_test_history_csv_is_loaded_for_charts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "model_test"
+            history_dir = root / "history_demo"
+            history_dir.mkdir(parents=True)
+            (history_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "history_id": "history_demo",
+                        "suite": "hls",
+                        "label": "演示历史测试",
+                        "created_at": "2026-12-11",
+                        "seed": 42,
+                        "budget_seconds": 60,
+                        "rounds": [1, 2],
+                        "results_csv": "all_runs.csv",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (history_dir / "all_runs.csv").open(
+                "w",
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                writer = csv.DictWriter(
+                    stream,
+                    fieldnames=[
+                        "round",
+                        "instance",
+                        "method",
+                        "success",
+                        "makespan",
+                        "seed",
+                        "schedule_hash",
+                        "runtime_seconds",
+                        "error",
+                    ],
+                )
+                writer.writeheader()
+                for round_index in (1, 2):
+                    for method, makespan in (
+                        ("hls", 40),
+                        ("drl", 42),
+                    ):
+                        writer.writerow(
+                            {
+                                "round": round_index,
+                                "instance": "AMJS.T2.001",
+                                "method": method,
+                                "success": True,
+                                "makespan": makespan,
+                                "seed": 42,
+                                "schedule_hash": f"{method}-hash",
+                                "runtime_seconds": 1.0,
+                                "error": "",
+                            }
+                        )
+
+            manager = object.__new__(SimulationManager)
+            manager.model_test_history_root = root
+            histories = manager.list_model_test_histories("hls")
+            self.assertEqual(len(histories), 1)
+            self.assertEqual(
+                histories[0]["history_id"],
+                "history_demo",
+            )
+
+            aggregate = manager.load_model_test_history("history_demo")
+            self.assertEqual(len(aggregate["results"]), 2)
+            self.assertEqual(
+                aggregate["execution"]["requested_jobs"],
+                2,
+            )
+            by_method = {
+                item["method"]: item
+                for item in aggregate["results"]
+            }
+            self.assertEqual(
+                by_method["hls"]["result"]["objectives"]["makespan"],
+                40.0,
+            )
+            self.assertEqual(
+                by_method["hls"]["result"]["history_runs"],
+                2,
+            )
+            self.assertTrue(
+                by_method["hls"]["result"][
+                    "history_schedule_consistent"
+                ]
+            )
+
+            first_round = manager.load_model_test_history(
+                "history_demo",
+                round_number=1,
+            )
+            self.assertEqual(first_round["round"], 1)
+            self.assertEqual(len(first_round["results"]), 2)
+
+    def test_model_test_batch_reuses_manifest_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = SimulationManager(
+                config_path=DEFAULT_CONFIG_PATH,
+                speed=5,
+                realtime=False,
+                log_dir=temp_dir,
+            )
+            history_dir = (
+                Path(temp_dir)
+                / "model_test"
+                / "history"
+                / "hls"
+            )
+            history_dir.mkdir(parents=True)
+            (history_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "history_id": "hls_history_test",
+                        "suite": "hls",
+                        "label": "HLS 测试历史",
+                        "rounds": [],
+                        "results_csv": "hls_history.csv",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (history_dir / "hls_history.csv").open(
+                "w",
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                writer = csv.DictWriter(
+                    stream,
+                    fieldnames=[
+                        "round",
+                        "instance",
+                        "method",
+                        "success",
+                        "makespan",
+                        "seed",
+                        "schedule_hash",
+                        "runtime_seconds",
+                        "error",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "round": 1,
+                        "instance": manager.default_dataset_id,
+                        "method": "hls",
+                        "success": True,
+                        "makespan": 123,
+                        "seed": HLS_MODEL_TEST_FIXED_SEED,
+                        "schedule_hash": "history-schedule",
+                        "runtime_seconds": 60,
+                        "error": "",
+                    }
+                )
+
+            calls = []
+
+            def fake_run(suite, task):
+                calls.append((suite, task))
+                raise AssertionError("history result should be reused")
+
+            manager._run_model_test_batch_task = fake_run
+            manager._persist_model_test_batch = (
+                lambda *args, **kwargs: None
+            )
+            response = manager.run_model_test_batch(
+                "hls",
+                [
+                    {
+                        "dataset_id": manager.default_dataset_id,
+                        "method": "hls",
+                        "options": {"seed": 7},
+                    }
+                ],
+            )
+
+        self.assertEqual(calls, [])
+        self.assertEqual(response["executed_jobs"], 0)
+        self.assertEqual(response["reused_jobs"], 1)
+        self.assertEqual(
+            response["results"][0]["result"]["objectives"]["makespan"],
+            123.0,
+        )
+
+    def test_model_test_history_http_endpoints(self):
+        class FakeManager:
+            state = SimpleNamespace()
+
+            def list_model_test_histories(self, suite=None):
+                return [
+                    {
+                        "history_id": "history_demo",
+                        "suite": suite,
+                        "label": "演示历史测试",
+                        "rounds": [1, 2],
+                    }
+                ]
+
+            def load_model_test_history(
+                self,
+                history_id,
+                round_number=None,
+            ):
+                return {
+                    "success": True,
+                    "history_id": history_id,
+                    "round": round_number,
+                    "results": [{"success": True, "method": "hls"}],
+                }
+
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            FakeManager(),
+        )
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(
+                f"{base}/api/model-test/history?suite=hls",
+                timeout=5,
+            ) as response:
+                histories = json.loads(
+                    response.read().decode("utf-8")
+                )
+            with urllib.request.urlopen(
+                (
+                    f"{base}/api/model-test/history/"
+                    "history_demo?round=1"
+                ),
+                timeout=5,
+            ) as response:
+                loaded = json.loads(
+                    response.read().decode("utf-8")
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertTrue(histories["success"])
+        self.assertEqual(
+            histories["histories"][0]["history_id"],
+            "history_demo",
+        )
+        self.assertTrue(loaded["success"])
+        self.assertEqual(loaded["round"], "1")
+
+    def test_lns_model_test_http_endpoint_rejects_drl(self):
+        manager = SimpleNamespace(state=SimpleNamespace())
+        server, thread = create_dashboard_server(
+            "127.0.0.1",
+            0,
+            manager,
+        )
+        try:
+            request = urllib.request.Request(
+                (
+                    "http://127.0.0.1:"
+                    f"{server.server_address[1]}/api/model-test/lns"
+                ),
+                data=json.dumps(
+                    {
+                        "dataset_id": "demo",
+                        "method": "drl",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=5)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(caught.exception.code, 400)
+        payload = json.loads(
+            caught.exception.read().decode("utf-8")
+        )
+        self.assertIn(
+            "method must be one of: lns, nco, nsga2, nsga3",
+            payload["error"],
+        )
+
     def test_lns_model_test_http_endpoint(self):
         calls = []
 
@@ -3444,6 +3845,12 @@ class WebAppTest(unittest.TestCase):
             [{
                 "dataset_id": "demo",
                 "process_id": 1,
+                "solver_root": (
+                    MODEL_TEST_LNS_METHOD_SOURCES["lns"]["solver_root"]
+                ),
+                "config_path": (
+                    MODEL_TEST_LNS_METHOD_SOURCES["lns"]["config_path"]
+                ),
                 "num_samples": 2,
                 "seed": 42,
                 "timeout": 60,

@@ -87,7 +87,19 @@ class ModelTestResourceProfile:
 
 def detect_resource_profile(
     requested_workers: int | None = None,
+    max_parallel_limit: int = DEFAULT_MAX_PARALLEL,
 ) -> ModelTestResourceProfile:
+    if isinstance(max_parallel_limit, bool):
+        raise ValueError("max parallel limit must be a positive integer")
+    try:
+        max_parallel_limit = int(max_parallel_limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "max parallel limit must be a positive integer"
+        ) from exc
+    if max_parallel_limit < 1:
+        raise ValueError("max parallel limit must be a positive integer")
+
     cpu_count = _available_cpu_count()
     memory_gb = _available_memory_gb()
     gpu_count = _gpu_count()
@@ -108,7 +120,7 @@ def detect_resource_profile(
     )
     derived_workers = max(
         1,
-        min(DEFAULT_MAX_PARALLEL, cpu_slots, memory_slots),
+        min(max_parallel_limit, cpu_slots, memory_slots),
     )
 
     override = requested_workers
@@ -129,7 +141,7 @@ def detect_resource_profile(
             ) from exc
         if workers < 1:
             raise ValueError("parallel workers must be a positive integer")
-        workers = min(workers, DEFAULT_MAX_PARALLEL)
+        workers = min(workers, max_parallel_limit)
 
     return ModelTestResourceProfile(
         cpu_count=cpu_count,
@@ -145,8 +157,13 @@ def detect_resource_profile(
 class ModelTestParallelController:
     """Execute independent experiment jobs with a shared bounded pool."""
 
-    def __init__(self, max_workers: int | None = None) -> None:
+    def __init__(
+        self,
+        max_workers: int | None = None,
+        max_parallel_limit: int = DEFAULT_MAX_PARALLEL,
+    ) -> None:
         self._requested_workers = max_workers
+        self._max_parallel_limit = max_parallel_limit
         self._profile: ModelTestResourceProfile | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._lock = threading.RLock()
@@ -155,7 +172,8 @@ class ModelTestParallelController:
         with self._lock:
             if self._profile is None:
                 self._profile = detect_resource_profile(
-                    self._requested_workers
+                    self._requested_workers,
+                    self._max_parallel_limit,
                 )
             return self._profile
 

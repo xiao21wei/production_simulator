@@ -446,7 +446,7 @@ def solve_drl_lns(
     parsed_lns_options = _normalize_lns_options(lns_options)
     configured_lns_options = dict(runner_config.get("lns_paras", {}))
     configured_lns_options.update(parsed_lns_options)
-    configured_lns_options.pop("time_limit_sec", None)
+    configured_lns_options["time_limit_sec"] = 0
     if timeout is None:
         timeout = float(
             runner_config.get("total_time_limit_sec", 60.0)
@@ -536,6 +536,7 @@ def solve_drl_lns(
         environment.setdefault("OMP_NUM_THREADS", "1")
         environment.setdefault("MKL_NUM_THREADS", "1")
         environment.setdefault("OPENBLAS_NUM_THREADS", "1")
+        environment["PYTHONHASHSEED"] = str(seed)
         solver_started_at = time.monotonic()
         solution_path = (
             output_dir
