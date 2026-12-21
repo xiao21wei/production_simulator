@@ -554,8 +554,8 @@ def aggregate_comparison_results(
     )
     dataset_metrics = []
     for result in results:
-        manual = result.get("manual") or {}
-        closed = result.get("closed_loop") or {}
+        manual = result.get("manual") if isinstance(result.get("manual"), dict) else {}
+        closed = result.get("closed_loop") if isinstance(result.get("closed_loop"), dict) else {}
         track = result.get("eval_track_summary") or {}
         stored = result.get("dual_metrics") or {}
         ledger = result.get("anomaly_ledger") or []
@@ -1480,6 +1480,8 @@ class ManagementEfficiencyRunner:
         apply_time = float(detected_at) + delay_sim
         if not math.isfinite(apply_time):
             raise ValueError(f"Non-finite apply_time: {apply_time!r}")
+        command_payload = dict(payload or {})
+        prepared_plan = command_payload.pop("prepared_plan", None)
         cmd_event = ClosedLoopCommandApplyEvent(
             simulator.newEventId(),
             apply_time,
@@ -1489,11 +1491,13 @@ class ManagementEfficiencyRunner:
             target_task_keys=list(target_task_keys or []),
             disposal_method=disposal_method,
             payload={
-                **dict(payload or {}),
+                **command_payload,
+                "pre_solved": prepared_plan is not None,
                 "detected_at": float(detected_at),
                 "measured_inference_ms": float(measured_inference_ms),
                 "kg_ms": float(kg_ms),
                 "solver_ms": float(solver_ms),
+                "wall_ms": wall_ms,
                 "delay_sim": delay_sim,
             },
         )
@@ -1506,10 +1510,122 @@ class ManagementEfficiencyRunner:
             "machine_id": int(machine_id),
             "scheduled_apply_time": apply_time,
             "action_type": str(action_type),
+            "prepared_plan": prepared_plan,
+            "wall_ms": wall_ms,
         }
         simulator.addEvent(cmd_event)
         simulator.updateEventQueue()
         return cmd_event
+
+    def _prepare_closed_loop_plan(self, manager, method, method_config, now):
+        """Compute assignments without publishing them to the live simulator."""
+        simulator = manager.simulator
+        normalized = str(method).strip().upper()
+        if normalized in {"HLS", "LNS"}:
+            if normalized == "HLS" and not callable(getattr(manager, "_get_hls_scheduler", None)):
+                return None
+            return self._apply_merged_schedule(
+                manager, normalized, int(method_config.get("seed", simulator.seed)), [],
+                phase="anomaly", method_config=method_config, prepare_only=True,
+                planning_time=now,
+            )
+        if not hasattr(manager, "selected_source") and callable(getattr(manager, "reoptimize_command", None)):
+            return None
+        preferred = dict(simulator.preferred_start_times)
+        try:
+            if normalized == "GREEDY":
+                assignments = simulator._greedyUnfinishedAssignments()
+                times = {}
+            else:
+                assignments = {}
+                process_ids = sorted({task.stage_id for job in simulator.jobs for task in job.tasks})
+                for process_id in process_ids:
+                    assignments.update(self._compute_initial_process_assignments(
+                        manager, method, method_config, process_id))
+                times = {key: now + value for key, value in simulator.preferred_start_times.items()
+                         if key in assignments}
+            return {
+                "success": True, "assignments": assignments, "preferred_start_times": times,
+                "prepared_at": now, "method": str(method), "config": dict(method_config),
+                "original_assignments": {
+                    key: simulator.jobs[key[0]].tasks[key[1]].assigned_machine for key in assignments
+                }, "objectives": {},
+            }
+        finally:
+            simulator.preferred_start_times.clear()
+            simulator.preferred_start_times.update(preferred)
+
+    def _apply_prepared_closed_loop_plan(self, manager, plan, now):
+        if plan.get("success") is not True:
+            raise RuntimeError(plan.get("error") or "pre_solve_failed")
+        if plan.get("applied") is True:
+            return {**plan["receipt"], "reused": True}
+        simulator = manager.simulator
+        assignments = {}
+        locked_keys = set()
+        unavailable = {m.machine_id for m in simulator.machines
+                       if m.machine_status in {"failed", "repairing"}}
+        for key, machine_id in plan["assignments"].items():
+            task = simulator.jobs[key[0]].tasks[key[1]]
+            if task.status not in {"pending", "scheduled", "blocked"} or simulator._isDeferredTask(key):
+                continue
+            # Do not overwrite work transferred by another command during solver latency.
+            if task.assigned_machine != plan["original_assignments"].get(key):
+                if task.assigned_machine in task.eligible_machines:
+                    assignments[key] = task.assigned_machine
+                    locked_keys.add(key)
+                continue
+            transport_locked = (
+                not task.transport_completed and task.transport_start is not None
+                and task.transport_start <= now + 1e-9
+                and task.transport_end is not None and task.transport_end > now + 1e-9
+            )
+            if transport_locked:
+                locked_keys.add(key)
+            assignments[key] = task.assigned_machine if transport_locked else machine_id
+            if assignments[key] in unavailable:
+                candidates = [m for m in task.eligible_machines if m not in unavailable]
+                if candidates and not transport_locked:
+                    assignments[key] = min(candidates, key=lambda m: (task.processing_times[m], m))
+        for key, machine_id in simulator._greedyUnfinishedAssignments().items():
+            assignments.setdefault(key, machine_id)
+        if not assignments:
+            raise RuntimeError("no_eligible_tasks_after_revalidation")
+        preferences = dict(simulator.preferred_start_times)
+        machine_preferences = dict(simulator.preferred_machine_assignments)
+        readiness = [(task, task.ready_not_before) for job in simulator.jobs for task in job.tasks]
+        try:
+            for key, machine_id in assignments.items():
+                task = simulator.jobs[key[0]].tasks[key[1]]
+                if task.assigned_machine in unavailable and machine_id not in unavailable:
+                    task.ready_not_before = None
+            for key in assignments:
+                if key not in locked_keys:
+                    simulator.preferred_start_times.pop(key, None)
+            simulator.preferred_start_times.update({
+                key: value + max(0.0, now - plan["prepared_at"])
+                for key, value in plan.get("preferred_start_times", {}).items()
+                if key in assignments and key not in locked_keys
+            })
+            simulator.preferred_machine_assignments.update(assignments)
+            result = self._apply_all_process_assignments(
+                manager, assignments, current_time=now, clamp_new_transport_to_now=True,
+                preserve_unavailable_assignments=True,
+                respect_ready_not_before=True,
+            )
+        except Exception:
+            simulator.preferred_start_times.clear()
+            simulator.preferred_start_times.update(preferences)
+            simulator.preferred_machine_assignments.clear()
+            simulator.preferred_machine_assignments.update(machine_preferences)
+            for task, ready in readiness:
+                task.ready_not_before = ready
+            raise
+        receipt = {"success": True, "assignment_count": len(assignments), **result}
+        plan["applied"] = True
+        plan["applied_assignments"] = dict(assignments)
+        plan["receipt"] = receipt
+        return dict(receipt)
 
     def _bind_l2_handlers(self, manager, simulator, config, mode, state, manual_workflow):
         records = state.setdefault("anomaly_records", {})
@@ -1537,6 +1653,34 @@ class ManagementEfficiencyRunner:
                 rec.end_to_end_success = rec.outcome == "tp" and rec.execution_accepted is True
 
         simulator.machine_recovery_observer = on_recovery
+        # The comparison's merged solver has one global four-process scope.
+        detection_batches = {}
+
+        def flush_detection_batch(event):
+            now = float(event.timestamp)
+            if any(isinstance(queued, AnomalyDetectedEvent) and queued.id != event.id
+                   and float(queued.timestamp) == now for queued in simulator.event_queue):
+                return
+            commands = detection_batches.pop(now, [])
+            if not commands:
+                return
+            method = getattr(manager, "long_failure_reoptimization_method", "Greedy")
+            helper = getattr(manager, "_reoptimization_request_for_method", None)
+            method_name, options = helper(method, seed=seed) if callable(helper) else (method, {})
+            started = time.perf_counter()
+            try:
+                plan = self._prepare_closed_loop_plan(manager, method_name, dict(options), now)
+            except Exception as exc:
+                plan = {"success": False, "error": str(exc)}
+            solver_ms = (time.perf_counter() - started) * 1000.0 if plan is not None else 0.0
+            for command in commands:
+                command["solver_ms"] = solver_ms
+                command["payload"]["prepared_plan"] = plan
+                rec = records.get(record_key(command["machine_id"], command["source_anomaly_id"]))
+                if rec is not None:
+                    rec.solver_ms = solver_ms
+                    rec.t_plan = now
+                self._schedule_closed_loop_command_apply(simulator=simulator, **command)
 
         def on_physical(event):
             source_id = event.source_anomaly_id or f"phys_{event.id}"
@@ -1592,7 +1736,7 @@ class ManagementEfficiencyRunner:
             )
             return bool(result.get("accepted"))
 
-        def on_detected(event):
+        def process_detection(event):
             now = float(event.timestamp)
             source_id = event.source_anomaly_id or f"det_{event.id}"
             key = record_key(event.machine_id, source_id)
@@ -1758,9 +1902,8 @@ class ManagementEfficiencyRunner:
 
             # Rebuild queue strictly via _recalculate_unfinished_times (V3.2-P1-1).
             ordered_released = list(ack.get("ordered_released_keys") or [])
-            solver_ms = float(event.payload.get("solver_ms", 0.0) or 0.0)
+            solver_ms = 0.0
             if ordered_released or ack.get("disposal_method") in {"wait", "migrate", "reoptimize"}:
-                solver_started = time.perf_counter()
                 self._recalculate_unfinished_times(
                     manager,
                     current_time=now,
@@ -1773,8 +1916,6 @@ class ManagementEfficiencyRunner:
                     ],
                     ordered_released_keys=ordered_released,
                 )
-                if manual_workflow is None and solver_ms <= 0.0:
-                    solver_ms = (time.perf_counter() - solver_started) * 1000.0
 
             if manual_workflow is not None:
                 ack_info = {
@@ -1814,9 +1955,8 @@ class ManagementEfficiencyRunner:
                     rec.measured_inference_ms = inf_ms
                     rec.kg_ms = kg_ms
                     rec.solver_ms = solver_ms
-                    rec.t_plan = float(simulator.curr_time)
-                self._schedule_closed_loop_command_apply(
-                    simulator=simulator,
+                    rec.t_plan = now
+                command = dict(
                     source_anomaly_id=source_id,
                     machine_id=int(event.machine_id),
                     action_type=str(ack.get("disposal_method") or "wait"),
@@ -1833,7 +1973,18 @@ class ManagementEfficiencyRunner:
                         "ordered_released_keys": ordered_released,
                     },
                 )
+                if command["action_type"] in {"migrate", "reoptimize", "long_failure_reoptimize"}:
+                    detection_batches.setdefault(now, []).append(command)
+                else:
+                    self._schedule_closed_loop_command_apply(simulator=simulator, **command)
             return True
+
+        def on_detected(event):
+            try:
+                return process_detection(event)
+            finally:
+                if manual_workflow is None:
+                    flush_detection_batch(event)
 
         def apply_closed_loop(event):
             now = float(event.timestamp)
@@ -1862,6 +2013,14 @@ class ManagementEfficiencyRunner:
                 return False
 
             disposal = str(event.disposal_method or event.action_type or "wait")
+            prepared_plan = None
+            for lock_key in (source_id, (int(event.machine_id), source_id)):
+                entry = simulator.pending_closed_loop_commands.get(lock_key)
+                if entry is not None and entry.get("machine_id", event.machine_id) == event.machine_id:
+                    prepared_plan = entry.get("prepared_plan")
+                    break
+            if event.payload.get("pre_solved") is True and prepared_plan is None:
+                raise RuntimeError("missing_pre_solved_plan")
             # Branch 3: L3/L4 only — check if any target tasks remain eligible.
             if disposal in {"migrate", "reoptimize", "long_failure_reoptimize"}:
                 eligible_keys = []
@@ -1873,9 +2032,17 @@ class ManagementEfficiencyRunner:
                     if job.is_canceled or not (0 <= o_id < len(job.tasks)):
                         continue
                     task = job.tasks[o_id]
-                    if task.status in {"pending", "scheduled"} and task.assigned_machine == int(event.machine_id):
+                    same_batch_transfer = (
+                        prepared_plan is not None and prepared_plan.get("applied") is True
+                        and (j_id, o_id) in prepared_plan.get("applied_assignments", {})
+                        and prepared_plan["original_assignments"].get((j_id, o_id)) == int(event.machine_id)
+                        and prepared_plan["applied_assignments"][(j_id, o_id)] == task.assigned_machine
+                    )
+                    if task.status in {"pending", "scheduled"} and (
+                        task.assigned_machine == int(event.machine_id) or same_batch_transfer
+                    ):
                         eligible_keys.append((j_id, o_id))
-                if not eligible_keys and event.target_task_keys:
+                if not eligible_keys and (event.target_task_keys or prepared_plan is not None):
                     if rec is not None:
                         rec.execution_accepted = False
                         rec.t_action = None
@@ -1898,7 +2065,18 @@ class ManagementEfficiencyRunner:
                 "applied_at": now,
                 "disposal_method": disposal,
             }
-            if disposal in {"wait", "degraded_continue"}:
+            if prepared_plan is not None and disposal in {"migrate", "reoptimize", "long_failure_reoptimize"}:
+                result = self._apply_prepared_closed_loop_plan(manager, prepared_plan, now)
+                receipt["reoptimization"] = {
+                    "method": prepared_plan.get("method"), "success": True,
+                    "assignment_count": result.get("assignment_count", 0),
+                    "solver_ms": float(event.payload.get("solver_ms", 0)),
+                    "pre_solved": True,
+                }
+                recorder = getattr(manager, "_record_prepared_closed_loop_apply", None)
+                if callable(recorder) and result.get("reused") is not True:
+                    recorder(event, prepared_plan, result)
+            elif disposal in {"wait", "degraded_continue"}:
                 pass
             elif disposal == "migrate":
                 mig = simulator.migrateInterruptedTasksSPT(
@@ -2443,6 +2621,24 @@ class ManagementEfficiencyRunner:
             )
 
         manager.reoptimize_command = record_reoptimization
+
+        def record_prepared_closed_loop_apply(event, plan, result):
+            reoptimization_calls.append({
+                "method": plan["method"], "config": dict(plan["config"]),
+                "process_id": 0, "process_ids": [1, 2, 3, 4], "merged": True,
+                "phase": "anomaly", "trigger": "closed_loop_command_apply",
+                "timestamp": float(event.timestamp), "trigger_event_id": int(event.id),
+                "objectives": dict(plan.get("objectives", {})), "pre_solved": True,
+            })
+            if manager.run_logger is not None:
+                manager.run_logger.record_reoptimization(
+                    {"trigger": "closed_loop_command_apply", "optimizer": plan["method"],
+                     "simulation_time": float(event.timestamp), "pre_solved": True},
+                    result, simulator,
+                )
+            manager._management_trigger_context = None
+
+        manager._record_prepared_closed_loop_apply = record_prepared_closed_loop_apply
         original_request_for_method = (
             manager._reoptimization_request_for_method
         )
@@ -3588,6 +3784,8 @@ class ManagementEfficiencyRunner:
         reoptimization_calls,
         phase,
         method_config=None,
+        prepare_only=False,
+        planning_time=None,
     ):
         from simulator.reoptimization import _current_event_timestamp
 
@@ -3605,16 +3803,19 @@ class ManagementEfficiencyRunner:
         current_time = (
             0.0 if not is_anomaly else float(_current_event_timestamp(manager))
         )
+        if planning_time is not None:
+            current_time = float(planning_time)
         method_options = dict(method_config or {})
-        with manager.state.lock:
-            if manager.state.status != "running":
-                raise ValueError(
-                    "Simulation must be running to generate a merged schedule."
-                )
-            manager.state.status = "reoptimizing"
-        manager.simulator.pause()
+        if not prepare_only:
+            with manager.state.lock:
+                if manager.state.status != "running":
+                    raise ValueError(
+                        "Simulation must be running to generate a merged schedule."
+                    )
+                manager.state.status = "reoptimizing"
+            manager.simulator.pause()
         try:
-            if is_anomaly:
+            if is_anomaly and not prepare_only:
                 self._unblock_all_stages(manager.simulator)
                 manager.simulator.deferUnavailableTasks(
                     current_time=current_time
@@ -3626,6 +3827,9 @@ class ManagementEfficiencyRunner:
                 current_time=current_time,
             )
             if spec["job_count"] == 0:
+                if prepare_only:
+                    return {"success": True, "assignments": {}, "preferred_start_times": {},
+                            "method": method_name, "config": method_options, "objectives": {}}
                 with manager.state.lock:
                     manager.state.status = "running"
                 reoptimization_calls.append(
@@ -3753,8 +3957,17 @@ class ManagementEfficiencyRunner:
                 applied_method_config = dict(method_options)
                 applied_method_config["timeout"] = 30
 
-            for real_key in operation_map.values():
-                manager.simulator.preferred_start_times.pop(real_key, None)
+            if prepare_only:
+                if not isinstance(model_result, dict) or model_result.get("success") is not True:
+                    raise RuntimeError("Solver did not return an explicit successful plan")
+                rows = model_result.get("schedule")
+                if not isinstance(rows, list) or {
+                    (int(row["job_id"]), int(row["operation_index"])) for row in rows
+                } != set(operation_map) or len(rows) != len(operation_map):
+                    raise RuntimeError("Solver returned duplicate or missing operations")
+            if not prepare_only:
+                for real_key in operation_map.values():
+                    manager.simulator.preferred_start_times.pop(real_key, None)
 
             def _fallback_machine_for_task(task):
                 candidates = [
@@ -3773,6 +3986,7 @@ class ManagementEfficiencyRunner:
                 )
 
             assignments = {}
+            preferred_times = {}
             for row in model_result.get("schedule", []):
                 inst_key = (
                     int(row["job_id"]),
@@ -3792,9 +4006,11 @@ class ManagementEfficiencyRunner:
                 ):
                     machine_id = _fallback_machine_for_task(task)
                 assignments[real_key] = machine_id
-                manager.simulator.preferred_start_times[real_key] = (
+                preferred_times[real_key] = (
                     current_time + float(row.get("start_time", 0.0))
                 )
+                if not math.isfinite(preferred_times[real_key]):
+                    raise ValueError("Solver returned a non-finite preferred start time")
 
             is_deferred = getattr(manager.simulator, "_isDeferredTask", None)
             for real_key in operation_map.values():
@@ -3808,6 +4024,18 @@ class ManagementEfficiencyRunner:
                     continue
                 assignments[real_key] = _fallback_machine_for_task(task)
 
+            if prepare_only:
+                return {
+                    "success": True, "assignments": assignments,
+                    "preferred_start_times": preferred_times, "prepared_at": current_time,
+                    "original_assignments": {
+                        key: manager.simulator.jobs[key[0]].tasks[key[1]].assigned_machine
+                        for key in assignments
+                    },
+                    "method": method_name, "config": applied_method_config,
+                    "objectives": dict(model_result.get("objectives", {})),
+                }
+            manager.simulator.preferred_start_times.update(preferred_times)
             manager.simulator.preferred_machine_assignments.update(
                 assignments
             )
@@ -3817,11 +4045,13 @@ class ManagementEfficiencyRunner:
                 current_time=current_time,
             )
         except Exception:
-            with manager.state.lock:
-                manager.state.status = "running"
+            if not prepare_only:
+                with manager.state.lock:
+                    manager.state.status = "running"
             raise
         finally:
-            manager.simulator.resume()
+            if not prepare_only:
+                manager.simulator.resume()
 
         reoptimization_calls.append(
             {
@@ -3868,6 +4098,8 @@ class ManagementEfficiencyRunner:
         assignments,
         current_time,
         clamp_new_transport_to_now=False,
+        preserve_unavailable_assignments=False,
+        respect_ready_not_before=False,
     ):
         """Apply one combined assignment map to every process uniformly."""
         cls._unblock_all_stages(manager.simulator)
@@ -3876,6 +4108,8 @@ class ManagementEfficiencyRunner:
             current_time=current_time,
             stage_ids=None,
             clamp_new_transport_to_now=clamp_new_transport_to_now,
+            preserve_unavailable_assignments=preserve_unavailable_assignments,
+            respect_ready_not_before=respect_ready_not_before,
         )
         with manager.state.lock:
             manager.state.plan = [

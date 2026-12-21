@@ -41,6 +41,237 @@ from simulator.simulator import EVENT_QUEUE_PRIORITIES, Simulator
 from system.machine import ANOMALY_PRESERVED_STATUSES, Machine
 
 
+class TestStageThreePreSolve(unittest.TestCase):
+    def _bind(self):
+        result = TestStage2Contracts._bind(self)
+        result[1].state.plan_revision = 0
+        result[1].state.status = "running"
+        result[1].state.plan = []
+        return result
+
+    @staticmethod
+    def _scheduler(sim):
+        from HLS_test.hls_engine import HLSDeploymentEngine
+        engine = object.__new__(HLSDeploymentEngine)
+
+        def predict(request):
+            _, dimensions = engine._normalize_raw(request["raw_lines"])
+            schedule = []
+            now = 0
+            for jid, operations in enumerate(dimensions["jobs"]):
+                for oid, options in enumerate(operations):
+                    machine, duration = options[0]
+                    schedule.append({"job_id": jid, "operation_index": oid,
+                                     "machine_id": machine - 1, "start_time": now,
+                                     "end_time": now + duration})
+                    now += duration
+            return {"success": True, "schedule": schedule, "objectives": {"makespan": now}}
+        return SimpleNamespace(predict=Mock(side_effect=predict))
+
+    def test_real_solver_time_enters_apply_timestamp_without_second_solve(self):
+        runner, manager, sim, task, mid, state, _ = self._bind()
+        scheduler = self._scheduler(sim)
+        manager._get_hls_scheduler = lambda: scheduler
+        manager.long_failure_reoptimization_method = "HLS"
+        manager.reoptimize_command = Mock(side_effect=AssertionError("must not solve at apply"))
+        manager._record_prepared_closed_loop_apply = Mock()
+        now = float(sim.curr_time)
+        sim.handleEvent(MachinePhysicalAnomalyEvent(
+            sim.newEventId(), now, mid, "long_failure", 30, source_anomaly_id="timed"))
+        with patch.object(feat_me.time, "perf_counter", side_effect=[10.0, 10.06]):
+            sim.handleEvent(AnomalyDetectedEvent(
+                sim.newEventId(), now + 1, mid, source_anomaly_id="timed",
+                payload={"pred_anomaly_type": "long_failure", "pred_recommended_duration": 30,
+                         "pred_disposal_method": "reoptimize", "measured_inference_ms": 30, "kg_ms": 10}))
+        event = next(e for e in sim.event_queue if isinstance(e, ClosedLoopCommandApplyEvent))
+        plan = sim.pending_closed_loop_commands["timed"]["prepared_plan"]
+        self.assertTrue(event.payload["pre_solved"])
+        self.assertNotIn("prepared_plan", event.payload)
+        from simulator.run_log import SimulationRunLogger
+        json.dumps(SimulationRunLogger._event_data(None, event), allow_nan=False)
+        self.assertNotIn("applied", plan)
+        self.assertAlmostEqual(event.payload["solver_ms"], 60)
+        self.assertAlmostEqual(event.payload["wall_ms"], 100)
+        self.assertAlmostEqual(event.timestamp, now + 1 + 100 / 60000)
+        before_apply = {key: sim.jobs[key[0]].tasks[key[1]].assigned_machine
+                        for key in plan["assignments"]}
+        self.assertEqual(before_apply, plan["original_assignments"])
+        sim.event_queue.remove(event)
+        sim.curr_time = event.timestamp
+        sim.handleEvent(event)
+        self.assertTrue(event.result["applied"], event.result)
+        self.assertEqual(scheduler.predict.call_count, 1)
+        manager.reoptimize_command.assert_not_called()
+        manager._record_prepared_closed_loop_apply.assert_called_once()
+        self.assertAlmostEqual(state["anomaly_records"]["timed"].t_action, event.timestamp)
+        self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_same_time_detections_share_one_solve_and_one_application(self):
+        runner, manager, sim, task, mid, state, _ = self._bind()
+        scheduler = self._scheduler(sim)
+        manager._get_hls_scheduler = lambda: scheduler
+        manager.long_failure_reoptimization_method = "HLS"
+        manager._record_prepared_closed_loop_apply = Mock()
+        other = sim.jobs[1].tasks[0].assigned_machine
+        self.assertNotEqual(other, mid)
+        now = float(sim.curr_time)
+        detections = []
+        for machine, source in ((mid, "batch-a"), (other, "batch-b")):
+            sim.handleEvent(MachinePhysicalAnomalyEvent(
+                sim.newEventId(), now, machine, "long_failure", 30, source_anomaly_id=source))
+            if machine == other:
+                blocked = sim.jobs[1].tasks[0]
+                sim.handleEvent(OperationStartEvent(sim.newEventId(), now, blocked.job_id,
+                                                    blocked.operation_id, other))
+            event = AnomalyDetectedEvent(
+                sim.newEventId(), now + 1, machine, source_anomaly_id=source,
+                payload={"pred_anomaly_type": "long_failure", "pred_recommended_duration": 30,
+                         "pred_disposal_method": "reoptimize"})
+            detections.append(event)
+            sim.addEvent(event)
+        for index, event in enumerate(detections):
+            sim.event_queue.remove(event)
+            sim.curr_time = event.timestamp
+            sim.handleEvent(event)
+            self.assertEqual(scheduler.predict.call_count, index)
+        commands = [e for e in sim.event_queue if isinstance(e, ClosedLoopCommandApplyEvent)]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all(event.target_task_keys for event in commands))
+        self.assertIs(sim.pending_closed_loop_commands["batch-a"]["prepared_plan"],
+                      sim.pending_closed_loop_commands["batch-b"]["prepared_plan"])
+        with patch.object(runner, "_apply_all_process_assignments",
+                          wraps=runner._apply_all_process_assignments) as apply:
+            for event in commands:
+                sim.event_queue.remove(event)
+                sim.curr_time = event.timestamp
+                sim.handleEvent(event)
+                self.assertTrue(event.result["applied"], event.result)
+            self.assertEqual(apply.call_count, 1)
+        self.assertEqual(scheduler.predict.call_count, 1)
+        manager._record_prepared_closed_loop_apply.assert_called_once()
+        self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_prepare_preserves_processing_and_live_event_queue(self):
+        runner, manager, sim, task, _, _, _ = self._bind()
+        scheduler = self._scheduler(sim)
+        manager._get_hls_scheduler = lambda: scheduler
+        before = (task.status, task.assigned_machine, task.actual_start, task.planned_end,
+                  list(sim.event_queue), list(sim.planned_operations),
+                  dict(sim.preferred_start_times), dict(sim.preferred_machine_assignments))
+        plan = runner._prepare_closed_loop_plan(manager, "HLS", {}, sim.curr_time)
+        after = (task.status, task.assigned_machine, task.actual_start, task.planned_end,
+                 list(sim.event_queue), list(sim.planned_operations),
+                 dict(sim.preferred_start_times), dict(sim.preferred_machine_assignments))
+        self.assertEqual(before, after)
+        self.assertNotIn((task.job_id, task.operation_id), plan["assignments"])
+        result = runner._apply_prepared_closed_loop_plan(manager, plan, sim.curr_time + .01)
+        self.assertTrue(result["success"])
+        self.assertEqual(before[:4], (task.status, task.assigned_machine,
+                                     task.actual_start, task.planned_end))
+
+    def test_failed_pre_solve_is_not_retried_and_releases_lock(self):
+        _, manager, sim, _, mid, state, _ = self._bind()
+        scheduler = SimpleNamespace(predict=Mock(return_value={"success": False}))
+        manager._get_hls_scheduler = lambda: scheduler
+        manager.long_failure_reoptimization_method = "HLS"
+        manager.reoptimize_command = Mock(side_effect=AssertionError("no retry at apply"))
+        now = sim.curr_time
+        sim.handleEvent(MachinePhysicalAnomalyEvent(
+            sim.newEventId(), now, mid, "long_failure", 30, source_anomaly_id="failed-plan"))
+        sim.handleEvent(AnomalyDetectedEvent(
+            sim.newEventId(), now + 1, mid, source_anomaly_id="failed-plan",
+            payload={"pred_anomaly_type": "long_failure", "pred_recommended_duration": 30,
+                     "pred_disposal_method": "reoptimize"}))
+        event = next(e for e in sim.event_queue if isinstance(e, ClosedLoopCommandApplyEvent))
+        sim.event_queue.remove(event)
+        sim.handleEvent(event)
+        self.assertIs(event.result["applied"], False)
+        self.assertIn("successful plan", event.result["action_failed_reason"])
+        self.assertIsNone(state["anomaly_records"]["failed-plan"].t_action)
+        self.assertEqual(scheduler.predict.call_count, 1)
+        manager.reoptimize_command.assert_not_called()
+        self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_shared_plan_cannot_accept_completed_targets(self):
+        _, _, sim, task, mid, state, _ = self._bind()
+        source = "completed-target"
+        key = (task.job_id, task.operation_id)
+        task.status = "completed"
+        sim.machines[mid].machine_status = "failed"
+        sim.machines[mid]._active_anomaly_id = source
+        state["anomaly_records"][source] = AnomalyLifecycleRecord(
+            machine_id=mid, source_anomaly_id=source, outcome="tp")
+        plan = {"success": True, "applied": True, "original_assignments": {key: mid},
+                "applied_assignments": {key: task.assigned_machine}, "receipt": {"success": True}}
+        event = ClosedLoopCommandApplyEvent(sim.newEventId(), sim.curr_time + 1,
+                                            source, mid, "reoptimize", [key], "reoptimize")
+        sim.pending_closed_loop_commands[source] = {"machine_id": mid, "prepared_plan": plan}
+        sim.handleEvent(event)
+        self.assertIs(event.result["applied"], False)
+        self.assertEqual(event.result["action_failed_reason"], "no_eligible_tasks_after_revalidation")
+        self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_missing_cached_plan_cannot_trigger_a_second_solver(self):
+        _, manager, sim, task, mid, state, _ = self._bind()
+        source = "missing-cache"
+        sim.machines[mid].machine_status = "failed"
+        sim.machines[mid]._active_anomaly_id = source
+        state["anomaly_records"][source] = AnomalyLifecycleRecord(
+            machine_id=mid, source_anomaly_id=source, outcome="tp")
+        manager.reoptimize_command = Mock(side_effect=AssertionError("must not retry"))
+        event = ClosedLoopCommandApplyEvent(sim.newEventId(), sim.curr_time + 1,
+                                            source, mid, "reoptimize",
+                                            [(task.job_id, task.operation_id)], "reoptimize",
+                                            payload={"pre_solved": True})
+        sim.handleEvent(event)
+        self.assertIs(event.result["applied"], False)
+        self.assertEqual(event.result["action_failed_reason"], "missing_pre_solved_plan")
+        manager.reoptimize_command.assert_not_called()
+
+    def test_malformed_mode_is_pending_instead_of_crashing_aggregation(self):
+        result = feat_me.aggregate_comparison_results([
+            {"success": False, "dataset_id": "invalid", "manual": {},
+             "closed_loop": ["invalid mode result"]},
+        ], expected_dataset_ids=["invalid"])
+        self.assertIs(result["success"], False)
+        self.assertEqual(result["status"], "pending_review")
+        self.assertIs(result["target_met"], False)
+        self.assertIs(result["overall_target_met"], False)
+
+    def test_apply_preserves_locked_transport_commitment(self):
+        from web_app import SimulationManager
+        sim = Simulator(config_path=DEFAULT_CONFIG_PATH, speed=10, realtime=False)
+        sim.log_tag = False
+        sim.init()
+        for job in sim.jobs:
+            for pending in job.tasks:
+                if pending.status == "blocked":
+                    pending.status = "pending"
+        for job in sim.jobs[1:]:
+            job.ready_time = 2000
+        assignments = sim._greedyUnfinishedAssignments()
+        assignments[(0, 0)] = 4
+        sim.reoptimizeUnfinishedOperations(assignments, current_time=0)
+        sim.handleEvent(next(e for e in sim.event_queue if isinstance(e, OperationStartEvent)
+                             and (e.job_id, e.operation_id) == (0, 0)))
+        sim.curr_time = 1
+        sim.startMachineAnomaly(4, "medium_failure", 20, current_time=1, disposal_method="migrate")
+        task = sim.jobs[0].tasks[0]
+        self.assertGreater(task.transport_end, sim.curr_time)
+        manager = SimulationManager(config_path=DEFAULT_CONFIG_PATH, speed=10, realtime=False)
+        manager.simulator = sim
+        manager._get_hls_scheduler = lambda: self._scheduler(sim)
+        runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
+        plan = runner._prepare_closed_loop_plan(manager, "HLS", {}, 1)
+        plan["assignments"][(0, 0)] = next(m for m in task.eligible_machines
+                                           if m not in {4, task.assigned_machine})
+        before = (task.assigned_machine, task.transport_start, task.transport_end,
+                  [dict(segment) for segment in task.transport_segments], task.committed_transport_energy)
+        runner._apply_prepared_closed_loop_plan(manager, plan, 1.001)
+        self.assertEqual(before, (task.assigned_machine, task.transport_start, task.transport_end,
+                                 task.transport_segments, task.committed_transport_energy))
+
+
 class TestStage2Contracts(unittest.TestCase):
     def _bind(self, kg_client=None):
         sim = _build_simple_simulator()

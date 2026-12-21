@@ -1,6 +1,18 @@
 import random
+import os
+import json
+import math
+import subprocess
+import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock, patch
 
+from HLS_test import hls_engine
+from HLS_test.hls_engine import HLSDeploymentEngine
 from HLS_test.drl_engine import _load_drl_inference
 from HLS_test.hcpga_engine import _load_hcpga_inference
 from model_test_worker import seed_random_generators
@@ -22,6 +34,198 @@ class HLSEngineModuleIsolationTest(unittest.TestCase):
         self.assertNotEqual(drl.__file__, hcpga.__file__)
         self.assertTrue(callable(drl.DRLSolver))
         self.assertTrue(callable(hcpga.HCPGASolver))
+
+
+class HLSWSLBridgeTest(unittest.TestCase):
+    def _engine(self):
+        engine = object.__new__(HLSDeploymentEngine)
+        engine._use_wsl = True
+        engine._wsl_distro = "Ubuntu-22.04"
+        engine._wsl_semaphore = threading.BoundedSemaphore(1)
+        engine.executable = Path("C:/runtime/production_scheduling")
+        return engine
+
+    def test_windows_paths_preserve_spaces_and_unicode(self):
+        self.assertEqual(
+            HLSDeploymentEngine._windows_to_wsl_path(
+                "C:\\Users\\test user\\\u6a21\u62df\u5668\\case.fjs"
+            ),
+            "/mnt/c/Users/test user/\u6a21\u62df\u5668/case.fjs",
+        )
+        with self.assertRaisesRegex(ValueError, "UNC"):
+            HLSDeploymentEngine._windows_to_wsl_path("\\\\server\\share\\x.fjs")
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            HLSDeploymentEngine._windows_to_wsl_path("relative.fjs")
+
+    def test_windows_elf_skips_chmod_and_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "production_scheduling"
+            executable.write_bytes(b"\x7fELFtest")
+            with patch.object(hls_engine.os, "name", "nt"), patch.object(
+                type(executable), "chmod"
+            ) as chmod, patch.object(hls_engine.shutil, "copy2") as copy:
+                engine = HLSDeploymentEngine({}, executable)
+            self.assertTrue(engine._use_wsl)
+            self.assertEqual(engine.executable, executable.resolve())
+            chmod.assert_not_called()
+            copy.assert_not_called()
+
+    def test_windows_non_elf_keeps_native_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "solver.exe"
+            executable.write_bytes(b"MZtest")
+            with patch.object(hls_engine.os, "name", "nt"), patch.object(
+                hls_engine.os, "access", return_value=True
+            ), patch.object(hls_engine, "_get_wsl_semaphore") as semaphore:
+                engine = HLSDeploymentEngine({}, executable)
+            self.assertFalse(engine._use_wsl)
+            semaphore.assert_not_called()
+
+    def test_wslenv_merges_all_solver_variables_without_duplicates(self):
+        environment = {"WSLENV": "EXISTING/p:HLS_ENABLE_GREEDY:HLS_ENABLE_GREEDY/u"}
+        HLSDeploymentEngine._merge_wslenv(environment)
+        entries = environment["WSLENV"].split(":")
+        self.assertIn("EXISTING/p", entries)
+        self.assertEqual(len(entries), len({entry.split("/")[0] for entry in entries}))
+        self.assertEqual(len(hls_engine.HLS_ENVIRONMENT), 16)
+        for name in hls_engine.HLS_ENVIRONMENT:
+            self.assertIn("u", next(entry for entry in entries if entry.split("/")[0] == name).split("/")[1])
+
+    def test_native_posix_branch_does_not_use_wsl_or_semaphore(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "solver"
+            executable.write_bytes(b"\x7fELFtest")
+            with patch.object(hls_engine.os, "name", "posix"), patch.object(
+                hls_engine.os, "access", return_value=True
+            ), patch.object(hls_engine, "_get_wsl_semaphore") as semaphore:
+                engine = HLSDeploymentEngine({}, executable)
+            self.assertFalse(engine._use_wsl)
+            semaphore.assert_not_called()
+            completed = subprocess.CompletedProcess([], 0, 'HLS_RESULT_JSON: {"makespan":1,"schedule":[]}', "")
+            with patch.object(hls_engine.subprocess, "run", return_value=completed) as run:
+                engine._run_native(executable, .75, .3, 1, 1, 2, 1, 1, 2)
+            self.assertEqual(run.call_args.args[0][0], str(executable))
+            self.assertNotIn("wsl.exe", run.call_args.args[0])
+
+    def test_timeout_cleans_only_this_group_and_reaps_host_process(self):
+        engine = self._engine()
+        process = Mock()
+        process.communicate.side_effect = [subprocess.TimeoutExpired("wsl.exe", 21), ("", "")]
+        process.poll.return_value = None
+        with patch.object(hls_engine.subprocess, "Popen", return_value=process) as popen, patch.object(
+            engine, "_cleanup_wsl_run"
+        ) as cleanup:
+            with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                engine._run_wsl([str(engine.executable), "C:/temp/a.fjs", "2"], {}, 1)
+        cleanup.assert_called_once()
+        process.terminate.assert_called_once()
+        self.assertEqual(process.communicate.call_args_list[0].kwargs["timeout"], 21)
+        argv = popen.call_args.args[0]
+        self.assertIn("--kill-after=5", argv)
+        self.assertNotIn("--terminate", argv)
+        self.assertEqual(argv[:4], ["wsl.exe", "-d", "Ubuntu-22.04", "--exec"])
+
+    def test_nonzero_and_malformed_results_include_output_evidence(self):
+        engine = self._engine()
+        for completed in (
+            subprocess.CompletedProcess([], 124, "solver stdout", "solver stderr"),
+            subprocess.CompletedProcess([], 0, "invalid result", "parser stderr"),
+            subprocess.CompletedProcess([], 0, "HLS_RESULT_JSON: []", "schema stderr"),
+            subprocess.CompletedProcess([], 0, 'HLS_RESULT_JSON: {"makespan":NaN,"schedule":[]}', ""),
+        ):
+            with self.subTest(code=completed.returncode), patch.object(
+                engine, "_run_wsl", return_value=completed
+            ):
+                with self.assertRaisesRegex(RuntimeError, "stdout=.*stderr|stderr=.*stdout"):
+                    engine._run_native(Path("C:/a.fjs"), .75, .3, 1, 1, 2, 1, 1, 2)
+
+    def test_wsl_concurrency_gate_and_invalid_limit(self):
+        engine = self._engine()
+        active = 0
+        maximum = 0
+        lock = threading.Lock()
+
+        def popen(*args, **kwargs):
+            nonlocal active, maximum
+            with lock:
+                active += 1
+                maximum = max(maximum, active)
+            process = Mock(returncode=0)
+            def communicate(**kwargs):
+                nonlocal active
+                time.sleep(.02)
+                with lock:
+                    active -= 1
+                return "", ""
+            process.communicate.side_effect = communicate
+            return process
+
+        with patch.object(hls_engine.subprocess, "Popen", side_effect=popen), patch.object(
+            engine, "_cleanup_wsl_run"
+        ), ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda _: engine._run_wsl(
+                [str(engine.executable), "C:/temp/a.fjs"], {}, 1), range(3)))
+        self.assertEqual(maximum, 1)
+        for value in ("0", "-1", "invalid"):
+            with patch.object(hls_engine, "_WSL_SEMAPHORE", None), patch.dict(
+                os.environ, {"HLS_WSL_MAX_CONCURRENCY": value}
+            ), self.assertRaisesRegex(ValueError, "HLS_WSL_MAX_CONCURRENCY"):
+                hls_engine._get_wsl_semaphore()
+
+    @unittest.skipUnless(os.name == "nt", "Windows WSL integration")
+    def test_real_wsl_host_timeout_kills_only_the_solver_group(self):
+        root = Path(__file__).resolve().parents[1]
+        engine = HLSDeploymentEngine(
+            json.loads((root / "HLS_test/config.json").read_text(encoding="utf-8")),
+            root / "HLS_test/runtime/bin/production_scheduling",
+        )
+        original = subprocess.Popen.communicate
+        interrupted = False
+
+        def communicate(process, *args, **kwargs):
+            nonlocal interrupted
+            if not interrupted and hls_engine._WSL_RUN_SCRIPT in process.args:
+                interrupted = True
+                time.sleep(2)
+                raise subprocess.TimeoutExpired(process.args, .001)
+            return original(process, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="hls timeout ") as directory:
+            instance = Path(directory) / "AMJS.T2.001.fjs"
+            instance.write_text((root / "datasets/raw/AMJS.T2.001.fjs").read_text(encoding="utf-8"),
+                                encoding="utf-8")
+            with patch.object(subprocess.Popen, "communicate", communicate):
+                with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                    engine._run_native(instance, .75, .3, 100000, 200, 96, 60, 30, 2)
+        self.assertTrue(interrupted)
+        check = subprocess.run(
+            ["wsl.exe", "-d", engine._wsl_distro, "--exec", "pgrep", "-f",
+             "^/mnt/.*/production_scheduling "],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(check.returncode, 1, check.stdout)
+
+    @unittest.skipUnless(os.name == "nt", "Windows WSL integration")
+    def test_real_windows_wsl_fjs_predict_is_feasible_and_leaves_no_process(self):
+        root = Path(__file__).resolve().parents[1]
+        config = json.loads((root / "HLS_test/config.json").read_text(encoding="utf-8"))
+        engine = HLSDeploymentEngine(config, root / "HLS_test/runtime/bin/production_scheduling")
+        self.assertTrue(engine._use_wsl)
+        result = engine.predict({
+            "raw_lines": (root / "datasets/raw/AMJS.T2.001.fjs").read_text(encoding="utf-8"),
+            "instance_name": "AMJS.T2.001", "seed": 2, "total_time_seconds": 1,
+        })
+        self.assertTrue(result["success"])
+        self.assertTrue(result["feasible"])
+        self.assertEqual(len(result["schedule"]), result["n_operations"])
+        self.assertTrue(math.isfinite(result["objectives"]["makespan"]))
+        self.assertGreater(result["objectives"]["makespan"], 0)
+        check = subprocess.run(
+            ["wsl.exe", "-d", engine._wsl_distro, "--exec", "pgrep", "-f",
+             "^/mnt/.*/production_scheduling "],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(check.returncode, 1, check.stdout)
 
 
 if __name__ == "__main__":
