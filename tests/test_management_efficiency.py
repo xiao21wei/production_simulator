@@ -1660,10 +1660,12 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
 
     def test_web_default_config_uses_all_ten_brandimarte_instances(self):
+        from simulator import management_efficiency_feat_1c66547 as feat_me
+
         manager = object.__new__(SimulationManager)
         manager.datasets = [
             {"id": dataset_id}
-            for dataset_id in DEFAULT_BRANDIMARTE_INSTANCES
+            for dataset_id in feat_me.DEFAULT_BRANDIMARTE_INSTANCES
         ] + [{"id": "AMJS.T1.001"}]
         manager.default_dataset_id = "AMJS.T1.001"
 
@@ -1671,7 +1673,15 @@ class ManagementEfficiencyTest(unittest.TestCase):
 
         self.assertEqual(
             config["dataset_ids"],
-            list(DEFAULT_BRANDIMARTE_INSTANCES),
+            list(feat_me.DEFAULT_BRANDIMARTE_INSTANCES),
+        )
+        self.assertEqual(
+            config["closed_loop"],
+            {
+                "initial_scheduling_method": "HLS",
+                "order_anomaly_method": "HLS",
+                "equipment_anomaly_method": "HLS",
+            },
         )
         self.assertEqual(
             config["initial_schedule_strategy"],

@@ -53,14 +53,20 @@ from simulator.kg_client import (
     KnowledgeGraphClient,
     normalize_kg_fault_context,
 )
-from simulator.management_efficiency import (
-    DEFAULT_BRANDIMARTE_INSTANCES,
-    default_comparison_config,
-)
 from simulator.management_efficiency_feat_1c66547 import (
+    DEFAULT_BRANDIMARTE_INSTANCES,
     ManagementEfficiencyRunner,
     _is_valid_completed_comparison,
     aggregate_comparison_results,
+    default_comparison_config,
+    validate_comparison_config,
+)
+from simulator.anomaly_tracking import (
+    DEFAULT_KPI_DEBOUNCE_STEPS,
+    DEFAULT_MISS_DETECTION_DELAY,
+    assert_finite_values,
+    sanitize_non_finite_values,
+    serialize_records_csv,
 )
 from simulator.model_test_controller import ModelTestParallelController
 from simulator.dataset import (
@@ -1557,6 +1563,22 @@ class SimulationManager:
         self.management_efficiency_runner = (
             ManagementEfficiencyRunner(self.config_path)
         )
+        self._last_management_efficiency_result = None
+        mgmt_cfg = config.get("management_efficiency", {})
+        self.management_miss_detection_delay = float(
+            mgmt_cfg.get("miss_detection_delay", DEFAULT_MISS_DETECTION_DELAY)
+        )
+        raw_kpi_debounce = mgmt_cfg.get(
+            "kpi_debounce_steps", DEFAULT_KPI_DEBOUNCE_STEPS
+        )
+        self.management_kpi_debounce_steps = {
+            str(proc_id): int(
+                raw_kpi_debounce.get(
+                    proc_id, raw_kpi_debounce.get(str(proc_id), default_val)
+                )
+            )
+            for proc_id, default_val in DEFAULT_KPI_DEBOUNCE_STEPS.items()
+        }
         self.state = DashboardState(
             display_percent,
             speed=self.speed,
@@ -3953,10 +3975,94 @@ class SimulationManager:
             if dataset["id"] in DEFAULT_BRANDIMARTE_INSTANCES
         ]
         config = default_comparison_config()
+        if hasattr(self, "management_miss_detection_delay"):
+            config["miss_detection_delay"] = float(
+                self.management_miss_detection_delay
+            )
+            config["scenario"]["equipment_anomaly"]["miss_detection_delay"] = float(
+                self.management_miss_detection_delay
+            )
+        if hasattr(self, "management_kpi_debounce_steps"):
+            config["kpi_debounce_steps"] = dict(self.management_kpi_debounce_steps)
+            config["scenario"]["equipment_anomaly"]["kpi_debounce_steps"] = dict(
+                self.management_kpi_debounce_steps
+            )
         if available_ids:
             config["dataset_id"] = available_ids[0]
             config["dataset_ids"] = available_ids
         return config
+
+    def export_management_efficiency_ledger(self, export_format="json"):
+        """Export frozen KPI evidence as JSON, or the flat internal ledger as CSV."""
+        fmt = str(export_format or "json").strip().lower()
+        if fmt not in {"json", "csv"}:
+            raise ValueError("format must be 'json' or 'csv'.")
+        result = getattr(self, "_last_management_efficiency_result", None) or {}
+        records = list(result.get("anomaly_ledger") or [])
+        if fmt == "csv":
+            return (
+                "text/csv; charset=utf-8",
+                "anomaly_ledger.csv",
+                serialize_records_csv(records),
+            )
+        config_snapshot = copy.deepcopy(result.get("config_snapshot") or {})
+        raw_results = copy.deepcopy(result.get("results") or [])
+        for item in raw_results:
+            for key in ("response_time_reduction_target", "efficiency_improvement_target"):
+                if key in config_snapshot:
+                    item[key] = config_snapshot[key]
+            if result.get("invalid_numeric_fields"):
+                item["invalid_numeric_fields"] = list(result["invalid_numeric_fields"])
+        expected_ids = config_snapshot.get("dataset_ids") or result.get("dataset_ids") or None
+        expected_count = result.get("requested_datasets", result.get("expected_dataset_count"))
+        evaluated = aggregate_comparison_results(
+            raw_results,
+            expected_dataset_count=expected_count,
+            expected_dataset_ids=expected_ids,
+            comparison_config=config_snapshot,
+        )
+        dual_metrics = evaluated["dual_metrics"]
+        pairs = [
+            {
+                "dataset_id": item.get("dataset_id"),
+                "execution_success": _is_valid_completed_comparison(item),
+                "manual": copy.deepcopy(item.get("manual") or {}),
+                "closed_loop": copy.deepcopy(item.get("closed_loop") or {}),
+                "eval_track_summary": copy.deepcopy(item.get("eval_track_summary") or {}),
+            }
+            for item in raw_results
+        ]
+        evidence = {
+            "schema_version": "dual_metric_evidence_v1",
+            "config_snapshot": config_snapshot,
+            "kpi_thresholds": {
+                "targets": copy.deepcopy(dual_metrics["targets"]),
+                "per_dataset": copy.deepcopy(result.get("kpi_thresholds") or {}),
+            },
+            "version_information": {
+                "evaluator_version": "dual_metric_macro_v1",
+                "compatibility_profile": config_snapshot.get("compatibility_profile"),
+                "per_dataset": [
+                    {
+                        "dataset_id": item.get("dataset_id"),
+                        "eval_track_summary": copy.deepcopy(item.get("eval_track_summary") or {}),
+                        "kpi_thresholds": copy.deepcopy(item.get("kpi_thresholds") or {}),
+                    }
+                    for item in raw_results
+                ],
+            },
+            "raw_pairs": pairs,
+            "dual_metrics": dual_metrics,
+            "anomaly_ledger": records,
+        }
+        return (
+            "application/json; charset=utf-8",
+            "management_efficiency_evidence.json",
+            json.dumps(
+                assert_finite_values(evidence, "management_efficiency_evidence"),
+                ensure_ascii=False, indent=2, allow_nan=False,
+            ),
+        )
 
     def run_management_efficiency_comparison(self, request):
         """Run manual and closed-loop management scenarios in isolation."""
@@ -3998,6 +4104,7 @@ class SimulationManager:
             **dict(request),
             "dataset_ids": list(normalized_dataset_ids),
         }
+        config_snapshot = copy.deepcopy(validate_comparison_config(persisted_request))
         self._start_management_efficiency_run(
             persisted_request,
             normalized_dataset_ids,
@@ -4098,7 +4205,12 @@ class SimulationManager:
         with self.management_efficiency_progress_lock:
             self.management_efficiency_progress["active"] = False
             self.management_efficiency_progress["updated_at"] = time.time()
-        aggregate = aggregate_comparison_results(results)
+        aggregate = aggregate_comparison_results(
+            results,
+            expected_dataset_count=len(normalized_dataset_ids),
+            expected_dataset_ids=normalized_dataset_ids,
+            comparison_config=config_snapshot,
+        )
         completed = sum(
             _is_valid_completed_comparison(result)
             for result in results
@@ -4112,6 +4224,11 @@ class SimulationManager:
             "requested_datasets": len(normalized_dataset_ids),
             "completed_datasets": completed,
             "failed_datasets": failed,
+            "config_snapshot": config_snapshot,
+            "kpi_thresholds": {
+                result.get("dataset_id"): copy.deepcopy(result.get("kpi_thresholds") or {})
+                for result in results
+            },
             "elapsed_seconds": execution.get("elapsed_seconds", 0.0),
             "parallel_workers": execution.get("parallel_workers"),
             "progress": self.management_efficiency_progress_snapshot(),
@@ -4131,6 +4248,18 @@ class SimulationManager:
             },
             "results": results,
         }
+        invalid_fields = []
+        response = sanitize_non_finite_values(response, invalid_fields)
+        if invalid_fields:
+            response["invalid_numeric_fields"] = invalid_fields
+            response["status"] = response["dual_metrics"]["status"] = "pending_review"
+            response["target_met"] = response["overall_target_met"] = False
+            for key in ("target_met", "overall_target_met", "efficiency_target_met",
+                        "response_metric_1_target_met"):
+                response["dual_metrics"][key] = False
+            if response.get("comparison"):
+                response["comparison"]["makespan_target_met"] = False
+        assert_finite_values(response, "management_efficiency_response")
         artifact = self._finish_management_efficiency_run(
             result=response,
             error=(
@@ -4139,6 +4268,7 @@ class SimulationManager:
                 else "No management efficiency dataset completed."
             ),
         )
+        self._last_management_efficiency_result = response
         response["artifact"] = artifact
         return response
 
@@ -5054,7 +5184,13 @@ class SimulationManager:
         if (
             machine.anomaly_type is not None
             or machine.machine_status
-            in {"failed", "repairing", "degraded"}
+            in {
+                "failed",
+                "repairing",
+                "degraded",
+                "unnoticed_stopped",
+                "unnoticed_degraded",
+            }
         ):
             raise ValueError("Selected machine already has an active anomaly.")
 
@@ -5357,7 +5493,11 @@ class SimulationManager:
                 if machine_id in handled_machine_ids:
                     continue
                 machine = self.simulator.machines[machine_id]
-                if (
+                is_unnoticed_takeover = machine.machine_status in {
+                    "unnoticed_stopped",
+                    "unnoticed_degraded",
+                }
+                if not is_unnoticed_takeover and (
                     machine.anomaly_type is not None
                     or machine.machine_status
                     in {"failed", "repairing", "degraded"}
@@ -5614,7 +5754,20 @@ class SimulationManager:
                     }
                 try:
                     self._pending_anomaly_insert_source = "detection"
-                    if kg_summary is None:
+                    if is_unnoticed_takeover:
+                        try:
+                            det_now = float(self._current_event_timestamp())
+                        except (AttributeError, TypeError, ValueError):
+                            det_now = float(self.simulator.curr_time)
+                        result = self.simulator.acknowledgeUnnoticedAnomaly(
+                            machine_id,
+                            detected_at=det_now,
+                            anomaly_type=anomaly.value,
+                            duration=duration,
+                            disposal_method=selected_disposal_method,
+                            insert_source="detection",
+                        )
+                    elif kg_summary is None:
                         result = self.handle_machine_anomaly(
                             machine_id,
                             anomaly.value,
@@ -5927,7 +6080,13 @@ class SimulationManager:
             if (
                 machine.anomaly_type is None
                 and machine.machine_status
-                not in {"failed", "repairing", "degraded"}
+                not in {
+                    "failed",
+                    "repairing",
+                    "degraded",
+                    "unnoticed_stopped",
+                    "unnoticed_degraded",
+                }
             )
         ]
         if not candidates:
@@ -6424,6 +6583,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 self.server.manager.management_efficiency_config()
             )
+            return
+        if parsed.path == "/api/management-efficiency/export":
+            try:
+                query = parse_qs(parsed.query)
+                fmt = query.get("format", ["json"])[0]
+                content_type, filename, body_text = (
+                    self.server.manager.export_management_efficiency_ledger(fmt)
+                )
+                content = body_text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{filename}"',
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+            except (TypeError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
             return
         if parsed.path == "/api/detection/meta":
             try:

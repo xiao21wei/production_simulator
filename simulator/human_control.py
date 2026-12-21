@@ -133,11 +133,20 @@ class ManualEpisode:
     merged_count: int = 0
     phases: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     payload: Dict[str, Any] = field(default_factory=dict)
+    source_anomaly_id: Optional[str] = None
+    t_detected: Optional[float] = None
+    t_plan: Optional[float] = None
+    t_action: Optional[float] = None
+    t_verified: Optional[float] = None
+    outcome: Optional[str] = None
+    action_failed_reason: Optional[str] = None
+    execution_receipt: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "episode_id": self.episode_id,
             "cause_id": self.cause_id,
+            "source_anomaly_id": self.source_anomaly_id,
             "category": self.category,
             "action_type": self.action_type,
             "process_id": int(self.process_id),
@@ -146,10 +155,21 @@ class ManualEpisode:
             "needs_coordinate": bool(self.needs_coordinate),
             "priority": int(self.priority),
             "t_occ": float(self.t_occ),
+            "t_detected": None if self.t_detected is None else float(self.t_detected),
+            "t_plan": None if self.t_plan is None else float(self.t_plan),
+            "t_action": None if self.t_action is None else float(self.t_action),
+            "t_verified": None if self.t_verified is None else float(self.t_verified),
             "t_recover": None if self.t_recover is None else float(self.t_recover),
             "t_apply": None if self.t_apply is None else float(self.t_apply),
             "t_closed": None if self.t_closed is None else float(self.t_closed),
+            "outcome": self.outcome,
             "obsolete_reason": self.obsolete_reason,
+            "action_failed_reason": self.action_failed_reason,
+            "execution_receipt": (
+                None
+                if self.execution_receipt is None
+                else dict(self.execution_receipt)
+            ),
             "merged_count": int(self.merged_count),
             "phases": {k: dict(v) for k, v in self.phases.items()},
             "payload": dict(self.payload),
@@ -483,6 +503,12 @@ class ManualControlWorkflow:
             MachineAnomalyDisposal.MIGRATE: "migrate",
             MachineAnomalyDisposal.REOPTIMIZE: "long_failure_reoptimize",
         }
+        source_anomaly_id = info.get("source_anomaly_id")
+        if source_anomaly_id is not None:
+            source_anomaly_id = str(source_anomaly_id)
+        t_occ_val = float(info.get("t_occ", now))
+        t_detected_val = info.get("t_detected")
+        t_detected_f = None if t_detected_val is None else float(t_detected_val)
         process_id = int(getattr(sim.machines[machine_id], "stage_id", 1))
         seq, eid = self._next_episode_id()
         ep = ManualEpisode(
@@ -495,16 +521,23 @@ class ManualControlWorkflow:
             disposal_method=disposal.value,
             needs_coordinate=needs_coordinate,
             priority=PRIORITY_BLOCKING,
-            t_occ=now,
+            t_occ=t_occ_val,
+            source_anomaly_id=source_anomaly_id,
+            t_detected=t_detected_f,
             payload={
                 "machine_id": machine_id,
                 "process_id": process_id,
+                "source_anomaly_id": source_anomaly_id,
                 "anomaly_type": anomaly.value,
                 "disposal_method": disposal.value,
                 "recovery_time": info.get("recovery_time"),
                 "interrupted_task_keys": list(info.get("interrupted_task_keys", [])),
                 "trigger_event_id": info.get("trigger_event_id"),
                 "trigger_timestamp": info.get("trigger_timestamp", now),
+                "is_fp": bool(info.get("is_fp", False)),
+                "true_anomaly_type": info.get("true_anomaly_type"),
+                "true_duration": info.get("true_duration"),
+                "true_disposal_method": info.get("true_disposal_method"),
             },
         )
         self._register_episode(seq, ep)
@@ -519,25 +552,47 @@ class ManualControlWorkflow:
         anomaly_type: str,
         disposal_method: Optional[str],
         trigger_event_id: Optional[int] = None,
+        source_anomaly_id: Optional[str] = None,
     ) -> Optional[ManualEpisode]:
         machine_id = int(machine_id)
         recovery_time = float(recovery_time)
+        target_source_id = (
+            None if source_anomaly_id is None else str(source_anomaly_id)
+        )
         cancelled_pending = False
-        for eid in reversed(self.episode_order):
-            ep = self.episodes[eid]
-            if (
-                ep.category == "machine_anomaly"
-                and ep.machine_id == machine_id
-                and ep.t_recover is None
-            ):
-                ep.t_recover = recovery_time
-                self._release_open_cause(ep)
-                if ep.t_apply is None and ep.obsolete_reason is None:
-                    ep.obsolete_reason = "machine_recovered_before_decision"
-                    if self.pool.cancel_pending(ep.episode_id) > 0:
-                        ep.t_closed = recovery_time
-                        cancelled_pending = True
-                break
+        matched_ep: Optional[ManualEpisode] = None
+        if target_source_id is not None:
+            for eid in reversed(self.episode_order):
+                ep = self.episodes[eid]
+                if (
+                    ep.category == "machine_anomaly"
+                    and ep.source_anomaly_id == target_source_id
+                    and ep.t_recover is None
+                ):
+                    matched_ep = ep
+                    break
+        else:
+            for eid in reversed(self.episode_order):
+                ep = self.episodes[eid]
+                if (
+                    ep.category == "machine_anomaly"
+                    and ep.machine_id == machine_id
+                    and ep.t_recover is None
+                ):
+                    matched_ep = ep
+                    break
+        if matched_ep is not None:
+            matched_ep.t_recover = recovery_time
+            if matched_ep.t_verified is None:
+                matched_ep.t_verified = recovery_time
+            self._release_open_cause(matched_ep)
+            if matched_ep.t_apply is None and matched_ep.obsolete_reason is None:
+                matched_ep.obsolete_reason = "machine_recovered_before_decision"
+                if matched_ep.outcome is None:
+                    matched_ep.outcome = "obsolete"
+                if self.pool.cancel_pending(matched_ep.episode_id) > 0:
+                    matched_ep.t_closed = recovery_time
+                    cancelled_pending = True
 
         disposal_str = str(disposal_method or "")
         should_reoptimize = (
@@ -682,6 +737,37 @@ class ManualControlWorkflow:
                 self.pool.dispatch_ready(sim, now)
                 return True
             if event.phase_name == "verify":
+                # In TP manual verification, operators learn true severity/duration
+                # and update disposal strategy accordingly (conservative lower bound).
+                if (
+                    ep.category == "machine_anomaly"
+                    and not ep.payload.get("is_fp", False)
+                    and ep.payload.get("true_anomaly_type") is not None
+                ):
+                    true_anomaly = MachineAnomalyType.normalize(
+                        ep.payload["true_anomaly_type"]
+                    )
+                    true_disposal = normalize_machine_anomaly_disposal(
+                        ep.payload.get("true_disposal_method"),
+                        true_anomaly,
+                    )
+                    action_map = {
+                        MachineAnomalyDisposal.NO_ACTION: "no_action",
+                        MachineAnomalyDisposal.WAIT: "wait",
+                        MachineAnomalyDisposal.DEGRADED_CONTINUE: "degraded_continue",
+                        MachineAnomalyDisposal.MIGRATE: "migrate",
+                        MachineAnomalyDisposal.REOPTIMIZE: "long_failure_reoptimize",
+                    }
+                    ep.payload["anomaly_type"] = true_anomaly.value
+                    ep.payload["disposal_method"] = true_disposal.value
+                    if ep.payload.get("true_duration") is not None:
+                        ep.payload["duration"] = float(ep.payload["true_duration"])
+                    ep.disposal_method = true_disposal.value
+                    ep.action_type = action_map[true_disposal]
+                    ep.needs_coordinate = true_disposal in {
+                        MachineAnomalyDisposal.MIGRATE,
+                        MachineAnomalyDisposal.REOPTIMIZE,
+                    }
                 self._enqueue_phase(sim, ep, "assess", now, dispatch=False)
             elif event.phase_name == "assess":
                 next_phase = "coordinate" if ep.needs_coordinate else "decide_release"
@@ -689,6 +775,7 @@ class ManualControlWorkflow:
             elif event.phase_name == "coordinate":
                 self._enqueue_phase(sim, ep, "decide_release", now, dispatch=False)
             elif event.phase_name == "decide_release":
+                ep.t_plan = now
                 sim.addEvent(
                     ManualCommandApplyEvent(
                         sim.newEventId(),
@@ -711,20 +798,48 @@ class ManualControlWorkflow:
             if ep.obsolete_reason is not None:
                 if ep.t_closed is None:
                     ep.t_closed = now
+                if ep.outcome is None:
+                    ep.outcome = "obsolete"
                 self._release_open_cause(ep)
                 event.result = {
                     "applied": False,
                     "obsolete_reason": ep.obsolete_reason,
                 }
                 return True
-            ep.t_apply = now
-            self._release_open_cause(ep)
             if self.action_executor is not None:
                 result = self.action_executor(sim, ep, now) or {}
-                if result.get("obsolete_reason"):
-                    ep.obsolete_reason = str(result["obsolete_reason"])
+                applied = result.get("applied", True) is True
+                receipt = result.get("execution_receipt")
+                if receipt is not None:
+                    ep.execution_receipt = dict(receipt)
+                if applied:
+                    ep.t_apply = now
+                    ep.t_action = now
+                    ep.outcome = result.get("outcome", "applied")
+                    if result.get("t_verified") is not None:
+                        ep.t_verified = float(result["t_verified"])
+                else:
+                    ep.t_apply = None
+                    ep.t_action = None
+                    obsolete_reason = result.get("obsolete_reason")
+                    failed_reason = result.get("action_failed_reason")
+                    if obsolete_reason:
+                        ep.obsolete_reason = str(obsolete_reason)
+                        if failed_reason:
+                            ep.action_failed_reason = str(failed_reason)
+                        ep.outcome = result.get("outcome", "obsolete")
+                    else:
+                        reason = str(failed_reason or "action_not_applied")
+                        ep.obsolete_reason = reason
+                        ep.action_failed_reason = reason
+                        ep.outcome = result.get("outcome", "action_failed")
+                self._release_open_cause(ep)
                 event.result = result
             else:
+                ep.t_apply = now
+                ep.t_action = now
+                ep.outcome = "applied"
+                self._release_open_cause(ep)
                 event.result = {"applied": True}
             return True
 

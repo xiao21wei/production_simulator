@@ -1,5 +1,13 @@
 from system.schedule import PlannedOperation
 
+ANOMALY_PRESERVED_STATUSES = frozenset({
+    "failed",
+    "repairing",
+    "degraded",
+    "unnoticed_stopped",
+    "unnoticed_degraded",
+})
+
 
 class Machine:
     def __init__(
@@ -33,6 +41,11 @@ class Machine:
         self.anomaly_started_at = None
         self.recovery_time = None
         self.performance_factor = 1.0
+        self.unnoticed_interrupted_task_key = None
+        self.unnoticed_blocked_task_order = []
+        self.unnoticed_anomaly_context = None
+        self.degraded_since = None
+        self._active_anomaly_id = None
 
     def enqueueOperation(self, operation):
         if not isinstance(operation, PlannedOperation):
@@ -65,18 +78,19 @@ class Machine:
         self.pending_operations.clear()
 
     def scheduleOperation(self, time):
-        self.machine_status = "scheduled"
+        if self.machine_status not in ANOMALY_PRESERVED_STATUSES:
+            self.machine_status = "scheduled"
         self.ready_time = time
 
     def addOperation(self, time):
         if (
             self.anomaly_type != "degraded"
-            and self.machine_status not in {"failed", "repairing"}
+            and self.machine_status not in ANOMALY_PRESERVED_STATUSES
         ):
             self.machine_status = "busy"
 
     def finishOperation(self, time, scheduled_count):
-        if self.machine_status in {"failed", "repairing", "degraded"}:
+        if self.machine_status in ANOMALY_PRESERVED_STATUSES:
             return
         if scheduled_count > 0:
             self.machine_status = "scheduled"

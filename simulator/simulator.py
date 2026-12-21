@@ -1,15 +1,17 @@
 from system.job import Job, Task
-from system.machine import Machine
+from system.machine import ANOMALY_PRESERVED_STATUSES, Machine
 from system.schedule import PlannedOperation, Schedule
 from system.order import Order, OrderBatch
 from simulator.event import *
 from simulator.anomaly import (
+    DEFAULT_DISPOSAL_BY_ANOMALY,
     DEGRADED_PROCESSING_FACTOR,
     MachineAnomalyDisposal,
     MachineAnomalyType,
     normalize_machine_anomaly_disposal,
     validate_machine_anomaly_duration,
 )
+from simulator.anomaly_tracking import assert_finite_values
 from simulator.clock import SimulationClock
 from simulator.config import DEFAULT_CONFIG_PATH, load_simulator_config
 from simulator.dataset import (
@@ -32,6 +34,13 @@ EVENT_QUEUE_PRIORITIES = {
     OrderInsertEvent: 1,
     OrderCancelEvent: 1,
     MachineAnomalyEvent: 1,
+    # Same-timestamp tie-break (ascending event ID):
+    # MachinePhysicalAnomalyEvent -> AnomalyDetectedEvent -> ClosedLoopCommandApplyEvent.
+    # Priority 1 intentionally executes before MachineRecoveryEvent (priority 3)
+    # when t_detected coincides with t_recover.
+    MachinePhysicalAnomalyEvent: 1,
+    AnomalyDetectedEvent: 1,
+    ClosedLoopCommandApplyEvent: 1,
     JobSubmitEvent: 1,
     ManualPhaseStartEvent: 1,
     ManualPhaseFinishEvent: 1,
@@ -109,6 +118,11 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.unnoticed_suspended_task_keys = set()
+        self.pending_closed_loop_commands = {}
+        self.physical_anomaly_handler = None
+        self.anomaly_detected_handler = None
+        self.closed_loop_command_apply_handler = None
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
         self.pending_material_recoveries = {}
@@ -566,6 +580,8 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.unnoticed_suspended_task_keys = set()
+        self.pending_closed_loop_commands = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
         self.pending_manual_order_jobs = set()
@@ -684,6 +700,8 @@ class Simulator:
         self.canceled_orders = []
         self.deferred_anomaly_tasks = {}
         self.deferred_process_stage_tasks = {}
+        self.unnoticed_suspended_task_keys = set()
+        self.pending_closed_loop_commands = {}
         self.preferred_machine_assignments = {}
         self.preferred_start_times = {}
         self.pending_manual_order_jobs = set()
@@ -840,7 +858,35 @@ class Simulator:
                 self.updateEventQueue()
                 self.pending_event_timestamp = None
 
+    def has_unnoticed_anomalies(self):
+        """Return True if any machine holds an unnoticed anomaly or suspended task."""
+        return (
+            any(
+                machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}
+                for machine in self.machines
+            )
+            or bool(self.unnoticed_suspended_task_keys)
+        )
+
+    @staticmethod
+    def _is_degraded_active(machine, ref_time):
+        """Return True when processing-time degradation applies at ref_time."""
+        if machine.machine_status == "unnoticed_degraded":
+            return True
+        return (
+            machine.machine_status == "degraded"
+            and machine.recovery_time is not None
+            and float(ref_time) < float(machine.recovery_time)
+        )
+
+    @staticmethod
+    def validate_finite_snapshot(snapshot):
+        """Verify no NaN/Inf values exist prior to JSON serialization."""
+        return assert_finite_values(snapshot, "snapshot")
+
     def _recoverUnscheduledOperations(self):
+        if self.has_unnoticed_anomalies():
+            return False
         if (
             self.manual_control_workflow is not None
             and self.manual_control_workflow.has_pending_commands()
@@ -1339,6 +1385,7 @@ class Simulator:
         ]
 
         for machine_id, machine in enumerate(self.machines):
+            preserved = machine.machine_status in ANOMALY_PRESERVED_STATUSES
             processing = [
                 task
                 for job_item in self.jobs
@@ -1351,7 +1398,8 @@ class Simulator:
             ]
             first_operation = machine.nextPendingOperation()
             if processing:
-                machine.machine_status = "busy"
+                if not preserved:
+                    machine.machine_status = "busy"
                 machine.ready_time = max(
                     now,
                     max(self._taskEffectiveEnd(task) for task in processing),
@@ -1362,11 +1410,13 @@ class Simulator:
                 )
                 continue
             if first_operation is None:
-                machine.machine_status = "idle"
+                if not preserved:
+                    machine.machine_status = "idle"
                 machine.ready_time = now
                 continue
 
-            machine.machine_status = "scheduled"
+            if not preserved:
+                machine.machine_status = "scheduled"
             machine.ready_time = max(
                 now,
                 max(
@@ -2204,13 +2254,648 @@ class Simulator:
             task.current_location_machine = target_machine
             task.transport_completed = True
 
+    def _extendUnnoticedDegradedOperation(self, task, machine_id, now):
+        """Continuously extend remaining work of an in-flight op during unnoticed L1."""
+        now_f = float(now)
+        t_orig_end = (
+            float(task.planned_end)
+            if task.planned_end is not None
+            else float(task.actual_start) + float(task.processing_times[machine_id])
+        )
+        if not math.isfinite(t_orig_end):
+            raise ValueError("Non-finite t_orig_end in unnoticed degraded extension.")
+        remaining = max(0.0, t_orig_end - now_f)
+        t_phys_end = now_f + remaining * DEGRADED_PROCESSING_FACTOR
+        if not math.isfinite(t_phys_end):
+            raise ValueError("Non-finite t_phys_end in unnoticed degraded extension.")
+        if task._masked_planned_end is None:
+            task._masked_planned_end = t_orig_end
+        task.planned_end = t_phys_end
+        planned = next(
+            (
+                operation
+                for operation in self.planned_operations
+                if (
+                    operation.job_id == task.job_id
+                    and operation.operation_id == task.operation_id
+                )
+            ),
+            None,
+        )
+        if planned is not None:
+            planned.end_time = t_phys_end
+        self.machines[machine_id].ready_time = max(
+            float(self.machines[machine_id].ready_time),
+            t_phys_end,
+        )
+        key = (task.job_id, task.operation_id)
+        for schedule_items, _start_times, end_times in zip(
+            self.schedule.schedule_items,
+            self.schedule.start_time,
+            self.schedule.end_time,
+        ):
+            if key in schedule_items:
+                index = schedule_items.index(key)
+                end_times[index] = t_phys_end
+                break
+        self._ensureDegradedFinishEvent(task, now_f)
+        return t_phys_end
+
+    def _clear_machine_masked_planned_ends(self, machine_id):
+        for job in self.jobs:
+            for task in job.tasks:
+                if task.assigned_machine == machine_id and task._masked_planned_end is not None:
+                    task._masked_planned_end = None
+
+    def startUnnoticedMachineAnomaly(
+        self,
+        machine_id,
+        anomaly_type,
+        duration,
+        source_anomaly_id,
+        current_time=None,
+        disposal_method=None,
+        insert_source="truth_eval",
+        metadata=None,
+    ):
+        """Enter Stage-1 unnoticed physical anomaly state (Mode L2, no math.inf)."""
+        machine_id = int(machine_id)
+        if not 0 <= machine_id < len(self.machines):
+            raise ValueError(f"Unknown machine_id: {machine_id}")
+        anomaly = MachineAnomalyType.normalize(anomaly_type)
+        duration = validate_machine_anomaly_duration(anomaly, duration)
+        disposal = normalize_machine_anomaly_disposal(disposal_method, anomaly)
+        now = max(
+            float(self.curr_time),
+            float(self.clock.current_simulation_time),
+        )
+        if current_time is not None:
+            now = max(now, float(current_time))
+        if not math.isfinite(now):
+            raise ValueError(f"Non-finite anomaly start time: {now!r}")
+        source_id = str(source_anomaly_id)
+        machine = self.machines[machine_id]
+
+        # Physical conflict: do not raise ValueError; report for lifecycle ledger.
+        if machine.machine_status in {"unnoticed_stopped", "failed", "repairing"}:
+            return {
+                "accepted": False,
+                "physical_conflict": True,
+                "reason": "active_stop_anomaly",
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(duration),
+                "machine_status": machine.machine_status,
+                "preempted_source_anomaly_id": None,
+                "preempted_detected_event_ids": [],
+                "interrupted_task_keys": [],
+            }
+        if machine.machine_status == "degraded" and anomaly == MachineAnomalyType.DEGRADED:
+            return {
+                "accepted": False,
+                "physical_conflict": True,
+                "reason": "active_degraded_anomaly",
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(duration),
+                "machine_status": machine.machine_status,
+                "preempted_source_anomaly_id": None,
+                "preempted_detected_event_ids": [],
+                "interrupted_task_keys": [],
+            }
+        if (
+            machine.machine_status == "unnoticed_degraded"
+            and anomaly == MachineAnomalyType.DEGRADED
+        ):
+            return {
+                "accepted": False,
+                "physical_conflict": True,
+                "reason": "active_unnoticed_degraded_anomaly",
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(duration),
+                "machine_status": machine.machine_status,
+                "preempted_source_anomaly_id": None,
+                "preempted_detected_event_ids": [],
+                "interrupted_task_keys": [],
+            }
+
+        # P2-2: Preemption cleanup when L1 (unnoticed_degraded or public degraded)
+        # is preempted by a new unnoticed L2~L4 fault.
+        preempted_source_id = None
+        preempted_detected_event_ids = []
+        if machine.machine_status == "unnoticed_degraded" and anomaly != MachineAnomalyType.DEGRADED:
+            preempted_source_id = (
+                machine.unnoticed_anomaly_context or {}
+            ).get("source_anomaly_id")
+            kept_events = []
+            for ev in self.event_queue:
+                if (
+                    isinstance(ev, AnomalyDetectedEvent)
+                    and not ev.is_fp
+                    and ev.machine_id == machine_id
+                    and (
+                        preempted_source_id is None
+                        or ev.source_anomaly_id == preempted_source_id
+                    )
+                ):
+                    ev.preempted_by = source_id
+                    preempted_detected_event_ids.append(int(ev.id))
+                    continue
+                kept_events.append(ev)
+            self.event_queue = kept_events
+            self._clear_machine_masked_planned_ends(machine_id)
+        elif machine.machine_status == "degraded" and anomaly != MachineAnomalyType.DEGRADED:
+            preempted_source_id = getattr(machine, "_active_anomaly_id", None)
+            self.event_queue = [
+                ev
+                for ev in self.event_queue
+                if not (
+                    isinstance(ev, MachineRecoveryEvent)
+                    and ev.machine_id == machine_id
+                )
+            ]
+            self._clear_machine_masked_planned_ends(machine_id)
+            machine._active_anomaly_id = None
+
+        current_tasks = [
+            task
+            for job in self.jobs
+            for task in job.tasks
+            if (
+                task.status == "processing"
+                and task.actual_end is None
+                and task.assigned_machine == machine_id
+            )
+        ]
+
+        context = {
+            "source_anomaly_id": source_id,
+            "anomaly_type": anomaly.value,
+            "duration": int(duration),
+            "disposal_method": disposal.value,
+            "t_occ": now,
+            "insert_source": str(insert_source or "truth_eval"),
+            "preempted_source_anomaly_id": preempted_source_id,
+            **dict(metadata or {}),
+        }
+
+        if anomaly == MachineAnomalyType.DEGRADED:
+            machine.machine_status = "unnoticed_degraded"
+            machine.degraded_since = now
+            machine.performance_factor = DEGRADED_PROCESSING_FACTOR
+            machine.anomaly_type = None
+            machine.anomaly_started_at = None
+            machine.recovery_time = None
+            machine.unnoticed_anomaly_context = context
+            affected = []
+            for task in current_tasks:
+                t_phys_end = self._extendUnnoticedDegradedOperation(
+                    task, machine_id, now
+                )
+                affected.append(
+                    {
+                        "task_id": task.task_id,
+                        "job_id": task.job_id,
+                        "operation_id": task.operation_id,
+                        "machine_id": machine_id,
+                        "masked_planned_end": task._masked_planned_end,
+                        "physical_planned_end": t_phys_end,
+                        "action": "unnoticed_degraded",
+                    }
+                )
+            self.updateEventQueue()
+            return {
+                "accepted": True,
+                "physical_conflict": False,
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(duration),
+                "disposal_method": disposal.value,
+                "machine_status": machine.machine_status,
+                "anomaly_started_at": now,
+                "recovery_time": None,
+                "preempted_source_anomaly_id": preempted_source_id,
+                "preempted_detected_event_ids": preempted_detected_event_ids,
+                "affected_operations": affected,
+                "interrupted_task_keys": [],
+            }
+
+        # L2~L4 -> unnoticed_stopped
+        machine.machine_status = "unnoticed_stopped"
+        machine.degraded_since = None
+        machine.performance_factor = 1.0
+        machine.anomaly_type = None
+        machine.anomaly_started_at = None
+        machine.recovery_time = None
+        machine.unnoticed_anomaly_context = context
+        machine.unnoticed_interrupted_task_key = None
+        machine.unnoticed_blocked_task_order = []
+        self._clear_machine_masked_planned_ends(machine_id)
+
+        interrupted_keys = []
+        affected = []
+        for task in current_tasks:
+            item = self._interruptTask(task, now)
+            key = (task.job_id, task.operation_id)
+            task.suspended_unnoticed = True
+            task.suspended_by_anomaly_id = source_id
+            task.ready_not_before = None
+            self.unnoticed_suspended_task_keys.add(key)
+            machine.unnoticed_interrupted_task_key = key
+            interrupted_keys.append(key)
+            item["action"] = "suspended_unnoticed"
+            affected.append(item)
+
+        self._removeMachinePendingEvents(
+            machine_id,
+            remove_starts=True,
+            remove_transports=False,
+            remove_finishes=True,
+        )
+        self.updateEventQueue()
+        return {
+            "accepted": True,
+            "physical_conflict": False,
+            "machine_id": machine_id,
+            "source_anomaly_id": source_id,
+            "anomaly_type": anomaly.value,
+            "duration": int(duration),
+            "disposal_method": disposal.value,
+            "machine_status": machine.machine_status,
+            "anomaly_started_at": now,
+            "recovery_time": None,
+            "preempted_source_anomaly_id": preempted_source_id,
+            "preempted_detected_event_ids": preempted_detected_event_ids,
+            "affected_operations": affected,
+            "interrupted_task_keys": interrupted_keys,
+        }
+
+    def acknowledgeUnnoticedAnomaly(
+        self,
+        machine_id,
+        source_anomaly_id=None,
+        detected_at=None,
+        anomaly_type=None,
+        duration=None,
+        disposal_method=None,
+        insert_source="detection",
+        is_fp=False,
+    ):
+        """Stage-2 acknowledgement transitioning unnoticed_* into public anomaly state.
+
+        Strictly complies with V3.2-P1-1: never calls replanRemainingOperations().
+        Returns ordered_released_keys = [interrupted_key?, *blocked_order] so the
+        caller rebuilds queues via _recalculate_unfinished_times with explicit
+        preferred_start_times.
+        """
+        machine_id = int(machine_id)
+        now = float(self.curr_time if detected_at is None else detected_at)
+        if not math.isfinite(now):
+            raise ValueError(f"Non-finite detected_at: {now!r}")
+        machine = self.machines[machine_id]
+        source_id = None if source_anomaly_id is None else str(source_anomaly_id)
+
+        if is_fp:
+            if machine.machine_status in ANOMALY_PRESERVED_STATUSES:
+                return {
+                    "accepted": False,
+                    "reason": "active_anomaly",
+                    "machine_id": machine_id,
+                    "source_anomaly_id": source_id,
+                    "machine_status": machine.machine_status,
+                    "ordered_released_keys": [],
+                }
+            anomaly = MachineAnomalyType.normalize(
+                anomaly_type or MachineAnomalyType.SHORT_FAILURE.value
+            )
+            dur = validate_machine_anomaly_duration(
+                anomaly,
+                10 if duration is None else duration,
+            )
+            disposal = normalize_machine_anomaly_disposal(disposal_method, anomaly)
+            result = self.startMachineAnomaly(
+                machine_id,
+                anomaly.value,
+                dur,
+                current_time=now,
+                disposal_method=disposal.value,
+                insert_source=insert_source,
+            )
+            machine._active_anomaly_id = source_id
+            # Tag the newly created recovery event with source_anomaly_id.
+            for ev in reversed(self.event_queue):
+                if isinstance(ev, MachineRecoveryEvent) and ev.machine_id == machine_id:
+                    ev.source_anomaly_id = source_id
+                    break
+            return {
+                "accepted": True,
+                "is_fp": True,
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(dur),
+                "disposal_method": disposal.value,
+                "machine_status": result["machine_status"],
+                "recovery_time": float(result["recovery_time"]),
+                "ordered_released_keys": [],
+                "interrupted_task_key": None,
+                "blocked_task_order": [],
+                "interrupted_task_keys": [
+                    (item["job_id"], item["operation_id"])
+                    for item in result.get("affected_operations", [])
+                    if "job_id" in item and "operation_id" in item
+                ],
+                "start_result": result,
+            }
+
+        if machine.machine_status not in {"unnoticed_stopped", "unnoticed_degraded"}:
+            return {
+                "accepted": False,
+                "reason": "no_unnoticed_anomaly",
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "machine_status": machine.machine_status,
+                "ordered_released_keys": [],
+            }
+        ctx = dict(machine.unnoticed_anomaly_context or {})
+        active_source_id = ctx.get("source_anomaly_id")
+        if source_id is not None and active_source_id is not None and source_id != active_source_id:
+            return {
+                "accepted": False,
+                "reason": "source_anomaly_id_mismatch",
+                "machine_id": machine_id,
+                "source_anomaly_id": source_id,
+                "active_source_anomaly_id": active_source_id,
+                "machine_status": machine.machine_status,
+                "ordered_released_keys": [],
+            }
+
+        resolved_source_id = active_source_id or source_id
+        anomaly = MachineAnomalyType.normalize(
+            anomaly_type if anomaly_type is not None else ctx.get("anomaly_type")
+        )
+        dur = validate_machine_anomaly_duration(
+            anomaly,
+            ctx.get("duration") if duration is None else duration,
+        )
+        disposal = normalize_machine_anomaly_disposal(
+            ctx.get("disposal_method") if disposal_method is None else disposal_method,
+            anomaly,
+        )
+        t_recover = now + float(dur)
+        if not math.isfinite(t_recover):
+            raise ValueError(f"Non-finite t_recover: {t_recover!r}")
+        t_occ = float(ctx.get("t_occ", now))
+
+        # Remove any stale recovery event for this machine before scheduling new one.
+        self.event_queue = [
+            ev
+            for ev in self.event_queue
+            if not (
+                isinstance(ev, MachineRecoveryEvent)
+                and ev.machine_id == machine_id
+            )
+        ]
+
+        if machine.machine_status == "unnoticed_degraded":
+            machine.machine_status = "degraded"
+            machine.anomaly_type = anomaly.value
+            machine.anomaly_started_at = t_occ
+            machine.recovery_time = t_recover
+            machine.performance_factor = DEGRADED_PROCESSING_FACTOR
+            machine._active_anomaly_id = resolved_source_id
+            machine.unnoticed_anomaly_context = None
+            # Clear masked planned ends WITHOUT re-applying 1.5x extension.
+            self._clear_machine_masked_planned_ends(machine_id)
+            self.addEvent(
+                MachineRecoveryEvent(
+                    self.newEventId(),
+                    t_recover,
+                    machine_id,
+                    anomaly.value,
+                    anomaly_started_at=t_occ,
+                    disposal_method=disposal.value,
+                    insert_source=insert_source,
+                    source_anomaly_id=resolved_source_id,
+                )
+            )
+            self.updateEventQueue()
+            return {
+                "accepted": True,
+                "is_fp": False,
+                "machine_id": machine_id,
+                "source_anomaly_id": resolved_source_id,
+                "anomaly_type": anomaly.value,
+                "duration": int(dur),
+                "disposal_method": disposal.value,
+                "machine_status": machine.machine_status,
+                "anomaly_started_at": t_occ,
+                "recovery_time": t_recover,
+                "ordered_released_keys": [],
+                "interrupted_task_key": None,
+                "blocked_task_order": [],
+                "interrupted_task_keys": [],
+            }
+
+        # Stage-2 takeover for unnoticed_stopped (L2~L4)
+        machine.machine_status = (
+            "failed"
+            if disposal == MachineAnomalyDisposal.REOPTIMIZE
+            else "repairing"
+        )
+        machine.anomaly_type = anomaly.value
+        machine.anomaly_started_at = t_occ
+        machine.recovery_time = t_recover
+        machine.performance_factor = 1.0
+        machine._active_anomaly_id = resolved_source_id
+        machine.unnoticed_anomaly_context = None
+        self._clear_machine_masked_planned_ends(machine_id)
+
+        interrupted_key = machine.unnoticed_interrupted_task_key
+        blocked_order = [
+            key for key in machine.unnoticed_blocked_task_order if key != interrupted_key
+        ]
+        ordered_released_keys = (
+            ([interrupted_key] if interrupted_key is not None else [])
+            + list(blocked_order)
+        )
+        # Sweep any orphaned suspended keys tagged with this anomaly id.
+        extra_keys = sorted(
+            key
+            for key in self.unnoticed_suspended_task_keys
+            if key not in ordered_released_keys
+            and resolved_source_id is not None
+            and self.jobs[key[0]].tasks[key[1]].suspended_by_anomaly_id == resolved_source_id
+        )
+        ordered_released_keys.extend(extra_keys)
+
+        for key in ordered_released_keys:
+            self.unnoticed_suspended_task_keys.discard(key)
+            task = self.jobs[key[0]].tasks[key[1]]
+            task.suspended_unnoticed = False
+            task.suspended_by_anomaly_id = None
+            task._masked_planned_end = None
+            task.ready_not_before = t_recover
+
+        if interrupted_key is not None:
+            interrupted_task = self.jobs[interrupted_key[0]].tasks[interrupted_key[1]]
+            if not self.jobs[interrupted_key[0]].is_canceled and interrupted_task.status in {"pending", "scheduled"}:
+                self._requeueInterruptedTask(
+                    interrupted_task,
+                    machine_id,
+                    machine_id,
+                    now,
+                    t_recover,
+                )
+
+        machine.unnoticed_interrupted_task_key = None
+        machine.unnoticed_blocked_task_order.clear()
+
+        self.addEvent(
+            MachineRecoveryEvent(
+                self.newEventId(),
+                t_recover,
+                machine_id,
+                anomaly.value,
+                anomaly_started_at=t_occ,
+                disposal_method=disposal.value,
+                insert_source=insert_source,
+                source_anomaly_id=resolved_source_id,
+            )
+        )
+        self.updateEventQueue()
+        return {
+            "accepted": True,
+            "is_fp": False,
+            "machine_id": machine_id,
+            "source_anomaly_id": resolved_source_id,
+            "anomaly_type": anomaly.value,
+            "duration": int(dur),
+            "disposal_method": disposal.value,
+            "machine_status": machine.machine_status,
+            "anomaly_started_at": t_occ,
+            "recovery_time": t_recover,
+            "ordered_released_keys": ordered_released_keys,
+            "interrupted_task_key": interrupted_key,
+            "blocked_task_order": blocked_order,
+            "interrupted_task_keys": (
+                [interrupted_key] if interrupted_key is not None else []
+            ),
+        }
+
+    def get_scheduler_visible_machine_view(self, machine_id):
+        """Return scheduler-facing machine state masking unnoticed anomalies and _masked_planned_end."""
+        machine_id = int(machine_id)
+        machine = self.machines[machine_id]
+        processing_task = next(
+            (
+                task
+                for job in self.jobs
+                for task in job.tasks
+                if (
+                    task.status == "processing"
+                    and task.actual_end is None
+                    and task.assigned_machine == machine_id
+                )
+            ),
+            None,
+        )
+        if machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
+            visible_status = (
+                "processing"
+                if processing_task is not None
+                else ("scheduled" if machine.pending_operations else "idle")
+            )
+            masked_end = None
+            if processing_task is not None:
+                masked_end = (
+                    processing_task._masked_planned_end
+                    if processing_task._masked_planned_end is not None
+                    else processing_task.planned_end
+                )
+            return {
+                "machine_id": machine_id,
+                "machine_status": visible_status,
+                "anomaly_type": None,
+                "anomaly_started_at": None,
+                "recovery_time": None,
+                "performance_factor": 1.0,
+                "processing_task_planned_end": masked_end,
+            }
+        return {
+            "machine_id": machine_id,
+            "machine_status": machine.machine_status,
+            "anomaly_type": machine.anomaly_type,
+            "anomaly_started_at": machine.anomaly_started_at,
+            "recovery_time": machine.recovery_time,
+            "performance_factor": getattr(machine, "performance_factor", 1.0),
+            "processing_task_planned_end": (
+                processing_task.planned_end if processing_task is not None else None
+            ),
+        }
+
+    def clear_unnoticed_anomalies_on_horizon_timeout(self):
+        """Clean up residual unnoticed states/flags when max_simulation_time terminates a run."""
+        cleaned_source_ids = []
+        for machine in self.machines:
+            if machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
+                ctx = machine.unnoticed_anomaly_context or {}
+                if ctx.get("source_anomaly_id"):
+                    cleaned_source_ids.append(str(ctx["source_anomaly_id"]))
+                machine.unnoticed_anomaly_context = None
+                machine.unnoticed_interrupted_task_key = None
+                machine.unnoticed_blocked_task_order.clear()
+                machine.degraded_since = None
+                machine.performance_factor = 1.0
+                machine.machine_status = "idle"
+                self._clear_machine_masked_planned_ends(machine.machine_id)
+        for key in list(self.unnoticed_suspended_task_keys):
+            job_id, op_id = key
+            if 0 <= job_id < len(self.jobs) and 0 <= op_id < len(self.jobs[job_id].tasks):
+                task = self.jobs[job_id].tasks[op_id]
+                task.suspended_unnoticed = False
+                task.suspended_by_anomaly_id = None
+                task._masked_planned_end = None
+        self.unnoticed_suspended_task_keys.clear()
+        return cleaned_source_ids
+
     def handleMachineRecoveryEvent(self, event):
         machine = self.machines[event.machine_id]
+        event_source_id = getattr(event, "source_anomaly_id", None)
+        if event_source_id is not None:
+            active_ctx = machine.unnoticed_anomaly_context or {}
+            if (
+                machine.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}
+                and active_ctx.get("source_anomaly_id") not in {None, event_source_id}
+            ):
+                event.machine_status = machine.machine_status
+                event.result = {
+                    "success": False,
+                    "ignored": True,
+                    "reason": "stale_source_anomaly_id",
+                }
+                return False
+            active_id = getattr(machine, "_active_anomaly_id", None)
+            if active_id is not None and active_id != event_source_id:
+                event.machine_status = machine.machine_status
+                event.result = {
+                    "success": False,
+                    "ignored": True,
+                    "reason": "stale_source_anomaly_id",
+                }
+                return False
         machine.machine_status = "idle"
         machine.anomaly_type = None
         machine.anomaly_started_at = None
         machine.recovery_time = None
         machine.performance_factor = 1.0
+        machine.degraded_since = None
+        machine._active_anomaly_id = None
         released_tasks = self._releaseDeferredTasksForMachine(
             event.machine_id, event.timestamp,
         )
@@ -2232,6 +2917,7 @@ class Simulator:
                 event.anomaly_type,
                 event_disposal,
                 trigger_event_id=int(event.id),
+                source_anomaly_id=event_source_id,
             )
         elif should_reoptimize and self.machine_recovery_reoptimizer is not None:
             recovery_reoptimization = self.machine_recovery_reoptimizer(
@@ -2972,6 +3658,7 @@ class Simulator:
         return (
             key in self.deferred_anomaly_tasks
             or key in self.deferred_process_stage_tasks
+            or key in self.unnoticed_suspended_task_keys
         )
 
     def _greedyUnfinishedAssignments(
@@ -3056,6 +3743,7 @@ class Simulator:
         respect_ready_not_before=False,
         defer_unavailable=True,
         priority_times=None,
+        preferred_start_times=None,
         clamp_new_transport_to_now=False,
     ):
         """
@@ -3247,10 +3935,12 @@ class Simulator:
                 continue
             anomaly_status = (
                 machine.machine_status
-                if machine.machine_status
-                in {"failed", "repairing", "degraded"}
+                if machine.machine_status in ANOMALY_PRESERVED_STATUSES
                 else None
             )
+            # Note: clearPendingOperations() clears pending_operations only,
+            # preserving unnoticed_interrupted_task_key and
+            # unnoticed_blocked_task_order until stage-2 acknowledgement.
             machine.clearPendingOperations()
             machine.ready_time = now
             machine.machine_status = anomaly_status or "idle"
@@ -3263,11 +3953,7 @@ class Simulator:
                 machine.ready_time,
                 expected_end,
             )
-            if machine.machine_status not in {
-                "failed",
-                "repairing",
-                "degraded",
-            }:
+            if machine.machine_status not in ANOMALY_PRESERVED_STATUSES:
                 machine.machine_status = "busy"
 
         obsolete_event_types = (
@@ -3352,13 +4038,20 @@ class Simulator:
             ]
             task.waiting_time = 0
 
-        preferred_start_times = (
+        effective_preferred_start_times = dict(
             getattr(self, "preferred_start_times", None) or {}
         )
+        if preferred_start_times is not None:
+            for pref_key, pref_val in preferred_start_times.items():
+                if pref_val is None or not math.isfinite(float(pref_val)):
+                    raise ValueError(
+                        f"Non-finite preferred_start_times for {pref_key}: {pref_val!r}"
+                    )
+                effective_preferred_start_times[tuple(pref_key)] = float(pref_val)
         use_preferred_order = (
             priority_times is not None
             or any(
-                (job_id, task.operation_id) in preferred_start_times
+                (job_id, task.operation_id) in effective_preferred_start_times
                 for job_id, task in unfinished_tasks
             )
         )
@@ -3368,7 +4061,7 @@ class Simulator:
             e_machine_id = assignments[(e_job_id, e_op_id)]
             est_start = max(q_rel, self.machines[e_machine_id].ready_time)
             pref_start = float(
-                preferred_start_times.get(
+                effective_preferred_start_times.get(
                     (e_job_id, e_op_id),
                     queue_priority,
                 )
@@ -4190,6 +4883,10 @@ class Simulator:
             )
         ]
         for machine in self.machines:
+            if self.has_unnoticed_anomalies():
+                raise RuntimeError(
+                    "Cannot apply full model schedule while unnoticed anomalies are active."
+                )
             machine.clearPendingOperations()
             machine.machine_status = "idle"
             machine.ready_time = 0
@@ -4557,6 +5254,43 @@ class Simulator:
             return self.handleOrderCancelEvent(event)
         elif isinstance(event, MachineAnomalyEvent):
             return self.handleMachineAnomalyEvent(event)
+        elif isinstance(event, MachinePhysicalAnomalyEvent):
+            if self.physical_anomaly_handler is not None:
+                return self.physical_anomaly_handler(event)
+            result = self.startUnnoticedMachineAnomaly(
+                event.machine_id,
+                event.anomaly_type,
+                event.duration,
+                source_anomaly_id=event.source_anomaly_id or f"phys_{event.id}",
+                current_time=event.timestamp,
+                disposal_method=event.disposal_method,
+                insert_source=event.insert_source,
+                metadata=event.payload,
+            )
+            event.machine_status = result.get("machine_status")
+            event.result = result
+            return bool(result.get("accepted"))
+        elif isinstance(event, AnomalyDetectedEvent):
+            if self.anomaly_detected_handler is not None:
+                return self.anomaly_detected_handler(event)
+            result = self.acknowledgeUnnoticedAnomaly(
+                event.machine_id,
+                source_anomaly_id=event.source_anomaly_id,
+                detected_at=event.timestamp,
+                anomaly_type=event.anomaly_type,
+                duration=event.duration,
+                disposal_method=event.disposal_method,
+                insert_source=f"detection_{event.detected_by}",
+                is_fp=event.is_fp,
+            )
+            event.result = result
+            return bool(result.get("accepted"))
+        elif isinstance(event, ClosedLoopCommandApplyEvent):
+            if self.closed_loop_command_apply_handler is not None:
+                return self.closed_loop_command_apply_handler(event)
+            self.pending_closed_loop_commands.pop(event.source_anomaly_id, None)
+            event.result = {"applied": False, "reason": "no_handler"}
+            return False
         elif isinstance(event, JobSubmitEvent):
             self.handleJobSubmitEvent(event)
         elif isinstance(event, JobStartEvent):
@@ -4876,6 +5610,10 @@ class Simulator:
                 task.material_consumption_committed = False
 
         for machine in self.machines:
+            if self.has_unnoticed_anomalies():
+                raise RuntimeError(
+                    "Cannot reset schedule via generatePlan while unnoticed anomalies are active."
+                )
             machine.clearPendingOperations()
             machine.machine_status = "idle"
             machine.ready_time = 0
@@ -5143,7 +5881,7 @@ class Simulator:
     def _startReadyOperationIfPossible(self, machine_id, current_time):
         """Schedule the first queued operation now if all constraints are met."""
         machine = self.machines[machine_id]
-        if machine.machine_status in {"failed", "repairing"}:
+        if machine.machine_status in {"failed", "repairing", "unnoticed_stopped"}:
             return False
         if any(
             task.status == "processing" and task.actual_end is None
@@ -5175,6 +5913,8 @@ class Simulator:
             or task.status not in {"pending", "scheduled"}
             or task.actual_start is not None
             or not task.transport_completed
+            or task.suspended_unnoticed
+            or self._isDeferredTask((operation.job_id, operation.operation_id))
             or (
                 task.ready_not_before is not None
                 and current_time + 1e-9 < task.ready_not_before
@@ -5366,11 +6106,7 @@ class Simulator:
             base_duration = float(
                 task.processing_times.get(machine_id, fallback_duration)
             )
-            if (
-                machine.machine_status == "degraded"
-                and machine.recovery_time is not None
-                and op_start < float(machine.recovery_time)
-            ):
+            if self._is_degraded_active(machine, op_start):
                 duration = float(
                     math.floor(base_duration * DEGRADED_PROCESSING_FACTOR)
                 )
@@ -5493,7 +6229,10 @@ class Simulator:
                 if task.stage_id == stage_id
             ]
             for task in stage_tasks:
-                if task.status == "blocked":
+                if (
+                    task.status == "blocked"
+                    and not self._isDeferredTask((job_id, task.operation_id))
+                ):
                     task.status = "pending"
             first_task = next(
                 (
@@ -5532,8 +6271,7 @@ class Simulator:
                 job.is_canceled
                 or task.stage_id != stage_id
                 or task.status != "pending"
-                or (job_id, operation_id)
-                in self.deferred_process_stage_tasks
+                or self._isDeferredTask((job_id, operation_id))
             ):
                 continue
 
@@ -6403,6 +7141,24 @@ class Simulator:
         ):
             return False
         if (
+            machine.machine_status == "unnoticed_stopped"
+            or task.suspended_unnoticed
+        ):
+            ctx = machine.unnoticed_anomaly_context or {}
+            source_id = ctx.get("source_anomaly_id")
+            key = (event.job_id, event.operation_id)
+            if not task.suspended_unnoticed:
+                task.suspended_unnoticed = True
+                task.suspended_by_anomaly_id = source_id
+            self.unnoticed_suspended_task_keys.add(key)
+            task.ready_not_before = None
+            if (
+                key != machine.unnoticed_interrupted_task_key
+                and key not in machine.unnoticed_blocked_task_order
+            ):
+                machine.unnoticed_blocked_task_order.append(key)
+            return False
+        if (
             machine.machine_status in {"failed", "repairing"}
             or (
                 task.ready_not_before is not None
@@ -6439,14 +7195,14 @@ class Simulator:
         elif not task.transport_completed:
             return False
         time1 = event.timestamp
-        time2 = job.operation_times[event.operation_id][event.machine_id]
-        if (
-            machine.machine_status == "degraded"
-            and machine.recovery_time is not None
-            and time1 < machine.recovery_time
-        ):
+        base_time2 = job.operation_times[event.operation_id][event.machine_id]
+        time2 = base_time2
+        started_during_unnoticed_degraded = (
+            machine.machine_status == "unnoticed_degraded"
+        )
+        if self._is_degraded_active(machine, time1):
             time2 = math.floor(
-                time2 * DEGRADED_PROCESSING_FACTOR
+                base_time2 * DEGRADED_PROCESSING_FACTOR
             )
         next_planned_operation = machine.nextPendingOperation()
         if (
@@ -6529,6 +7285,8 @@ class Simulator:
         task.actual_start = time1
         task.planned_start = time1
         task.planned_end = finish_time
+        if started_during_unnoticed_degraded:
+            task._masked_planned_end = time1 + base_time2
         task.transport_completed = True
         task.current_location_machine = event.machine_id
         planned_operation = next(
@@ -6572,6 +7330,7 @@ class Simulator:
         task.status = "completed"
         task.assigned_machine = event.machine_id
         task.actual_end = event.timestamp
+        task._masked_planned_end = None
         task.current_location_machine = event.machine_id
         planned_operation = next(
             (

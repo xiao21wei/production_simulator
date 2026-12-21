@@ -275,7 +275,6 @@ class MachineDetectionDataProvider:
 
     def events(self, machine_id=0):
         """Return all labelled fault intervals for one machine."""
-        self._require_legacy_analysis()
         machine_id = int(machine_id)
         if machine_id < 0:
             raise ValueError("machine_id must be non-negative.")
@@ -283,6 +282,10 @@ class MachineDetectionDataProvider:
             "/api/v1/events",
             {"machine_id": machine_id},
         )
+
+    def kpi_thresholds(self):
+        """Return zero-leakage KPI threshold parameters for this process."""
+        return self._get_json("/api/v1/kpi/thresholds")
 
     def stream(self, machine_id=0, from_t=0, count=20, features=None):
         """Return a short sequence used for future-label visualisation."""
@@ -305,21 +308,26 @@ class MachineDetectionDataProvider:
             },
         )
 
-    def predict(self, t=0, machine_count=1):
+    def predict(self, t=0, machine_count=1, include_truth=False, detector="ai"):
         machine_count = int(machine_count)
         if not 1 <= machine_count <= 500:
             raise ValueError(
                 "machine_count must be between 1 and 500."
             )
+        normalized_detector = str(detector or "ai").strip().lower()
+        include_truth_flag = bool(include_truth)
         if self.protocol == "mfddt":
+            query = {
+                "t": max(0, int(t)),
+                "machine_count": machine_count,
+                "include_detail": "true",
+                "include_truth": "true" if include_truth_flag else "false",
+            }
+            if normalized_detector != "ai":
+                query["detector"] = normalized_detector
             payload = self._get_json(
                 "/api/v1/detect/batch",
-                {
-                    "t": max(0, int(t)),
-                    "machine_count": machine_count,
-                    "include_detail": "true",
-                    "include_truth": "false",
-                },
+                query,
             )
             predictions = []
             for result in payload.get("results", []):
@@ -345,20 +353,30 @@ class MachineDetectionDataProvider:
             return {
                 "t": int(payload.get("t", t)),
                 "prediction_interval": self.prediction_interval,
+                "detector": payload.get("detector", normalized_detector),
+                "decision_mode": payload.get("decision_mode"),
+                "model_release": payload.get("model_release"),
+                "seed": payload.get("seed"),
+                "measured_inference_ms": payload.get("measured_inference_ms"),
                 "predictions": predictions,
             }
         machine_ids = range(machine_count)
         with ThreadPoolExecutor(
             max_workers=min(4, max(1, machine_count))
         ) as executor:
+            single_query_base = {
+                "t": max(0, int(t)),
+                "include_truth": "true" if include_truth_flag else "false",
+            }
+            if normalized_detector != "ai":
+                single_query_base["detector"] = normalized_detector
             futures = {
                 machine_id: executor.submit(
                     self._get_json,
                     "/api/v1/predict",
                     {
                         "machine_id": machine_id,
-                        "t": max(0, int(t)),
-                        "include_truth": "false",
+                        **single_query_base,
                     },
                 )
                 for machine_id in machine_ids
@@ -387,6 +405,17 @@ class MachineDetectionDataProvider:
                                 payload.get("is_alarm", False)
                             ),
                             "model": payload.get("model"),
+                            "detector": payload.get(
+                                "detector", normalized_detector
+                            ),
+                            "decision_mode": payload.get("decision_mode"),
+                            "model_release": payload.get("model_release"),
+                            "seed": payload.get("seed"),
+                            "measured_inference_ms": payload.get(
+                                "measured_inference_ms"
+                            ),
+                            "kpi_detail": payload.get("kpi_detail"),
+                            "truth": payload.get("truth"),
                         }
                     )
                 except Exception as exc:
@@ -396,6 +425,13 @@ class MachineDetectionDataProvider:
                             "t": int(t),
                             "error": str(exc),
                             "is_alarm": False,
+                            "detector": normalized_detector,
+                            "decision_mode": None,
+                            "model_release": None,
+                            "seed": None,
+                            "measured_inference_ms": None,
+                            "kpi_detail": None,
+                            "truth": None,
                         }
                     )
         return {
