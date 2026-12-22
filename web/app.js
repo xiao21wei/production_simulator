@@ -480,6 +480,9 @@ const elements = {
   managementComparisonDeltas: document.querySelector(
     "#management-comparison-deltas"
   ),
+  managementDualMetricCards: document.querySelector(
+    "#management-dual-metric-cards"
+  ),
   managementEventCounts: document.querySelector(
     "#management-event-counts"
   ),
@@ -4401,9 +4404,13 @@ function setManagementEfficiencyStatus(text, tone = "idle") {
     `status-pill ${tone}`;
 }
 
+function managementFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function formatManagementMetric(value, digits = 2) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
+  const numeric = managementFiniteNumber(value);
+  if (numeric === null) {
     return "--";
   }
   return numeric.toFixed(digits);
@@ -4454,15 +4461,15 @@ function renderManagementKpis(container, result) {
       `${averagePrefix}交付成本`,
       formatManagementMetric(result.penalty, 1),
     ],
-    ["完成作业", `${result.finished_jobs} / ${result.total_jobs}`],
-    ["取消作业", result.canceled_jobs],
-    ["重调度次数", result.reoptimization_count],
+    ["完成作业", `${formatManagementMetric(result.finished_jobs, 0)} / ${formatManagementMetric(result.total_jobs, 0)}`],
+    ["取消作业", formatManagementMetric(result.canceled_jobs, 0)],
+    ["重调度次数", formatManagementMetric(result.reoptimization_count, 0)],
     ...(
       result.manual_workflow
         ? [
             [
               "人工事件单 / 作废",
-              `${result.manual_workflow.episode_count ?? 0} / ${result.manual_workflow.obsolete_count ?? 0}`,
+              `${formatManagementMetric(result.manual_workflow.episode_count, 0)} / ${formatManagementMetric(result.manual_workflow.obsolete_count, 0)}`,
             ],
             [
               "平均决策时延",
@@ -4489,53 +4496,30 @@ function renderManagementKpis(container, result) {
 }
 
 function managementInstanceOptimizationRate(item, objectiveKey) {
-  const manualValue = Number(item?.manual?.[objectiveKey]);
-  const closedValue = Number(item?.closed_loop?.[objectiveKey]);
+  const manualValue = managementFiniteNumber(item?.manual?.[objectiveKey]);
+  const closedValue = managementFiniteNumber(item?.closed_loop?.[objectiveKey]);
   if (
     !item?.success
-    || !Number.isFinite(manualValue)
-    || !Number.isFinite(closedValue)
+    || manualValue === null
+    || closedValue === null
     || manualValue === 0
   ) {
     return null;
   }
-  return (manualValue - closedValue) / Math.abs(manualValue) * 100;
-}
-
-function managementAverageOptimizationRate(result, objectiveKey) {
-  const rates = (result.results || [])
-    .map((item) => managementInstanceOptimizationRate(item, objectiveKey))
-    .filter((value) => value != null);
-  if (rates.length === 0) {
-    return null;
-  }
-  return rates.reduce((sum, value) => sum + value, 0) / rates.length;
+  return managementFiniteNumber(
+    (manualValue - closedValue) / Math.abs(manualValue) * 100,
+  );
 }
 
 function renderManagementComparison(result) {
   elements.managementComparisonDeltas.replaceChildren();
   const comparison = { ...(result.comparison || {}) };
-  for (const [objectiveKey, rateKey] of [
-    ["makespan", "makespan_optimization_rate"],
-    ["energy", "energy_optimization_rate"],
-    ["penalty", "penalty_optimization_rate"],
-  ]) {
-    const rate = managementAverageOptimizationRate(result, objectiveKey);
-    if (rate != null) {
-      comparison[rateKey] = Number(rate.toFixed(2));
-    }
-  }
-  if (Number.isFinite(Number(comparison.makespan_optimization_rate))) {
-    comparison.makespan_target_met = (
-      Number(comparison.makespan_optimization_rate) >= 30
-    );
-  }
   const averagePrefix = Number(result.dataset_count || 0) > 1
     ? "平均（单实例等权）"
     : "";
   const items = [
     [
-      `${averagePrefix}完工时间优化率（目标 ≥30%）`,
+      `${averagePrefix}完工时间优化率`,
       comparison.makespan_optimization_rate,
       false,
       true,
@@ -4563,20 +4547,79 @@ function renderManagementComparison(result) {
   for (const [label, value, lowerIsBetter, percent] of items) {
     const card = document.createElement("div");
     card.className = "management-delta-card";
-    const numeric = Number(value);
-    if (Number.isFinite(numeric) && numeric < 0) {
+    const numeric = managementFiniteNumber(value);
+    if (result.status === "pending_review" || numeric === null) {
+      card.classList.add("pending");
+    } else if (numeric < 0) {
       card.classList.add(lowerIsBetter ? "good" : "bad");
-    } else if (Number.isFinite(numeric) && numeric > 0) {
+    } else if (numeric > 0) {
       card.classList.add(lowerIsBetter ? "bad" : "good");
     }
     const title = document.createElement("span");
     title.textContent = label;
     const strong = document.createElement("strong");
-    strong.textContent = typeof value === "number"
-      ? `${value > 0 ? "+" : ""}${value}${percent ? "%" : ""}`
-      : value;
+    strong.textContent = numeric !== null
+      ? `${numeric > 0 ? "+" : ""}${formatManagementMetric(numeric)}${percent ? "%" : ""}`
+      : "--";
     card.append(title, strong);
     elements.managementComparisonDeltas.append(card);
+  }
+  renderManagementDualMetricCards(result);
+}
+
+function renderManagementDualMetricCards(result) {
+  const container = elements.managementDualMetricCards;
+  if (!container) {
+    return;
+  }
+  container.replaceChildren();
+  const dual = result?.dual_metrics || {};
+  const formatPct = (val) => (
+    typeof val === "number" && Number.isFinite(val)
+      ? `${val > 0 ? "+" : ""}${val.toFixed(2)}%`
+      : "--"
+  );
+  const effMacro = dual.efficiency_improvement_macro || {};
+  const r1Macro = dual.response_metric_1_makespan_macro || {};
+  const targets = { ...(result.config_snapshot || {}), ...(dual.targets || {}) };
+  const cards = [
+    [
+      "项目指标 3.1 · 最大完工时间 Cmax 缩短率",
+      r1Macro,
+      targets.response_time_reduction_target,
+      dual.response_metric_1_target_met,
+    ],
+    [
+      "课题指标 1.1 · 异常管控效率提升率",
+      effMacro,
+      targets.efficiency_improvement_target,
+      dual.efficiency_target_met,
+    ],
+  ];
+  for (const [label, metric, configuredTarget, targetMet] of cards) {
+    const target = managementFiniteNumber(configuredTarget);
+    const value = managementFiniteNumber(metric.value);
+    const pending = dual.status !== "ok" || metric.status !== "ok"
+      || target === null || value === null;
+    const card = document.createElement("div");
+    card.className = "management-delta-card";
+    if (pending) {
+      card.classList.add("pending");
+    } else if (targetMet === true && value > target) {
+      card.classList.add("good");
+    } else {
+      card.classList.add("bad");
+    }
+    const title = document.createElement("span");
+    title.textContent = `${label}（${target === null ? "阈值待复核" : `> ${target}%`}）`;
+    const strong = document.createElement("strong");
+    strong.textContent = formatPct(value);
+    const status = document.createElement("span");
+    status.textContent = pending ? "待复核" : (
+      targetMet === true && value > target ? "达标" : "未达标"
+    );
+    card.append(title, strong, status);
+    container.append(card);
   }
 }
 
@@ -4598,14 +4641,12 @@ function renderManagementEventCounts(result) {
       "平均异常注入窗口",
       formatManagementMetric(result.anomaly_horizon, 1),
     ],
-    ["随机种子", result.anomaly_seed ?? "--"],
+    ["随机种子", formatManagementMetric(result.anomaly_seed, 0)],
     ...(
       result.test_mode === "cached_anomaly_replay"
         ? [[
             "缓存异常事件",
-            String(
-              result.anomaly_cache_summary?.alarm_count ?? 0
-            ),
+            formatManagementMetric(result.anomaly_cache_summary?.alarm_count, 0),
           ]]
         : []
     ),
@@ -4642,7 +4683,7 @@ function renderManagementEventCounts(result) {
       const name = document.createElement("span");
       name.textContent = label;
       const value = document.createElement("strong");
-      value.textContent = data[key] ?? 0;
+      value.textContent = formatManagementMetric(data[key], 0);
       row.append(name, value);
       wrapper.append(row);
     }
@@ -5268,6 +5309,9 @@ async function runManagementEfficiencyComparison() {
     });
     const result = await response.json();
     if (!response.ok || !result.success) {
+      if (result.dual_metrics) {
+        renderManagementComparison(result);
+      }
       const failedResults = (result.results || []).filter(
         (item) => !item.success,
       );
@@ -5302,11 +5346,13 @@ async function runManagementEfficiencyComparison() {
       `对比完成 · ${result.completed_datasets}/${result.requested_datasets}`
         + ` · 并行 ${result.parallel_workers}`
         + (
-          result.comparison?.makespan_target_met
+          result.dual_metrics?.status === "pending_review"
+            ? " · 指标待复核"
+            : result.comparison?.makespan_target_met
             ? " · 完工目标达成"
             : " · 完工目标未达"
         ),
-      result.partial_failure ? "failed" : "finished",
+      result.dual_metrics?.status === "pending_review" ? "idle" : "finished",
     );
   } catch (error) {
     setManagementEfficiencyStatus("对比失败", "failed");

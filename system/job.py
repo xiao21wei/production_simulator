@@ -51,6 +51,9 @@ class Task:
         self.ready_not_before = None
         self.interrupted_at = None
         self.interrupted_processing_energy = 0
+        self.suspended_unnoticed = False
+        self.suspended_by_anomaly_id = None
+        self._masked_planned_end = None
 
     @property
     def processing_time(self):

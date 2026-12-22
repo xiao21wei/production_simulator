@@ -83,7 +83,7 @@ class ManualControlWorkflowTest(unittest.TestCase):
         for obsolete in (False, True):
             with self.subTest(obsolete=obsolete):
                 sim = self._build_chain_sim()
-                workflow = ManualControlWorkflow()
+                workflow = ManualControlWorkflow(action_executor=lambda *_: {"applied": True})
                 task, machine = sim.jobs[0].tasks[0], sim.machines[0]
                 first = workflow.on_material_shortage(sim, task, machine, {}, {}, 0.0)
                 if obsolete:

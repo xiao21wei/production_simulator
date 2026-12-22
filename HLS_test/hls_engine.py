@@ -1,16 +1,136 @@
 from __future__ import annotations
 
 import json
+import math
+import ntpath
 import os
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+
+_LOCAL_PATH = type(Path())
+HLS_ENVIRONMENT = {
+    "HLS_ENABLE_GREEDY": "1",
+    "HLS_ENABLE_GENETIC": "1",
+    "HLS_ENABLE_TABU": "1",
+    "HLS_ENABLE_GUIDED_SEARCH": "1",
+    "HLS_ENABLE_RESTARTS": "1",
+    "HLS_GREEDY_RL": "0",
+    "HLS_TABU_RL": "0",
+    "HLS_PRINT_RESULT_JSON": "1",
+    "HLS_GA_ACTIVE_DECODE": "1",
+    "HLS_GA_LOCAL_RESTART": "1",
+    "HLS_GA_WORKLOAD_REDISTRIBUTION": "1",
+    "HLS_ROUTE_AWARE_METHOD_SELECTION": "1",
+    "HLS_RESTART_STAGNATION_CALLS": "8",
+    "HLS_TABU_STAGNATION_LIMIT": "20",
+    "HLS_TABU_CONTINUOUS_TRAJECTORY": "1",
+    "OMP_NUM_THREADS": "1",
+}
+_WSL_SEMAPHORE = None
+_WSL_SEMAPHORE_LOCK = threading.Lock()
+
+# A per-run process group and token allow cleanup without stopping the distro.
+_WSL_RUN_SCRIPT = """
+import json, os, signal, subprocess, sys
+path, token = sys.argv[1:3]
+if not os.path.isdir(os.path.dirname(path)) or os.path.exists(path + '.cancel'):
+    sys.exit(125)
+child = subprocess.Popen(sys.argv[3:], start_new_session=True)
+def stop(*args):
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+try:
+    with open('/proc/%s/stat' % child.pid) as stream:
+        start = stream.read().rsplit(')', 1)[1].split()[19]
+    with open(path + '.tmp', 'w') as stream:
+        json.dump({'pid': child.pid, 'start': start, 'token': token}, stream)
+    os.replace(path + '.tmp', path)
+    if os.path.exists(path + '.cancel'):
+        stop()
+    code = child.wait()
+finally:
+    stop()
+sys.exit(code)
+"""
+_WSL_CLEANUP_SCRIPT = """
+import glob, json, os, signal, sys, time
+path, token = sys.argv[1:3]
+with open(path + '.cancel', 'w') as stream:
+    stream.write(token)
+if not os.path.isfile(path):
+    sys.exit(0)
+with open(path) as stream:
+    info = json.load(stream)
+if info.get('token') != token:
+    raise RuntimeError('HLS cleanup token mismatch')
+pid = int(info['pid'])
+try:
+    with open('/proc/%s/stat' % pid) as stream:
+        start = stream.read().rsplit(')', 1)[1].split()[19]
+    if start != info['start']:
+        raise RuntimeError('HLS cleanup process identity changed')
+except FileNotFoundError:
+    pass
+def members():
+    found = []
+    for path in glob.glob('/proc/[0-9]*/stat'):
+        try:
+            with open(path) as stream:
+                fields = stream.read().rsplit(')', 1)[1].split()
+            if int(fields[2]) == pid and fields[0] != 'Z':
+                found.append(int(path.split('/')[2]))
+        except (OSError, ValueError):
+            pass
+    return found
+for sig, delay in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+    if not members():
+        break
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        break
+    deadline = time.monotonic() + delay
+    while members() and time.monotonic() < deadline:
+        time.sleep(.05)
+if members():
+    raise RuntimeError('HLS process group did not exit')
+"""
+
+
+def _get_wsl_semaphore():
+    global _WSL_SEMAPHORE
+    with _WSL_SEMAPHORE_LOCK:
+        if _WSL_SEMAPHORE is None:
+            try:
+                limit = int(os.environ.get("HLS_WSL_MAX_CONCURRENCY", "4"))
+            except ValueError as exc:
+                raise ValueError("HLS_WSL_MAX_CONCURRENCY must be an integer >= 1") from exc
+            if limit < 1:
+                raise ValueError("HLS_WSL_MAX_CONCURRENCY must be >= 1")
+            _WSL_SEMAPHORE = threading.BoundedSemaphore(limit)
+        return _WSL_SEMAPHORE
 
 
 class HLSDeploymentEngine:
@@ -20,14 +140,29 @@ class HLSDeploymentEngine:
         executable: Path,
     ) -> None:
         self.config = config
+        candidate = _LOCAL_PATH(executable).resolve()
+        self._use_wsl = os.name == "nt" and self._is_elf(candidate)
+        self._wsl_distro = os.environ.get("HLS_WSL_DISTRO", "Ubuntu-22.04")
+        if self._use_wsl:
+            self._windows_to_wsl_path(candidate)
+            self._wsl_semaphore = _get_wsl_semaphore()
         self.executable = self._prepare_executable(executable)
+
+    @staticmethod
+    def _is_elf(executable: Path) -> bool:
+        if not executable.is_file():
+            return False
+        with executable.open("rb") as stream:
+            return stream.read(4) == b"\x7fELF"
 
     @staticmethod
     def _prepare_executable(executable: Path) -> Path:
         """Restore the execute bit lost by archive uploads when necessary."""
-        executable = Path(executable).resolve()
+        executable = _LOCAL_PATH(executable).resolve()
         if not executable.is_file():
             raise FileNotFoundError(f"HLS executable not found: {executable}")
+        if os.name == "nt" and HLSDeploymentEngine._is_elf(executable):
+            return executable
 
         if os.access(executable, os.X_OK):
             return executable
@@ -58,6 +193,88 @@ class HLSDeploymentEngine:
                 f"Copied HLS executable is not executable: {copied}"
             )
         return copied
+
+    @staticmethod
+    def _windows_to_wsl_path(path) -> str:
+        candidate = PureWindowsPath(ntpath.normpath(str(path)))
+        if candidate.drive.startswith("\\\\"):
+            raise ValueError("UNC paths are not supported by the HLS WSL runner")
+        if not candidate.is_absolute() or not re.fullmatch(r"[A-Za-z]:", candidate.drive):
+            raise ValueError("HLS WSL paths must be drive-qualified absolute paths")
+        return str(PurePosixPath("/mnt", candidate.drive[0].lower(), *candidate.parts[1:]))
+
+    @staticmethod
+    def _merge_wslenv(environment) -> None:
+        entries = {}
+        for entry in environment.get("WSLENV", "").split(":"):
+            if entry:
+                name, _, flags = entry.partition("/")
+                if name in entries:
+                    flags = "".join(dict.fromkeys(entries[name] + flags))
+                entries[name] = flags
+        for name in HLS_ENVIRONMENT:
+            flags = entries.get(name, "").replace("w", "")
+            entries[name] = "".join(dict.fromkeys(flags + "u"))
+        environment["WSLENV"] = ":".join(
+            name + ("/" + flags if flags else "") for name, flags in entries.items()
+        )
+
+    def _cleanup_wsl_run(self, pid_path, token, environment) -> None:
+        completed = subprocess.run(
+            ["wsl.exe", "-d", self._wsl_distro, "--exec", "python3", "-c",
+             _WSL_CLEANUP_SCRIPT, pid_path, token],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=12, env=environment, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if completed.returncode:
+            raise RuntimeError(f"HLS WSL cleanup failed: {completed.stderr[-2000:]}")
+
+    def _run_wsl(self, command, environment, hls_budget):
+        self._merge_wslenv(environment)
+        mapped = [
+            self._windows_to_wsl_path(command[0]),
+            self._windows_to_wsl_path(command[1]), *command[2:],
+        ]
+        with self._wsl_semaphore, tempfile.TemporaryDirectory(prefix="hls_wsl_") as directory:
+            pid_path = self._windows_to_wsl_path(_LOCAL_PATH(directory) / "process.json")
+            token = uuid.uuid4().hex
+            argv = [
+                "wsl.exe", "-d", self._wsl_distro, "--exec", "python3", "-c",
+                _WSL_RUN_SCRIPT, pid_path, token, "timeout", "--signal=TERM",
+                "--kill-after=5", str(hls_budget + 10), *mapped,
+            ]
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            try:
+                stdout, stderr = process.communicate(timeout=hls_budget + 20.0)
+            except BaseException as exc:
+                cleanup_error = None
+                try:
+                    self._cleanup_wsl_run(pid_path, token, environment)
+                except Exception as error:
+                    cleanup_error = error
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        process.communicate(timeout=7)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    raise RuntimeError(
+                        f"HLS WSL solver exceeded {hls_budget + 20}s process limit"
+                        + (f"; {cleanup_error}" if cleanup_error else "")
+                    ) from exc
+                if cleanup_error is not None:
+                    raise RuntimeError(f"HLS WSL execution and cleanup failed: {cleanup_error}") from exc
+                raise
+            self._cleanup_wsl_run(pid_path, token, environment)
+            return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
     def predict(self, request: dict[str, Any] | None) -> dict[str, Any]:
         request = request or {}
@@ -140,7 +357,10 @@ class HLSDeploymentEngine:
 
         with tempfile.TemporaryDirectory(prefix="hls_fjsp_") as temp_dir:
             instance_path = Path(temp_dir) / f"{instance_name}.fjs"
-            instance_path.write_text(normalized_raw, encoding="utf-8")
+            instance_path.write_text(
+                self._native_solver_raw(normalized_raw, dimensions),
+                encoding="utf-8",
+            )
             started_at = time.monotonic()
             portfolio_seeds = self._portfolio_seeds(seed)
             native_results = self._run_native_portfolio(
@@ -156,6 +376,11 @@ class HLSDeploymentEngine:
             )
             elapsed = time.monotonic() - started_at
 
+        for candidate in native_results:
+            self._validate_schedule(candidate["schedule"], dimensions)
+            makespan = float(candidate["makespan"])
+            if not math.isfinite(makespan) or makespan <= 0:
+                raise RuntimeError("HLS returned a non-positive or non-finite makespan")
         result = min(
             native_results,
             key=lambda item: int(item["makespan"]),
@@ -292,47 +517,41 @@ class HLSDeploymentEngine:
             str(seed),
         ]
         environment = os.environ.copy()
-        environment.update(
-            {
-                "HLS_ENABLE_GREEDY": "1",
-                "HLS_ENABLE_GENETIC": "1",
-                "HLS_ENABLE_TABU": "1",
-                "HLS_ENABLE_GUIDED_SEARCH": "1",
-                "HLS_ENABLE_RESTARTS": "1",
-                "HLS_GREEDY_RL": "0",
-                "HLS_TABU_RL": "0",
-                "HLS_PRINT_RESULT_JSON": "1",
-                "HLS_GA_ACTIVE_DECODE": "1",
-                "HLS_GA_LOCAL_RESTART": "1",
-                "HLS_GA_WORKLOAD_REDISTRIBUTION": "1",
-                "HLS_ROUTE_AWARE_METHOD_SELECTION": "1",
-                "HLS_RESTART_STAGNATION_CALLS": "8",
-                "HLS_TABU_STAGNATION_LIMIT": "20",
-                "HLS_TABU_CONTINUOUS_TRAJECTORY": "1",
-                "OMP_NUM_THREADS": "1",
-            }
-        )
+        environment.update(HLS_ENVIRONMENT)
         try:
-            completed = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=hls_budget + 20.0,
-                env=environment,
-            )
+            if self._use_wsl:
+                completed = self._run_wsl(command, environment, hls_budget)
+            else:
+                completed = subprocess.run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=hls_budget + 20.0,
+                    env=environment,
+                )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
                 f"HLS solver exceeded the "
                 f"{hls_budget + 20.0:.0f}s process limit"
             ) from exc
         if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout)[-2000:].strip()
+            detail = f"stderr={completed.stderr[-2000:]!r}; stdout={completed.stdout[-2000:]!r}"
             raise RuntimeError(
                 f"HLS solver exited with status "
                 f"{completed.returncode}: {detail}"
             )
-        result = self._parse_result(completed.stdout)
+        try:
+            result = self._parse_result(completed.stdout)
+            if not isinstance(result, dict) or not isinstance(result.get("schedule"), list):
+                raise RuntimeError("HLS returned an invalid result object")
+            makespan = float(result["makespan"])
+            if not math.isfinite(makespan) or makespan <= 0:
+                raise RuntimeError("HLS returned a non-positive or non-finite makespan")
+        except (RuntimeError, TypeError, ValueError, KeyError) as exc:
+            raise RuntimeError(
+                f"{exc}; stderr={completed.stderr[-2000:]!r}; stdout={completed.stdout[-2000:]!r}"
+            ) from exc
         result["seed"] = seed
         return result
 
@@ -486,6 +705,43 @@ class HLSDeploymentEngine:
                 "jobs": normalized_jobs,
             },
         )
+
+    @staticmethod
+    def _native_solver_raw(
+        normalized_raw: str,
+        dimensions: dict[str, Any],
+    ) -> str:
+        """Compact header machine count so native C++ always detects 1-based input.
+
+        The compiled ``production_scheduling`` binary treats an ``.fjs`` file as
+        1-based only when the maximum machine ID appearing in the operations
+        equals the header's ``num_machines`` field. When trailing machines are
+        unused or temporarily excluded during closed-loop reoptimization,
+        ``max_used_machine < num_machines`` causes the binary to skip ``-1``
+        conversion and emit 1-based machine IDs. Only the temporary native input
+        header is compacted; Python-side ``dimensions["num_machines"]``,
+        ``n_machines``, validation, and downstream matrices remain unchanged.
+        """
+        used_machines = [
+            machine_id
+            for job in dimensions["jobs"]
+            for operations in job
+            for machine_id, _ in operations
+        ]
+        if not used_machines:
+            return normalized_raw
+        max_used_machine = max(used_machines)
+        if max_used_machine >= int(dimensions["num_machines"]):
+            return normalized_raw
+        lines = normalized_raw.splitlines()
+        if not lines:
+            return normalized_raw
+        header = lines[0].split()
+        if len(header) < 2:
+            return normalized_raw
+        header[1] = str(max_used_machine)
+        lines[0] = " ".join(header)
+        return "\n".join(lines) + ("\n" if normalized_raw.endswith("\n") else "")
 
     def _solve_cpsat(
         self,
@@ -752,7 +1008,7 @@ class HLSDeploymentEngine:
         for row in schedule:
             start = float(row["start_time"])
             end = float(row["end_time"])
-            if start < 0 or end < start:
+            if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end < start:
                 raise RuntimeError("HLS returned an invalid time interval")
             job_id = int(row["job_id"])
             operation_id = int(row["operation_index"])

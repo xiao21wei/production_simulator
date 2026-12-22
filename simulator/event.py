@@ -22,6 +22,9 @@ class EventType(Enum):
     MANUAL_PHASE_FINISH = "manual_phase_finish"
     MANUAL_COMMAND_APPLY = "manual_command_apply"
     MANUAL_FEEDBACK_FINISH = "manual_feedback_finish"
+    MACHINE_PHYSICAL_ANOMALY = "machine_physical_anomaly"
+    ANOMALY_DETECTED = "anomaly_detected"
+    CLOSED_LOOP_COMMAND_APPLY = "closed_loop_command_apply"
 
 
 class BaseEvent:
@@ -68,6 +71,12 @@ class BaseEvent:
             return EventType.MANUAL_COMMAND_APPLY
         elif isinstance(self, ManualFeedbackFinishEvent):
             return EventType.MANUAL_FEEDBACK_FINISH
+        elif isinstance(self, MachinePhysicalAnomalyEvent):
+            return EventType.MACHINE_PHYSICAL_ANOMALY
+        elif isinstance(self, AnomalyDetectedEvent):
+            return EventType.ANOMALY_DETECTED
+        elif isinstance(self, ClosedLoopCommandApplyEvent):
+            return EventType.CLOSED_LOOP_COMMAND_APPLY
         # elif isinstance(self, OrderUpdateEvent):
         #     return EventType.ORDER_UPDATE
         # elif isinstance(self, OperationTimeUpdateEvent):
@@ -366,6 +375,7 @@ class MachineRecoveryEvent(BaseEvent):
         anomaly_started_at=None,
         disposal_method=None,
         insert_source=None,
+        source_anomaly_id=None,
     ):
         super().__init__(id, timestamp)
         self.machine_id = machine_id
@@ -377,7 +387,110 @@ class MachineRecoveryEvent(BaseEvent):
         self.insert_source = (
             None if insert_source is None else str(insert_source)
         )
+        self.source_anomaly_id = (
+            None if source_anomaly_id is None else str(source_anomaly_id)
+        )
         self.machine_status = None
+        self.result = None
+
+
+class MachinePhysicalAnomalyEvent(BaseEvent):
+    """Stage-1 physical anomaly injection event (Mode L2 unnoticed state)."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        machine_id,
+        anomaly_type,
+        duration,
+        source_anomaly_id=None,
+        process_id=None,
+        raw_true_class=None,
+        disposal_method=None,
+        insert_source="truth_eval",
+        payload=None,
+    ):
+        super().__init__(id, timestamp)
+        self.machine_id = int(machine_id)
+        self.anomaly_type = anomaly_type
+        self.duration = float(duration)
+        self.source_anomaly_id = (
+            None if source_anomaly_id is None else str(source_anomaly_id)
+        )
+        self.process_id = None if process_id is None else int(process_id)
+        self.raw_true_class = raw_true_class
+        self.disposal_method = (
+            None if disposal_method is None else str(disposal_method)
+        )
+        self.insert_source = str(insert_source or "truth_eval")
+        self.payload = dict(payload or {})
+        self.machine_status = None
+        self.result = None
+
+
+class AnomalyDetectedEvent(BaseEvent):
+    """Stage-2 detection/acknowledgement event (TP, FN timeout, or FP)."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        machine_id,
+        source_anomaly_id=None,
+        detected_by="ai",
+        is_fp=False,
+        anomaly_type=None,
+        duration=None,
+        disposal_method=None,
+        process_id=None,
+        raw_pred_class=None,
+        payload=None,
+    ):
+        super().__init__(id, timestamp)
+        self.machine_id = int(machine_id)
+        self.source_anomaly_id = (
+            None if source_anomaly_id is None else str(source_anomaly_id)
+        )
+        self.detected_by = str(detected_by or "ai")
+        self.is_fp = bool(is_fp)
+        self.anomaly_type = anomaly_type
+        self.duration = None if duration is None else float(duration)
+        self.disposal_method = (
+            None if disposal_method is None else str(disposal_method)
+        )
+        self.process_id = None if process_id is None else int(process_id)
+        self.raw_pred_class = raw_pred_class
+        self.payload = dict(payload or {})
+        self.preempted_by = None
+        self.result = None
+
+
+class ClosedLoopCommandApplyEvent(BaseEvent):
+    """Delayed closed-loop command application event with revalidation."""
+
+    def __init__(
+        self,
+        id,
+        timestamp,
+        source_anomaly_id,
+        machine_id,
+        action_type,
+        target_task_keys=None,
+        disposal_method=None,
+        payload=None,
+    ):
+        super().__init__(id, timestamp)
+        self.source_anomaly_id = (
+            None if source_anomaly_id is None else str(source_anomaly_id)
+        )
+        self.machine_id = int(machine_id)
+        self.action_type = str(action_type)
+        self.target_task_keys = list(target_task_keys or [])
+        self.disposal_method = (
+            None if disposal_method is None else str(disposal_method)
+        )
+        self.payload = dict(payload or {})
         self.result = None
 
 

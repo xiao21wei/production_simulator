@@ -8,6 +8,8 @@ model-test implementations on master.
 from __future__ import annotations
 
 import copy
+import logging
+import math
 import random
 import threading
 import time
@@ -25,8 +27,25 @@ from simulator.anomaly import (
     normalize_machine_anomaly_disposal,
     validate_machine_anomaly_duration,
 )
+from simulator.anomaly_tracking import (
+    DEFAULT_EFFICIENCY_IMPROVEMENT_TARGET,
+    DEFAULT_KPI_DEBOUNCE_STEPS,
+    DEFAULT_MAKESPAN_OPTIMIZATION_TARGET,
+    DEFAULT_MISS_DETECTION_DELAY,
+    DEFAULT_RESPONSE_TIME_REDUCTION_TARGET,
+    AnomalyEvalTrack,
+    AnomalyLifecycleRecord,
+    DualMetricEvaluator,
+    assert_finite_values,
+    finite_number,
+    optimization_rate,
+    sanitize_non_finite_values,
+)
 from simulator.event import (
+    AnomalyDetectedEvent,
+    ClosedLoopCommandApplyEvent,
     MachineAnomalyEvent,
+    MachinePhysicalAnomalyEvent,
     MachineRecoveryEvent,
     OrderInsertEvent,
 )
@@ -37,19 +56,21 @@ from simulator.human_control import (
 )
 from simulator.simulator import Simulator
 
+logger = logging.getLogger(__name__)
+
 
 SCHEDULER_METHODS = ("Greedy", "DRL", "LNS", "HLS", "IAC")
 DEFAULT_BRANDIMARTE_INSTANCES = (
-    "fjsp.brandimarte.Mk01.m6j10c3",
-    "fjsp.brandimarte.Mk02.m6j10c6",
-    "fjsp.brandimarte.Mk03.m8j15c5",
-    "fjsp.brandimarte.Mk04.m8j15c3",
-    "fjsp.brandimarte.Mk05.m4j15c2",
-    "fjsp.brandimarte.Mk06.m15j10c5",
-    "fjsp.brandimarte.Mk07.m5j20c5",
-    "fjsp.brandimarte.Mk08.m10j20c2",
-    "fjsp.brandimarte.Mk09.m10j20c5",
-    "fjsp.brandimarte.Mk10.m15j20c5",
+    "AMJS.T2.001",
+    "AMJS.T2.002",
+    "AMJS.T2.003",
+    "AMJS.T2.004",
+    "AMJS.T2.005",
+    "AMJS.T2.006",
+    "AMJS.T2.007",
+    "AMJS.T2.008",
+    "AMJS.T2.009",
+    "AMJS.T2.010",
 )
 CLOSED_LOOP_METHOD_FIELDS = (
     "initial_scheduling_method",
@@ -93,11 +114,19 @@ def default_comparison_config(default_dataset_id=None):
                 "enabled": True,
                 "use_detection_model_results_for_equipment_anomaly": True,
                 "prediction_interval": 5,
+                "miss_detection_delay": DEFAULT_MISS_DETECTION_DELAY,
+                "kpi_debounce_steps": dict(DEFAULT_KPI_DEBOUNCE_STEPS),
             },
             "material_anomaly": {
                 "automatic_handling": True,
             },
         },
+        "miss_detection_delay": DEFAULT_MISS_DETECTION_DELAY,
+        "kpi_debounce_steps": dict(DEFAULT_KPI_DEBOUNCE_STEPS),
+        "makespan_optimization_target": DEFAULT_MAKESPAN_OPTIMIZATION_TARGET,
+        "response_time_reduction_target": DEFAULT_RESPONSE_TIME_REDUCTION_TARGET,
+        "efficiency_improvement_target": DEFAULT_EFFICIENCY_IMPROVEMENT_TARGET,
+        "ignored_config_fields": [],
         "random_anomaly": {
             "order_event_count_min": 1,
             "order_event_count_max": 3,
@@ -106,8 +135,8 @@ def default_comparison_config(default_dataset_id=None):
         },
         "manual_control": default_manual_control_config(),
         "closed_loop": {
-            "initial_scheduling_method": "Greedy",
-            "order_anomaly_method": "Greedy",
+            "initial_scheduling_method": "HLS",
+            "order_anomaly_method": "HLS",
             "equipment_anomaly_method": "HLS",
         },
         "method_options": {
@@ -250,6 +279,54 @@ def validate_comparison_config(config):
         True,
     )
     equipment_anomaly.setdefault("prediction_interval", 5)
+    raw_miss_delay = equipment_anomaly.get(
+        "miss_detection_delay",
+        config.get("miss_detection_delay", DEFAULT_MISS_DETECTION_DELAY),
+    )
+    miss_detection_delay = _as_positive_number(
+        raw_miss_delay,
+        "equipment_anomaly.miss_detection_delay",
+    )
+    if not math.isfinite(miss_detection_delay):
+        raise ValueError("equipment_anomaly.miss_detection_delay must be finite.")
+    raw_debounce = equipment_anomaly.get(
+        "kpi_debounce_steps",
+        config.get("kpi_debounce_steps", DEFAULT_KPI_DEBOUNCE_STEPS),
+    )
+    if not isinstance(raw_debounce, dict):
+        raise ValueError("kpi_debounce_steps must be an object.")
+    kpi_debounce_steps = {}
+    for proc_id, default_step in DEFAULT_KPI_DEBOUNCE_STEPS.items():
+        raw_val = raw_debounce.get(proc_id, raw_debounce.get(str(proc_id), default_step))
+        step_val = int(raw_val)
+        if step_val < 1:
+            raise ValueError(f"kpi_debounce_steps[{proc_id}] must be >= 1.")
+        kpi_debounce_steps[str(proc_id)] = step_val
+    equipment_anomaly["miss_detection_delay"] = miss_detection_delay
+    equipment_anomaly["kpi_debounce_steps"] = dict(kpi_debounce_steps)
+    ignored_config_fields = []
+    for legacy_key in (
+        "reoptimization_cooldown",
+        "reoptimize_on_recovery",
+        "replenishment_target_factor",
+        "anomaly_types",
+    ):
+        if legacy_key in config:
+            ignored_config_fields.append(legacy_key)
+        if legacy_key in scenario:
+            ignored_config_fields.append(f"scenario.{legacy_key}")
+        if legacy_key in equipment_anomaly:
+            ignored_config_fields.append(f"scenario.equipment_anomaly.{legacy_key}")
+        if legacy_key in material_anomaly:
+            ignored_config_fields.append(f"scenario.material_anomaly.{legacy_key}")
+    if "enabled" in material_anomaly:
+        ignored_config_fields.append("scenario.material_anomaly.enabled")
+    if ignored_config_fields:
+        ignored_config_fields = sorted(set(ignored_config_fields))
+        logger.warning(
+            "Ignoring unsupported legacy management-efficiency config fields: %s",
+            ", ".join(ignored_config_fields),
+        )
     equipment_anomaly["enabled"] = _as_bool(
         equipment_anomaly["enabled"]
     )
@@ -326,7 +403,7 @@ def validate_comparison_config(config):
         raise ValueError("closed_loop must be an object.")
     for field in CLOSED_LOOP_METHOD_FIELDS:
         closed_loop[field] = _as_method(
-            closed_loop.get(field, "Greedy"),
+            closed_loop.get(field, "HLS"),
             f"closed_loop.{field}",
         )
     closed_loop = {
@@ -359,6 +436,27 @@ def validate_comparison_config(config):
         config.get("manual_control")
     )
 
+    makespan_target = _as_positive_number(
+        config.get(
+            "makespan_optimization_target",
+            DEFAULT_MAKESPAN_OPTIMIZATION_TARGET,
+        ),
+        "makespan_optimization_target",
+    )
+    response_target = _as_positive_number(
+        config.get(
+            "response_time_reduction_target",
+            DEFAULT_RESPONSE_TIME_REDUCTION_TARGET,
+        ),
+        "response_time_reduction_target",
+    )
+    efficiency_target = _as_positive_number(
+        config.get(
+            "efficiency_improvement_target",
+            DEFAULT_EFFICIENCY_IMPROVEMENT_TARGET,
+        ),
+        "efficiency_improvement_target",
+    )
     config.update(
         {
             "seed": seed,
@@ -366,6 +464,12 @@ def validate_comparison_config(config):
             "anomaly_seed": anomaly_seed,
             "dataset_ids": dataset_ids,
             "initial_schedule_strategy": initial_schedule_strategy,
+            "miss_detection_delay": miss_detection_delay,
+            "kpi_debounce_steps": dict(kpi_debounce_steps),
+            "makespan_optimization_target": makespan_target,
+            "response_time_reduction_target": response_target,
+            "efficiency_improvement_target": efficiency_target,
+            "ignored_config_fields": ignored_config_fields,
             "manual_control": manual_control,
             "scenario": {
                 "order_anomaly": order_anomaly,
@@ -419,7 +523,80 @@ def _incomplete_mode_error(result):
     )
 
 
-def aggregate_comparison_results(results):
+def aggregate_comparison_results(
+    results, expected_dataset_count=None, expected_dataset_ids=None,
+    comparison_config=None,
+):
+    safe_results = []
+    for result in results or []:
+        invalid_fields = []
+        result = sanitize_non_finite_values(result, invalid_fields)
+        if invalid_fields:
+            result["invalid_numeric_fields"] = list(result.get("invalid_numeric_fields") or []) + invalid_fields
+        safe_results.append(result)
+    results = safe_results
+    first = {
+        **next((result for result in results if isinstance(result, dict)), {}),
+        **(comparison_config or {}),
+    }
+    expected = (
+        len(expected_dataset_ids) if expected_dataset_ids is not None else len(results)
+    ) if expected_dataset_count is None else expected_dataset_count
+    response_target = first.get(
+        "response_time_reduction_target", DEFAULT_RESPONSE_TIME_REDUCTION_TARGET
+    )
+    efficiency_target = first.get(
+        "efficiency_improvement_target", DEFAULT_EFFICIENCY_IMPROVEMENT_TARGET
+    )
+    evaluator = DualMetricEvaluator(
+        response_time_reduction_target=response_target,
+        efficiency_improvement_target=efficiency_target,
+    )
+    dataset_metrics = []
+    for result in results:
+        manual = result.get("manual") if isinstance(result.get("manual"), dict) else {}
+        closed = result.get("closed_loop") if isinstance(result.get("closed_loop"), dict) else {}
+        track = result.get("eval_track_summary") or {}
+        stored = result.get("dual_metrics") or {}
+        ledger = result.get("anomaly_ledger") or []
+
+        def records_for(mode, group):
+            records = mode.get("anomaly_records")
+            return records if isinstance(records, list) else [
+                record for record in ledger if record.get("group") == group
+            ]
+
+        records_h = records_for(manual, "manual")
+        records_a = records_for(closed, "closed_loop")
+        truth_count = track.get("truth_count", stored.get("truth_count"))
+        if truth_count is None:
+            truth_count = sum(
+                record.get("category", "equipment_anomaly") == "equipment_anomaly"
+                and record.get("outcome") in {"tp", "fn"}
+                for record in records_h
+            )
+        pair = evaluator.evaluate_dataset_pair(
+            str(result.get("dataset_id") or ""),
+            manual.get("makespan"), closed.get("makespan"),
+            records_h, records_a, truth_count,
+            total_polls=track.get("total_polls_ai", 0),
+            execution_success=_is_valid_completed_comparison(result),
+            l2_mode_active=track.get("l2_mode_active") is True,
+        )
+        invalid_raw = [
+            f"{name}.{key}"
+            for name, mode in (("manual", manual), ("closed_loop", closed))
+            for key in ("makespan", "energy", "penalty")
+            if finite_number(mode.get(key)) is None
+        ]
+        if invalid_raw or result.get("invalid_numeric_fields"):
+            pair["invalid_raw_fields"] = invalid_raw
+            pair["status"] = "pending_review"
+        dataset_metrics.append(pair)
+    dual_metrics = evaluator.aggregate_macro(
+        dataset_metrics, expected_dataset_count=expected,
+        expected_dataset_ids=expected_dataset_ids,
+    )
     successful = [
         result for result in results
         if _is_valid_completed_comparison(result)
@@ -427,18 +604,29 @@ def aggregate_comparison_results(results):
     if not successful:
         return {
             "success": False,
+            "status": "pending_review",
+            "overall_target_met": False,
+            "target_met": False,
+            "expected_dataset_count": dual_metrics["expected_dataset_count"],
+            "expected_dataset_ids": dual_metrics["expected_dataset_ids"],
             "manual": {},
             "closed_loop": {},
             "comparison": {},
+            "dual_metrics": dual_metrics,
+            "anomaly_ledger": [
+                rec for res in results for rec in (res.get("anomaly_ledger") or [])
+            ],
         }
 
     def average(results_for_mode, key):
         values = [
-            float(result[key])
+            value
             for result in results_for_mode
-            if result.get(key) is not None
+            if (value := finite_number(result.get(key))) is not None
         ]
-        return sum(values) / len(values) if values else 0.0
+        return finite_number(math.fsum(value / len(values) for value in values)) if values else (
+            None if key in {"makespan", "energy", "penalty"} else 0.0
+        )
 
     def summed(results_for_mode, key):
         return sum(int(result.get(key, 0)) for result in results_for_mode)
@@ -563,26 +751,19 @@ def aggregate_comparison_results(results):
         }
     closed_summary = aggregate_mode(closed_results)
     baseline_manual_makespans = [
-        float(
-            result.get("baseline", {}).get(
-                "manual_makespan",
-                0.0,
-            )
-        )
+        value
         for result in successful
+        if (value := finite_number((result.get("baseline") or {}).get("manual_makespan"))) is not None
     ]
     baseline_closed_makespans = [
-        float(
-            result.get("baseline", {}).get(
-                "closed_loop_makespan",
-                0.0,
-            )
-        )
+        value
         for result in successful
+        if (value := finite_number((result.get("baseline") or {}).get("closed_loop_makespan"))) is not None
     ]
     anomaly_horizons = [
-        float(result.get("anomaly_horizon", 0.0))
+        value
         for result in successful
+        if (value := finite_number(result.get("anomaly_horizon"))) is not None
     ]
     anomaly_plans = [
         {
@@ -593,28 +774,35 @@ def aggregate_comparison_results(results):
         for result in successful
     ]
 
-    def change_percent(closed_key, manual_key):
-        manual_value = float(manual_summary[manual_key])
-        closed_value = float(closed_summary[closed_key])
-        if manual_value == 0:
-            return 0.0
-        return round(
-            (closed_value - manual_value)
-            / abs(manual_value)
-            * 100,
-            2,
+    def macro_opt_rate(key):
+        values = [
+            value
+            for result in successful
+            if (value := optimization_rate(
+                result["manual"].get(key), result["closed_loop"].get(key)
+            )) is not None
+        ]
+        complete = (
+            len(values) == expected and expected > 0
+            and dual_metrics["status"] == "ok"
         )
+        return finite_number(math.fsum(value / len(values) for value in values)) if complete else None
 
-    makespan_change = change_percent("makespan", "makespan")
-    energy_change = change_percent("energy", "energy")
-    penalty_change = change_percent("penalty", "penalty")
+    makespan_opt_rate = dual_metrics["response_metric_1_makespan_macro"]["value"]
+    energy_opt_rate = macro_opt_rate("energy")
+    penalty_opt_rate = macro_opt_rate("penalty")
     comparison = {
-        "makespan_change_percent": makespan_change,
-        "energy_change_percent": energy_change,
-        "penalty_change_percent": penalty_change,
-        "makespan_optimization_rate": round(-makespan_change, 2),
-        "energy_optimization_rate": round(-energy_change, 2),
-        "penalty_optimization_rate": round(-penalty_change, 2),
+        "makespan_change_percent": None if makespan_opt_rate is None else -makespan_opt_rate,
+        "energy_change_percent": None if energy_opt_rate is None else -energy_opt_rate,
+        "penalty_change_percent": None if penalty_opt_rate is None else -penalty_opt_rate,
+        "makespan_optimization_rate": makespan_opt_rate,
+        "energy_optimization_rate": energy_opt_rate,
+        "penalty_optimization_rate": penalty_opt_rate,
+        "makespan_optimization_target": response_target,
+        "makespan_target_met": dual_metrics["response_metric_1_target_met"],
+        "response_time_reduction_target": response_target,
+        "efficiency_improvement_target": efficiency_target,
+        "aggregation_mode": "macro",
     }
     comparison.update(
         {
@@ -647,8 +835,13 @@ def aggregate_comparison_results(results):
             ),
         }
     )
-    return {
+    summary = {
         "success": True,
+        "status": dual_metrics["status"],
+        "target_met": dual_metrics["target_met"],
+        "overall_target_met": dual_metrics["overall_target_met"],
+        "expected_dataset_count": dual_metrics["expected_dataset_count"],
+        "expected_dataset_ids": dual_metrics["expected_dataset_ids"],
         "dataset_count": len(successful),
         "manual": manual_summary,
         "closed_loop": closed_summary,
@@ -709,7 +902,38 @@ def aggregate_comparison_results(results):
             {},
         ),
         "scenario": successful[0].get("scenario", {}),
+        "miss_detection_delay": successful[0].get(
+            "miss_detection_delay",
+            DEFAULT_MISS_DETECTION_DELAY,
+        ),
+        "kpi_debounce_steps": dict(
+            successful[0].get("kpi_debounce_steps", DEFAULT_KPI_DEBOUNCE_STEPS)
+        ),
+        "ignored_config_fields": sorted(
+            {
+                field
+                for res in successful
+                for field in (res.get("ignored_config_fields") or [])
+            }
+        ),
+        "dual_metrics": dual_metrics,
+        "anomaly_ledger": [
+            rec
+            for res in results
+            for rec in (res.get("anomaly_ledger") or [])
+        ],
     }
+    invalid_fields = []
+    summary = sanitize_non_finite_values(summary, invalid_fields)
+    if invalid_fields:
+        summary["invalid_numeric_fields"] = invalid_fields
+        summary["status"] = summary["dual_metrics"]["status"] = "pending_review"
+        summary["target_met"] = summary["overall_target_met"] = False
+        for key in ("target_met", "overall_target_met", "efficiency_target_met",
+                    "response_metric_1_target_met"):
+            summary["dual_metrics"][key] = False
+        summary["comparison"]["makespan_target_met"] = False
+    return assert_finite_values(summary)
 
 
 def _process_machine_range(simulator, process_id):
@@ -816,23 +1040,29 @@ class ManagementEfficiencyRunner:
         self._detection_service_locks = {}
         self._detection_service_locks_guard = threading.Lock()
 
+    def _service_lock(self, provider, process_id=None):
+        base_url = str(
+            getattr(provider, "base_url", f"process-{process_id}")
+        )
+        with self._detection_service_locks_guard:
+            return self._detection_service_locks.setdefault(
+                base_url,
+                threading.Lock(),
+            )
+
     def _detection_prediction(
         self,
         manager,
         process_id,
         detection_time,
         machine_count,
+        include_truth=False,
+        detector="ai",
     ):
         """Serialize requests to each process service and bound failures."""
         provider = manager.detection_data_for_process(process_id)
-        base_url = str(
-            getattr(provider, "base_url", f"process-{process_id}")
-        )
-        with self._detection_service_locks_guard:
-            service_lock = self._detection_service_locks.setdefault(
-                base_url,
-                threading.Lock(),
-            )
+        normalized_detector = str(detector or "ai").strip().lower()
+        service_lock = self._service_lock(provider, process_id=process_id)
         with service_lock:
             previous_timeout = getattr(provider, "timeout", None)
             try:
@@ -845,10 +1075,19 @@ class ManagementEfficiencyRunner:
                     MANAGEMENT_DETECTION_TIMEOUT_SECONDS,
                 )
             try:
-                prediction = provider.predict(
-                    int(detection_time),
-                    machine_count=int(machine_count),
-                )
+                if not include_truth and normalized_detector == "ai":
+                    # Preserve 2-positional-arg compatibility for existing mocks/tests.
+                    prediction = provider.predict(
+                        int(detection_time),
+                        int(machine_count),
+                    )
+                else:
+                    prediction = provider.predict(
+                        int(detection_time),
+                        machine_count=int(machine_count),
+                        include_truth=bool(include_truth),
+                        detector=normalized_detector,
+                    )
             except Exception as exc:
                 return {
                     "t": int(detection_time),
@@ -968,6 +1207,8 @@ class ManagementEfficiencyRunner:
         )
         cached_anomaly_events = []
         anomaly_cache_summary = {}
+        l2_meta = None
+        l2_fallback_reason = None
         if config["test_mode"] == "cached_anomaly_replay":
             report("正在扫描并缓存设备异常事件", 42)
             (
@@ -993,29 +1234,54 @@ class ManagementEfficiencyRunner:
                     int(event.get("machine_id", -1)),
                 )
             )
+            manual_event_plan = event_plan
+            closed_loop_event_plan = event_plan
         else:
-            event_plan = self._build_random_event_plan(
-                config,
-                anomaly_horizon,
-            )
+            if config["scenario"]["equipment_anomaly"]["enabled"]:
+                report("正在构建四工艺真值与双轨检测计划", 42)
+                (
+                    l2_manual_plan,
+                    l2_closed_plan,
+                    l2_meta,
+                    l2_fallback_reason,
+                ) = self._build_l2_paired_event_plans(
+                    config,
+                    anomaly_horizon,
+                )
+            else:
+                l2_manual_plan = None
+                l2_closed_plan = None
+                l2_fallback_reason = "equipment_anomaly_disabled"
+            if l2_meta is not None:
+                manual_event_plan = l2_manual_plan
+                closed_loop_event_plan = l2_closed_plan
+                event_plan = list(l2_closed_plan)
+            else:
+                event_plan = self._build_random_event_plan(
+                    config,
+                    anomaly_horizon,
+                )
+                manual_event_plan = event_plan
+                closed_loop_event_plan = event_plan
         report(
             "异常注入计划已生成",
-            48 if cached_anomaly_events else 42,
+            48 if (cached_anomaly_events or l2_meta is not None) else 42,
             anomaly_horizon=anomaly_horizon,
             cached_anomaly_event_count=len(cached_anomaly_events),
+            l2_mode_active=l2_meta is not None,
         )
         manual = self._run_mode(
             config,
             "manual",
             manual_methods,
             "Greedy",
-            event_plan=event_plan,
+            event_plan=manual_event_plan,
             use_manual_workflow=bool(
                 config.get("manual_control", {}).get("enabled", True)
             ),
             progress_callback=report,
             progress_range=(
-                50 if cached_anomaly_events else 42,
+                50 if (cached_anomaly_events or l2_meta is not None) else 42,
                 69,
             ),
             progress_stage="运行异常场景人工管控",
@@ -1028,10 +1294,10 @@ class ManagementEfficiencyRunner:
             "closed_loop",
             closed_methods,
             closed_methods["equipment_long_failure_method"],
-            event_plan=event_plan,
+            event_plan=closed_loop_event_plan,
             progress_callback=report,
             progress_range=(
-                70 if cached_anomaly_events else 68,
+                70 if (cached_anomaly_events or l2_meta is not None) else 68,
                 97,
             ),
             progress_stage="运行异常场景闭环管控",
@@ -1045,39 +1311,926 @@ class ManagementEfficiencyRunner:
             if result.get("completed") is not True
             or result.get("termination_reason") != "completed"
         ]
-        return {
-            "success": not failed_modes,
-            "error": (
-                "; ".join(
-                    f"{mode}: {_incomplete_mode_error(result)}"
-                    for mode, result in failed_modes
+        evaluator = DualMetricEvaluator(
+            response_time_reduction_target=float(
+                config.get(
+                    "response_time_reduction_target",
+                    DEFAULT_RESPONSE_TIME_REDUCTION_TARGET,
                 )
-                if failed_modes else None
             ),
-            "termination_reason": (
-                failed_modes[0][1].get("termination_reason")
-                if failed_modes else "completed"
+            efficiency_improvement_target=float(
+                config.get(
+                    "efficiency_improvement_target",
+                    DEFAULT_EFFICIENCY_IMPROVEMENT_TARGET,
+                )
             ),
-            "scenario": config["scenario"],
-            "test_mode": config["test_mode"],
-            "manual_control": config.get("manual_control", {}),
-            "closed_loop_config": configured_closed_loop,
-            "applied_rescheduling_methods": closed_methods,
-            "anomaly_seed": int(config["anomaly_seed"]),
-            "anomaly_horizon": anomaly_horizon,
-            "anomaly_plan": event_plan,
-            "cached_anomaly_events": cached_anomaly_events,
-            "anomaly_cache_summary": anomaly_cache_summary,
-            "baseline": {
-                **baseline,
-                "makespan": anomaly_horizon,
-                "manual_makespan": baseline_manual["makespan"],
-                "closed_loop_makespan": baseline_closed_loop["makespan"],
+            makespan_optimization_target=float(
+                config.get(
+                    "makespan_optimization_target",
+                    DEFAULT_MAKESPAN_OPTIMIZATION_TARGET,
+                )
+            ),
+        )
+        manual_records = list(manual.get("anomaly_records") or [])
+        closed_records = list(closed_loop.get("anomaly_records") or [])
+        if l2_meta is not None:
+            truth_count = int(l2_meta["truth_count"])
+            total_polls = int(l2_meta["total_polls"])
+        else:
+            truth_count = int(
+                config.get(
+                    "truth_count",
+                    sum(
+                        1
+                        for rec in manual_records
+                        if rec.get("outcome") in {"tp", "fn"}
+                    ),
+                )
+            )
+            total_polls = sum(
+                int(c.get("prediction_count", 0))
+                for c in (closed_loop.get("equipment_model_checks") or [])
+            )
+        dataset_id = str(config.get("dataset_id") or "")
+        dual_metrics = evaluator.evaluate_dataset_pair(
+                dataset_id=dataset_id,
+                manual_makespan=manual.get("makespan"),
+                closed_loop_makespan=closed_loop.get("makespan"),
+                records_manual=manual_records,
+                records_closed=closed_records,
+                truth_count=truth_count,
+                total_polls=total_polls,
+                execution_success=not failed_modes,
+                l2_mode_active=l2_meta is not None,
+            )
+        anomaly_ledger = manual_records + closed_records
+        result = {
+                "success": not failed_modes,
+                "config_snapshot": copy.deepcopy(config),
+                "error": (
+                    "; ".join(
+                        f"{mode}: {_incomplete_mode_error(result)}"
+                        for mode, result in failed_modes
+                    )
+                    if failed_modes else None
+                ),
+                "termination_reason": (
+                    failed_modes[0][1].get("termination_reason")
+                    if failed_modes else "completed"
+                ),
+                "scenario": config["scenario"],
+                "test_mode": config["test_mode"],
+                "miss_detection_delay": config["miss_detection_delay"],
+                "kpi_debounce_steps": dict(config["kpi_debounce_steps"]),
+                "makespan_optimization_target": config["makespan_optimization_target"],
+                "response_time_reduction_target": config["response_time_reduction_target"],
+                "efficiency_improvement_target": config["efficiency_improvement_target"],
+                "ignored_config_fields": list(config.get("ignored_config_fields", [])),
+                "manual_control": config.get("manual_control", {}),
+                "closed_loop_config": configured_closed_loop,
+                "applied_rescheduling_methods": closed_methods,
+                "anomaly_seed": int(config["anomaly_seed"]),
+                "anomaly_horizon": anomaly_horizon,
+                "anomaly_plan": event_plan,
+                "cached_anomaly_events": cached_anomaly_events,
+                "anomaly_cache_summary": anomaly_cache_summary,
+                "kpi_thresholds": (
+                    dict(l2_meta["kpi_thresholds"])
+                    if l2_meta is not None
+                    else {}
+                ),
+                "eval_track_summary": (
+                    dict(l2_meta["summary"])
+                    if l2_meta is not None
+                    else {
+                        "l2_mode_active": False,
+                        "fallback_reason": l2_fallback_reason,
+                    }
+                ),
+                "baseline": {
+                    **baseline,
+                    "makespan": anomaly_horizon,
+                    "manual_makespan": baseline_manual["makespan"],
+                    "closed_loop_makespan": baseline_closed_loop["makespan"],
+                },
+                "manual": manual,
+                "closed_loop": closed_loop,
+                "dual_metrics": dual_metrics,
+                "anomaly_ledger": anomaly_ledger,
+                "comparison": {} if failed_modes else self._compare(manual, closed_loop),
+            }
+        invalid_fields = []
+        result = sanitize_non_finite_values(result, invalid_fields)
+        if invalid_fields:
+            result["invalid_numeric_fields"] = invalid_fields
+            result["dual_metrics"]["status"] = "pending_review"
+        return assert_finite_values(result, "ManagementEfficiencyRunner.run")
+
+    @staticmethod
+    def _map_fp_anomaly(detected_by, payload=None):
+        """Map FP alarms: manual FP always -> short_failure(10), AI FP -> model prediction."""
+        data = dict(payload or {})
+        if str(detected_by or "").strip().lower() in {"kpi", "manual"}:
+            return (
+                MachineAnomalyType.SHORT_FAILURE.value,
+                10,
+                DEFAULT_DISPOSAL_BY_ANOMALY[MachineAnomalyType.SHORT_FAILURE].value,
+            )
+        raw_type = data.get("anomaly_type")
+        try:
+            anomaly = MachineAnomalyType.normalize(raw_type)
+        except (TypeError, ValueError):
+            anomaly = MachineAnomalyType.SHORT_FAILURE
+        try:
+            duration = validate_machine_anomaly_duration(
+                anomaly,
+                data.get(
+                    "recommended_duration",
+                    data.get("duration", MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]),
+                ),
+            )
+        except (TypeError, ValueError):
+            duration = MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]
+        try:
+            disposal = normalize_machine_anomaly_disposal(
+                data.get("disposal_method", data.get("recommended_method")),
+                anomaly,
+            ).value
+        except (TypeError, ValueError):
+            disposal = DEFAULT_DISPOSAL_BY_ANOMALY[anomaly].value
+        return anomaly.value, int(duration), disposal
+
+    @staticmethod
+    def _schedule_closed_loop_command_apply(
+        simulator,
+        source_anomaly_id,
+        machine_id,
+        action_type,
+        target_task_keys,
+        disposal_method,
+        detected_at,
+        measured_inference_ms=0.0,
+        kg_ms=0.0,
+        solver_ms=0.0,
+        payload=None,
+    ):
+        """Enqueue ClosedLoopCommandApplyEvent after wall_ms / 60000.0 sim units."""
+        wall_ms = max(0.0, float(measured_inference_ms) + float(kg_ms) + float(solver_ms))
+        delay_sim = wall_ms / 60000.0  # Assumption: 1 simulation unit = 1 minute
+        apply_time = float(detected_at) + delay_sim
+        if not math.isfinite(apply_time):
+            raise ValueError(f"Non-finite apply_time: {apply_time!r}")
+        command_payload = dict(payload or {})
+        prepared_plan = command_payload.pop("prepared_plan", None)
+        cmd_event = ClosedLoopCommandApplyEvent(
+            simulator.newEventId(),
+            apply_time,
+            source_anomaly_id=source_anomaly_id,
+            machine_id=int(machine_id),
+            action_type=str(action_type),
+            target_task_keys=list(target_task_keys or []),
+            disposal_method=disposal_method,
+            payload={
+                **command_payload,
+                "pre_solved": prepared_plan is not None,
+                "detected_at": float(detected_at),
+                "measured_inference_ms": float(measured_inference_ms),
+                "kg_ms": float(kg_ms),
+                "solver_ms": float(solver_ms),
+                "wall_ms": wall_ms,
+                "delay_sim": delay_sim,
             },
-            "manual": manual,
-            "closed_loop": closed_loop,
-            "comparison": {} if failed_modes else self._compare(manual, closed_loop),
+        )
+        lock_key = str(source_anomaly_id)
+        existing = simulator.pending_closed_loop_commands.get(lock_key)
+        if existing is not None and existing.get("machine_id") != int(machine_id):
+            lock_key = (int(machine_id), str(source_anomaly_id))
+        simulator.pending_closed_loop_commands[lock_key] = {
+            "event_id": int(cmd_event.id),
+            "machine_id": int(machine_id),
+            "scheduled_apply_time": apply_time,
+            "action_type": str(action_type),
+            "prepared_plan": prepared_plan,
+            "wall_ms": wall_ms,
         }
+        simulator.addEvent(cmd_event)
+        simulator.updateEventQueue()
+        return cmd_event
+
+    def _prepare_closed_loop_plan(self, manager, method, method_config, now):
+        """Compute assignments without publishing them to the live simulator."""
+        simulator = manager.simulator
+        normalized = str(method).strip().upper()
+        if normalized in {"HLS", "LNS"}:
+            if normalized == "HLS" and not callable(getattr(manager, "_get_hls_scheduler", None)):
+                return None
+            return self._apply_merged_schedule(
+                manager, normalized, int(method_config.get("seed", simulator.seed)), [],
+                phase="anomaly", method_config=method_config, prepare_only=True,
+                planning_time=now,
+            )
+        if not hasattr(manager, "selected_source") and callable(getattr(manager, "reoptimize_command", None)):
+            return None
+        preferred = dict(simulator.preferred_start_times)
+        try:
+            if normalized == "GREEDY":
+                assignments = simulator._greedyUnfinishedAssignments()
+                times = {}
+            else:
+                assignments = {}
+                process_ids = sorted({task.stage_id for job in simulator.jobs for task in job.tasks})
+                for process_id in process_ids:
+                    assignments.update(self._compute_initial_process_assignments(
+                        manager, method, method_config, process_id))
+                times = {key: now + value for key, value in simulator.preferred_start_times.items()
+                         if key in assignments}
+            return {
+                "success": True, "assignments": assignments, "preferred_start_times": times,
+                "prepared_at": now, "method": str(method), "config": dict(method_config),
+                "original_assignments": {
+                    key: simulator.jobs[key[0]].tasks[key[1]].assigned_machine for key in assignments
+                }, "objectives": {},
+            }
+        finally:
+            simulator.preferred_start_times.clear()
+            simulator.preferred_start_times.update(preferred)
+
+    def _apply_prepared_closed_loop_plan(self, manager, plan, now):
+        if plan.get("success") is not True:
+            raise RuntimeError(plan.get("error") or "pre_solve_failed")
+        if plan.get("applied") is True:
+            return {**plan["receipt"], "reused": True}
+        simulator = manager.simulator
+        assignments = {}
+        locked_keys = set()
+        unavailable = {m.machine_id for m in simulator.machines
+                       if m.machine_status in {"failed", "repairing"}}
+        for key, machine_id in plan["assignments"].items():
+            task = simulator.jobs[key[0]].tasks[key[1]]
+            if task.status not in {"pending", "scheduled", "blocked"} or simulator._isDeferredTask(key):
+                continue
+            # Do not overwrite work transferred by another command during solver latency.
+            if task.assigned_machine != plan["original_assignments"].get(key):
+                if task.assigned_machine in task.eligible_machines:
+                    assignments[key] = task.assigned_machine
+                    locked_keys.add(key)
+                continue
+            transport_locked = (
+                not task.transport_completed and task.transport_start is not None
+                and task.transport_start <= now + 1e-9
+                and task.transport_end is not None and task.transport_end > now + 1e-9
+            )
+            if transport_locked:
+                locked_keys.add(key)
+            assignments[key] = task.assigned_machine if transport_locked else machine_id
+            if assignments[key] in unavailable:
+                candidates = [m for m in task.eligible_machines if m not in unavailable]
+                if candidates and not transport_locked:
+                    assignments[key] = min(candidates, key=lambda m: (task.processing_times[m], m))
+        for key, machine_id in simulator._greedyUnfinishedAssignments().items():
+            assignments.setdefault(key, machine_id)
+        if not assignments:
+            raise RuntimeError("no_eligible_tasks_after_revalidation")
+        preferences = dict(simulator.preferred_start_times)
+        machine_preferences = dict(simulator.preferred_machine_assignments)
+        readiness = [(task, task.ready_not_before) for job in simulator.jobs for task in job.tasks]
+        try:
+            for key, machine_id in assignments.items():
+                task = simulator.jobs[key[0]].tasks[key[1]]
+                if task.assigned_machine in unavailable and machine_id not in unavailable:
+                    task.ready_not_before = None
+            for key in assignments:
+                if key not in locked_keys:
+                    simulator.preferred_start_times.pop(key, None)
+            simulator.preferred_start_times.update({
+                key: value + max(0.0, now - plan["prepared_at"])
+                for key, value in plan.get("preferred_start_times", {}).items()
+                if key in assignments and key not in locked_keys
+            })
+            simulator.preferred_machine_assignments.update(assignments)
+            result = self._apply_all_process_assignments(
+                manager, assignments, current_time=now, clamp_new_transport_to_now=True,
+                preserve_unavailable_assignments=True,
+                respect_ready_not_before=True,
+            )
+        except Exception:
+            simulator.preferred_start_times.clear()
+            simulator.preferred_start_times.update(preferences)
+            simulator.preferred_machine_assignments.clear()
+            simulator.preferred_machine_assignments.update(machine_preferences)
+            for task, ready in readiness:
+                task.ready_not_before = ready
+            raise
+        receipt = {"success": True, "assignment_count": len(assignments), **result}
+        plan["applied"] = True
+        plan["applied_assignments"] = dict(assignments)
+        plan["receipt"] = receipt
+        return dict(receipt)
+
+    def _bind_l2_handlers(self, manager, simulator, config, mode, state, manual_workflow):
+        records = state.setdefault("anomaly_records", {})
+        dataset_id = str(config.get("dataset_id") or "")
+        seed = int(config.get("seed", 42))
+        anomaly_seed = int(config.get("anomaly_seed", 42))
+        ignored = list(config.get("ignored_config_fields", []))
+        batch_id = str(config.get("batch_id") or f"{dataset_id}:{seed}:{anomaly_seed}")
+        scenario_id = str(config.get("scenario_id") or f"{batch_id}:{mode}")
+        state["ledger_context"] = {
+            "batch_id": batch_id, "scenario_id": scenario_id, "dataset_id": dataset_id,
+            "group": str(mode), "seed": seed, "anomaly_seed": anomaly_seed,
+        }
+
+        def record_key(machine_id, source_id):
+            existing = records.get(source_id)
+            if existing is None or existing.machine_id == int(machine_id):
+                return source_id
+            return (int(machine_id), source_id)
+
+        def on_recovery(machine_id, source_id, now):
+            rec = records.get(record_key(machine_id, source_id))
+            if rec is not None and source_id is not None:
+                rec.t_verified = rec.t_recover = float(now)
+                rec.end_to_end_success = rec.outcome == "tp" and rec.execution_accepted is True
+
+        simulator.machine_recovery_observer = on_recovery
+        # The comparison's merged solver has one global four-process scope.
+        detection_batches = {}
+
+        def flush_detection_batch(event):
+            now = float(event.timestamp)
+            if any(isinstance(queued, AnomalyDetectedEvent) and queued.id != event.id
+                   and float(queued.timestamp) == now for queued in simulator.event_queue):
+                return
+            commands = detection_batches.pop(now, [])
+            if not commands:
+                return
+            method = getattr(manager, "long_failure_reoptimization_method", "Greedy")
+            helper = getattr(manager, "_reoptimization_request_for_method", None)
+            method_name, options = helper(method, seed=seed) if callable(helper) else (method, {})
+            started = time.perf_counter()
+            try:
+                plan = self._prepare_closed_loop_plan(manager, method_name, dict(options), now)
+            except Exception as exc:
+                plan = {"success": False, "error": str(exc)}
+            solver_ms = (time.perf_counter() - started) * 1000.0 if plan is not None else 0.0
+            for command in commands:
+                command["solver_ms"] = solver_ms
+                command["payload"]["prepared_plan"] = plan
+                rec = records.get(record_key(command["machine_id"], command["source_anomaly_id"]))
+                if rec is not None:
+                    rec.solver_ms = solver_ms
+                    rec.t_plan = now
+                self._schedule_closed_loop_command_apply(simulator=simulator, **command)
+
+        def on_physical(event):
+            source_id = event.source_anomaly_id or f"phys_{event.id}"
+            result = simulator.startUnnoticedMachineAnomaly(
+                event.machine_id,
+                event.anomaly_type,
+                event.duration,
+                source_anomaly_id=source_id,
+                current_time=event.timestamp,
+                disposal_method=event.disposal_method,
+                insert_source=event.insert_source,
+                metadata=event.payload,
+            )
+            event.machine_status = result.get("machine_status")
+            event.result = result
+            preempted_id = result.get("preempted_source_anomaly_id")
+            old_rec = records.get(record_key(event.machine_id, preempted_id)) if preempted_id else None
+            if old_rec is not None:
+                old_rec.preempted_by = source_id
+                old_rec.timeout_or_obsolete_reason = "preempted_by_new_anomaly"
+                old_rec.execution_accepted = old_rec.end_to_end_success = False
+            if preempted_id and manual_workflow is not None:
+                manual_workflow.cancel_source_anomaly(
+                    simulator, preempted_id, source_id, event.timestamp, machine_id=event.machine_id
+                )
+            mach = simulator.machines[int(event.machine_id)]
+            records[record_key(event.machine_id, source_id)] = AnomalyLifecycleRecord(
+                batch_id=batch_id, scenario_id=scenario_id,
+                dataset_id=dataset_id,
+                seed=seed,
+                anomaly_seed=anomaly_seed,
+                source_anomaly_id=source_id,
+                event_id=int(event.id),
+                group=str(mode),
+                category="equipment_anomaly",
+                process_id=int(event.process_id or getattr(mach, "stage_id", 1)),
+                machine_id=int(event.machine_id),
+                requested_machine_id=event.payload.get("requested_machine_id"),
+                local_machine_id=event.payload.get("local_machine_id"),
+                global_machine_id=int(event.machine_id),
+                resolved_machine_id=event.payload.get("resolved_machine_id"),
+                true_duration=float(event.payload.get("true_duration", event.duration)),
+                truncated_at_horizon=bool(event.payload.get("truncated_at_horizon")),
+                true_anomaly_type=str(event.anomaly_type),
+                raw_true_class=event.raw_true_class,
+                t_occ=float(event.timestamp),
+                physical_conflict=bool(result.get("physical_conflict", False)),
+                timeout_or_obsolete_reason=(
+                    "physical_conflict" if result.get("physical_conflict") else None
+                ),
+                outcome="physical_conflict" if result.get("physical_conflict") else None,
+                ignored_config_fields=list(ignored),
+            )
+            return bool(result.get("accepted"))
+
+        def process_detection(event):
+            now = float(event.timestamp)
+            source_id = event.source_anomaly_id or f"det_{event.id}"
+            key = record_key(event.machine_id, source_id)
+            kg_ms = float(event.payload.get("kg_ms", 0.0) or 0.0)
+            chosen_type, chosen_duration, chosen_disposal = (
+                event.anomaly_type, event.duration, event.disposal_method
+            )
+            if event.detected_by == "ai" and event.payload.get("detection_source") != "miss_timeout":
+                chosen_type = event.payload.get("pred_anomaly_type") or {
+                    "1": "degraded", "2": "short_failure", "3": "medium_failure", "4": "long_failure",
+                }.get(str(event.payload.get("pred_severity_code")), "short_failure")
+                chosen_duration = event.payload.get("pred_recommended_duration")
+                chosen_disposal = event.payload.get("pred_disposal_method")
+                kg_client = getattr(manager, "kg_client", None)
+                if kg_client is not None and getattr(kg_client, "enabled", False):
+                    try:
+                        from simulator.kg_client import normalize_kg_fault_context
+                        fault_class, labels = normalize_kg_fault_context(
+                            event.raw_pred_class, event.payload.get("active_fault_labels")
+                        )
+                        if fault_class:
+                            started = time.perf_counter()
+                            candidate = kg_client.infer({
+                                "process_id": int(event.process_id or 1),
+                                "machine_id": int(event.machine_id), "sim_time": now,
+                                "raw_fault_class": fault_class,
+                                "active_fault_labels": list(labels or [fault_class]),
+                            })
+                            kg_ms += (time.perf_counter() - started) * 1000.0
+                            if isinstance(candidate, dict) and candidate.get("available") is not False:
+                                decision = candidate.get("decision", candidate)
+                                if isinstance(decision, dict) and decision.get("anomaly_type") not in {None, "normal"}:
+                                    kg_anomaly = MachineAnomalyType.normalize(decision["anomaly_type"])
+                                    kg_duration = validate_machine_anomaly_duration(
+                                        kg_anomaly, decision.get("recommended_duration") or
+                                        MACHINE_ANOMALY_DEFAULT_DURATIONS[kg_anomaly]
+                                    )
+                                    kg_disposal = normalize_machine_anomaly_disposal(
+                                        decision.get("disposal_method") or decision.get("recommended_method"),
+                                        kg_anomaly,
+                                    ).value
+                                    chosen_type, chosen_duration, chosen_disposal = (
+                                        kg_anomaly.value, kg_duration, kg_disposal
+                                    )
+                    except Exception as exc:
+                        logger.debug("KG unavailable; retaining detector prediction: %s", exc)
+                pred_anomaly = MachineAnomalyType.normalize(chosen_type)
+                chosen_duration = validate_machine_anomaly_duration(
+                    pred_anomaly, chosen_duration or MACHINE_ANOMALY_DEFAULT_DURATIONS[pred_anomaly]
+                )
+                chosen_disposal = normalize_machine_anomaly_disposal(chosen_disposal, pred_anomaly).value
+                chosen_type = pred_anomaly.value
+            if event.is_fp:
+                fp_type, fp_dur, fp_disposal = self._map_fp_anomaly(
+                    event.detected_by,
+                    {
+                        **dict(event.payload or {}),
+                        "anomaly_type": chosen_type,
+                        "duration": chosen_duration,
+                        "disposal_method": chosen_disposal,
+                    },
+                )
+                ack = simulator.acknowledgeUnnoticedAnomaly(
+                    event.machine_id,
+                    source_anomaly_id=source_id,
+                    detected_at=now,
+                    anomaly_type=fp_type,
+                    duration=fp_dur,
+                    disposal_method=fp_disposal,
+                    insert_source=f"fp_{event.detected_by}",
+                    is_fp=True,
+                )
+                event.result = ack
+                mach = simulator.machines[int(event.machine_id)]
+                rec = AnomalyLifecycleRecord(
+                    batch_id=batch_id, scenario_id=scenario_id,
+                    dataset_id=dataset_id,
+                    seed=seed,
+                    anomaly_seed=anomaly_seed,
+                    source_anomaly_id=source_id,
+                    event_id=int(event.id),
+                    group=str(mode),
+                    category="equipment_anomaly",
+                    process_id=int(event.process_id or getattr(mach, "stage_id", 1)),
+                    machine_id=int(event.machine_id),
+                    global_machine_id=int(event.machine_id),
+                    requested_machine_id=event.payload.get("requested_machine_id"),
+                    local_machine_id=event.payload.get("local_machine_id"),
+                    resolved_machine_id=event.payload.get("resolved_machine_id"),
+                    repair_duration=float(fp_dur),
+                    pred_anomaly_type=(
+                        event.payload.get("pred_anomaly_type")
+                        if "pred_anomaly_type" in event.payload
+                        else fp_type
+                    ),
+                    raw_pred_class=event.raw_pred_class,
+                    method="kpi+verify" if event.detected_by == "kpi" else "ai+kg",
+                    t_occ=now,
+                    t_detected=now,
+                    t_sense=0.0,
+                    t_recover=ack.get("recovery_time"),
+                    measured_inference_ms=float(
+                        event.payload.get("measured_inference_ms", 0.0) or 0.0
+                    ),
+                    outcome="fp",
+                    execution_accepted=False,
+                    timeout_or_obsolete_reason=(
+                        None if ack.get("accepted") else ack.get("reason")
+                    ),
+                    ignored_config_fields=list(ignored),
+                )
+                records[key] = rec
+            else:
+                ack = simulator.acknowledgeUnnoticedAnomaly(
+                    event.machine_id,
+                    source_anomaly_id=source_id,
+                    detected_at=now,
+                    anomaly_type=chosen_type,
+                    duration=chosen_duration,
+                    disposal_method=chosen_disposal,
+                    insert_source=f"detection_{event.detected_by}",
+                    is_fp=False,
+                )
+                event.result = ack
+                rec = records.get(key)
+                if rec is not None:
+                    rec.t_detected = now
+                    rec.t_sense = (
+                        None if rec.t_occ is None else max(0.0, now - float(rec.t_occ))
+                    )
+                    rec.t_recover = ack.get("recovery_time")
+                    rec.repair_duration = float(ack.get("duration") or chosen_duration)
+                    rec.pred_anomaly_type = (
+                        event.payload.get("pred_anomaly_type")
+                        if "pred_anomaly_type" in event.payload
+                        else (event.anomaly_type or ack.get("anomaly_type"))
+                    )
+                    rec.raw_pred_class = event.raw_pred_class
+                    rec.method = "kpi+verify" if event.detected_by == "kpi" else "ai+kg"
+                    rec.measured_inference_ms = float(
+                        event.payload.get("measured_inference_ms", 0.0) or 0.0
+                    )
+                    rec.outcome = (
+                        "fn"
+                        if event.payload.get("detection_source") == "miss_timeout"
+                        else "tp"
+                    )
+                    rec.success = rec.outcome == "tp"
+                if not ack.get("accepted"):
+                    return False
+
+            if not ack.get("accepted"):
+                return False
+            rec = records.get(key)
+            if rec is not None:
+                rec.action_content = {
+                    "anomaly_type": ack.get("anomaly_type"), "repair_duration": ack.get("duration"),
+                    "disposal_method": ack.get("disposal_method"),
+                    "pred_anomaly_type": event.payload.get("pred_anomaly_type"),
+                    "pred_severity_code": event.payload.get("pred_severity_code"),
+                    "pred_recommended_duration": event.payload.get("pred_recommended_duration"),
+                }
+
+            # Rebuild queue strictly via _recalculate_unfinished_times (V3.2-P1-1).
+            ordered_released = list(ack.get("ordered_released_keys") or [])
+            solver_ms = 0.0
+            if ordered_released or ack.get("disposal_method") in {"wait", "migrate", "reoptimize"}:
+                self._recalculate_unfinished_times(
+                    manager,
+                    current_time=now,
+                    injected_events=[
+                        {
+                            "machine_id": int(event.machine_id),
+                            "disposal_method": ack.get("disposal_method", "wait"),
+                            "recovery_time": ack.get("recovery_time"),
+                        }
+                    ],
+                    ordered_released_keys=ordered_released,
+                )
+
+            if manual_workflow is not None:
+                ack_info = {
+                    **dict(ack),
+                    "anomaly_type": "short_failure",
+                    "disposal_method": "wait",
+                    "t_occ": (
+                        records[key].t_occ
+                        if key in records and records[key].t_occ is not None
+                        else now
+                    ),
+                    "t_detected": now,
+                    "is_fp": bool(event.is_fp),
+                    "true_anomaly_type": (
+                        None if event.is_fp else records[key].true_anomaly_type
+                    ),
+                    "true_duration": None if event.is_fp else records[key].true_duration,
+                    "repair_duration": ack.get("duration"),
+                    "true_disposal_method": (
+                        None if event.is_fp else ack.get("disposal_method")
+                    ),
+                    "interrupted_task_keys": list(
+                        ordered_released or ack.get("interrupted_task_keys") or []
+                    ),
+                    "trigger_event_id": int(event.id),
+                    "trigger_timestamp": now,
+                }
+                ep = manual_workflow.on_machine_anomaly(simulator, ack_info, now)
+                if ep is not None and key in records:
+                    records[key].episode_id = ep.episode_id
+            else:
+                inf_ms = float(
+                    event.payload.get("measured_inference_ms", 0.0) or 0.0
+                )
+                rec = records.get(key)
+                if rec is not None:
+                    rec.measured_inference_ms = inf_ms
+                    rec.kg_ms = kg_ms
+                    rec.solver_ms = solver_ms
+                    rec.t_plan = now
+                command = dict(
+                    source_anomaly_id=source_id,
+                    machine_id=int(event.machine_id),
+                    action_type=str(ack.get("disposal_method") or "wait"),
+                    target_task_keys=list(
+                        ordered_released or ack.get("interrupted_task_keys") or []
+                    ),
+                    disposal_method=ack.get("disposal_method"),
+                    detected_at=now,
+                    measured_inference_ms=inf_ms,
+                    kg_ms=kg_ms,
+                    solver_ms=solver_ms,
+                    payload={
+                        "recovery_time": ack.get("recovery_time"),
+                        "ordered_released_keys": ordered_released,
+                    },
+                )
+                if command["action_type"] in {"migrate", "reoptimize", "long_failure_reoptimize"}:
+                    detection_batches.setdefault(now, []).append(command)
+                else:
+                    self._schedule_closed_loop_command_apply(simulator=simulator, **command)
+            return True
+
+        def on_detected(event):
+            try:
+                return process_detection(event)
+            finally:
+                if manual_workflow is None:
+                    flush_detection_batch(event)
+
+        def apply_closed_loop(event):
+            now = float(event.timestamp)
+            source_id = str(event.source_anomaly_id)
+            rec = records.get(record_key(event.machine_id, source_id))
+            machine = simulator.machines[int(event.machine_id)]
+            active_id = getattr(machine, "_active_anomaly_id", None)
+
+            # Branch 1: machine already recovered or preempted by another anomaly.
+            if (
+                machine.machine_status not in {"failed", "repairing", "degraded"}
+                or active_id != source_id
+            ):
+                if rec is not None:
+                    rec.execution_accepted = False
+                    rec.t_action = None
+                    rec.timeout_or_obsolete_reason = (
+                        "machine_recovered_or_preempted_before_apply"
+                    )
+                event.result = {
+                    "applied": False,
+                    "timeout_or_obsolete_reason": (
+                        "machine_recovered_or_preempted_before_apply"
+                    ),
+                }
+                return False
+
+            disposal = str(event.disposal_method or event.action_type or "wait")
+            prepared_plan = None
+            for lock_key in (source_id, (int(event.machine_id), source_id)):
+                entry = simulator.pending_closed_loop_commands.get(lock_key)
+                if entry is not None and entry.get("machine_id", event.machine_id) == event.machine_id:
+                    prepared_plan = entry.get("prepared_plan")
+                    break
+            if event.payload.get("pre_solved") is True and prepared_plan is None:
+                raise RuntimeError("missing_pre_solved_plan")
+            # Branch 3: L3/L4 only — check if any target tasks remain eligible.
+            if disposal in {"migrate", "reoptimize", "long_failure_reoptimize"}:
+                eligible_keys = []
+                for raw_key in event.target_task_keys or []:
+                    j_id, o_id = int(raw_key[0]), int(raw_key[1])
+                    if not (0 <= j_id < len(simulator.jobs)):
+                        continue
+                    job = simulator.jobs[j_id]
+                    if job.is_canceled or not (0 <= o_id < len(job.tasks)):
+                        continue
+                    task = job.tasks[o_id]
+                    same_batch_transfer = (
+                        prepared_plan is not None and prepared_plan.get("applied") is True
+                        and (j_id, o_id) in prepared_plan.get("applied_assignments", {})
+                        and prepared_plan["original_assignments"].get((j_id, o_id)) == int(event.machine_id)
+                        and prepared_plan["applied_assignments"][(j_id, o_id)] == task.assigned_machine
+                    )
+                    if task.status in {"pending", "scheduled"} and (
+                        task.assigned_machine == int(event.machine_id) or same_batch_transfer
+                    ):
+                        eligible_keys.append((j_id, o_id))
+                if not eligible_keys and (event.target_task_keys or prepared_plan is not None):
+                    if rec is not None:
+                        rec.execution_accepted = False
+                        rec.t_action = None
+                        rec.action_failed_reason = (
+                            "no_eligible_tasks_after_revalidation"
+                        )
+                    event.result = {
+                        "applied": False,
+                        "action_failed_reason": (
+                            "no_eligible_tasks_after_revalidation"
+                        ),
+                    }
+                    return False
+
+            # Branch 2: apply valid plan and record receipt.
+            receipt = {
+                "source_anomaly_id": source_id,
+                "machine_id": int(event.machine_id),
+                "action_type": event.action_type,
+                "applied_at": now,
+                "disposal_method": disposal,
+            }
+            if prepared_plan is not None and disposal in {"migrate", "reoptimize", "long_failure_reoptimize"}:
+                result = self._apply_prepared_closed_loop_plan(manager, prepared_plan, now)
+                receipt["reoptimization"] = {
+                    "method": prepared_plan.get("method"), "success": True,
+                    "assignment_count": result.get("assignment_count", 0),
+                    "solver_ms": float(event.payload.get("solver_ms", 0)),
+                    "pre_solved": True,
+                }
+                recorder = getattr(manager, "_record_prepared_closed_loop_apply", None)
+                if callable(recorder) and result.get("reused") is not True:
+                    recorder(event, prepared_plan, result)
+            elif disposal in {"wait", "degraded_continue"}:
+                pass
+            elif disposal == "migrate":
+                mig = simulator.migrateInterruptedTasksSPT(
+                    int(event.machine_id),
+                    list(event.target_task_keys or []),
+                    now,
+                    machine.recovery_time,
+                )
+                if not isinstance(mig, dict) or mig.get("applied") is not True:
+                    raise RuntimeError(
+                        (mig.get("action_failed_reason") or mig.get("reason") or "migrate_not_applied")
+                        if isinstance(mig, dict) else "invalid_migrate_receipt"
+                    )
+                receipt["migrated"] = list(mig.get("moved", []))
+                if mig.get("applied") is True:
+                    self._recalculate_unfinished_times(
+                        manager,
+                        current_time=now,
+                        injected_events=[
+                            {
+                                "machine_id": int(event.machine_id),
+                                "disposal_method": "migrate",
+                                "recovery_time": machine.recovery_time,
+                            }
+                        ],
+                        clamp_new_transport_to_now=True,
+                    )
+            else:
+                reopt_fn = getattr(manager, "reoptimize_command", None)
+                if callable(reopt_fn):
+                    m_id = int(event.machine_id)
+                    unavailable = {
+                        m.machine_id
+                        for m in simulator.machines
+                        if m.machine_status in {"failed", "repairing"}
+                    }
+                    pending_manual = set(
+                        getattr(simulator, "pending_manual_order_jobs", ())
+                    )
+                    for job in simulator.jobs:
+                        if job.is_canceled or job.job_id in pending_manual:
+                            continue
+                        for task in job.tasks:
+                            if (
+                                task.status in {"pending", "scheduled"}
+                                and task.assigned_machine == m_id
+                                and any(
+                                    c not in unavailable
+                                    for c in task.eligible_machines
+                                )
+                            ):
+                                task.ready_not_before = None
+                    simulator.deferUnavailableTasks(current_time=now)
+                    long_failure_method = getattr(
+                        manager, "long_failure_reoptimization_method", "Greedy"
+                    )
+                    req_helper = getattr(
+                        manager, "_reoptimization_request_for_method", None
+                    )
+                    if callable(req_helper):
+                        method_name, method_config = req_helper(
+                            long_failure_method, seed=seed
+                        )
+                    else:
+                        method_name, method_config = str(long_failure_method), {}
+                    manager._management_trigger_context = {
+                        "timestamp": now,
+                        "trigger": "closed_loop_command_apply",
+                        "event_id": int(event.id),
+                    }
+                    reopt_started = time.perf_counter()
+                    reopt_res = reopt_fn(method_name, method_config)
+                    reopt_ms = (time.perf_counter() - reopt_started) * 1000.0
+                    if rec is not None:
+                        rec.solver_ms = float(rec.solver_ms or 0.0) + reopt_ms
+                    if not isinstance(reopt_res, dict) or reopt_res.get("success") is not True:
+                        raise RuntimeError(
+                            (reopt_res.get("error") or reopt_res.get("reason") or "reoptimization_not_accepted")
+                            if isinstance(reopt_res, dict) else "invalid_reoptimization_receipt"
+                        )
+                    receipt["reoptimization"] = {
+                        "method": str(method_name),
+                        "success": True,
+                        "assignment_count": int(
+                            reopt_res.get("assignment_count", 0) or 0
+                        ),
+                        "solver_ms": round(reopt_ms, 4),
+                    }
+                else:
+                    rebuilt = self._recalculate_unfinished_times(
+                        manager,
+                        current_time=now,
+                        injected_events=[
+                            {
+                                "machine_id": int(event.machine_id),
+                                "disposal_method": disposal,
+                                "recovery_time": machine.recovery_time,
+                            }
+                        ],
+                        ordered_released_keys=event.payload.get("ordered_released_keys"),
+                        clamp_new_transport_to_now=True,
+                    )
+                    if not isinstance(rebuilt, dict) or rebuilt.get("applied") is not True:
+                        raise RuntimeError("missing_explicit_reoptimization_receipt")
+            if rec is not None:
+                rec.execution_accepted = True
+                rec.t_action = now
+                rec.t_apply = now
+                rec.t_decision = (
+                    None if rec.t_detected is None else max(0.0, now - float(rec.t_detected))
+                )
+                rec.execution_receipt = receipt
+                rec.end_to_end_success = rec.outcome == "tp" and rec.t_verified is not None
+            event.result = {
+                "applied": True,
+                "execution_receipt": receipt,
+            }
+            return True
+
+        def on_closed_loop_apply(event):
+            source_id = str(event.source_anomaly_id)
+            rec = records.get(record_key(event.machine_id, source_id))
+            readiness = [(task, task.ready_not_before) for job in simulator.jobs for task in job.tasks]
+            deferred = copy.deepcopy(simulator.deferred_process_stage_tasks)
+            try:
+                applied = apply_closed_loop(event)
+                if not applied:
+                    for task, ready in readiness:
+                        task.ready_not_before = ready
+                    simulator.deferred_process_stage_tasks = deferred
+                    if rec is not None:
+                        rec.end_to_end_success = False
+                return applied
+            except Exception as exc:
+                for task, ready in readiness:
+                    task.ready_not_before = ready
+                simulator.deferred_process_stage_tasks = deferred
+                if rec is not None:
+                    rec.execution_accepted = rec.end_to_end_success = False
+                    rec.t_apply = rec.t_action = None
+                    rec.action_failed_reason = str(exc)
+                    rec.execution_receipt = {"applied": False, "reason": str(exc)}
+                event.result = {"applied": False, "execution_accepted": False,
+                                "end_to_end_success": False, "action_failed_reason": str(exc)}
+                return False
+            finally:
+                for lock_key in (source_id, (int(event.machine_id), source_id)):
+                    entry = simulator.pending_closed_loop_commands.get(lock_key)
+                    if entry is not None and entry.get("machine_id", int(event.machine_id)) == int(event.machine_id):
+                        simulator.pending_closed_loop_commands.pop(lock_key, None)
+
+        simulator.physical_anomaly_handler = on_physical
+        simulator.anomaly_detected_handler = on_detected
+        simulator.closed_loop_command_apply_handler = on_closed_loop_apply
 
     def _run_mode(
         self,
@@ -1219,6 +2372,17 @@ class ManagementEfficiencyRunner:
                         now,
                         payload.get("recovery_time"),
                     )
+                    if not isinstance(mig, dict) or mig.get("applied") is not True:
+                        return {
+                            "applied": False,
+                            "obsolete_reason": (mig.get("obsolete_reason") if isinstance(mig, dict) else None)
+                            or "migrate_not_applied",
+                            "action_failed_reason": (
+                                (mig.get("action_failed_reason") or mig.get("reason"))
+                                if isinstance(mig, dict) else "invalid_migrate_receipt"
+                            ),
+                            "migrated": [],
+                        }
                     self._recalculate_unfinished_times(
                         manager,
                         current_time=now,
@@ -1231,7 +2395,11 @@ class ManagementEfficiencyRunner:
                         ],
                         clamp_new_transport_to_now=True,
                     )
-                    return {"applied": True, "migrated": mig.get("moved", [])}
+                    return {
+                        "applied": True,
+                        "obsolete_reason": mig.get("obsolete_reason"),
+                        "migrated": mig.get("moved", []),
+                    }
 
                 if action == "long_failure_reoptimize":
                     m_id = int(payload["machine_id"])
@@ -1350,6 +2518,7 @@ class ManagementEfficiencyRunner:
                     "order_insert",
                     "equipment_anomaly",
                     "equipment_recovery",
+                    "closed_loop_command_apply",
                 }
             )
             if combined_reoptimization:
@@ -1452,6 +2621,24 @@ class ManagementEfficiencyRunner:
             )
 
         manager.reoptimize_command = record_reoptimization
+
+        def record_prepared_closed_loop_apply(event, plan, result):
+            reoptimization_calls.append({
+                "method": plan["method"], "config": dict(plan["config"]),
+                "process_id": 0, "process_ids": [1, 2, 3, 4], "merged": True,
+                "phase": "anomaly", "trigger": "closed_loop_command_apply",
+                "timestamp": float(event.timestamp), "trigger_event_id": int(event.id),
+                "objectives": dict(plan.get("objectives", {})), "pre_solved": True,
+            })
+            if manager.run_logger is not None:
+                manager.run_logger.record_reoptimization(
+                    {"trigger": "closed_loop_command_apply", "optimizer": plan["method"],
+                     "simulation_time": float(event.timestamp), "pre_solved": True},
+                    result, simulator,
+                )
+            manager._management_trigger_context = None
+
+        manager._record_prepared_closed_loop_apply = record_prepared_closed_loop_apply
         original_request_for_method = (
             manager._reoptimization_request_for_method
         )
@@ -1495,12 +2682,43 @@ class ManagementEfficiencyRunner:
                     "anomaly_type": event.anomaly_type,
                     "duration": event.duration,
                 }
+            elif isinstance(event, MachinePhysicalAnomalyEvent):
+                trigger = "equipment_physical_anomaly"
+                machine = simulator.machines[int(event.machine_id)]
+                details = {
+                    "machine_id": event.machine_id,
+                    "process_id": getattr(machine, "stage_id", 1),
+                    "source_anomaly_id": event.source_anomaly_id,
+                    "anomaly_type": event.anomaly_type,
+                    "duration": event.duration,
+                }
+            elif isinstance(event, AnomalyDetectedEvent):
+                trigger = "equipment_anomaly_detected"
+                machine = simulator.machines[int(event.machine_id)]
+                details = {
+                    "machine_id": event.machine_id,
+                    "process_id": getattr(machine, "stage_id", 1),
+                    "source_anomaly_id": event.source_anomaly_id,
+                    "detected_by": event.detected_by,
+                    "is_fp": event.is_fp,
+                    "anomaly_type": event.anomaly_type,
+                }
+            elif isinstance(event, ClosedLoopCommandApplyEvent):
+                trigger = "closed_loop_command_apply"
+                machine = simulator.machines[int(event.machine_id)]
+                details = {
+                    "machine_id": event.machine_id,
+                    "process_id": getattr(machine, "stage_id", 1),
+                    "source_anomaly_id": event.source_anomaly_id,
+                    "action_type": event.action_type,
+                }
             elif isinstance(event, MachineRecoveryEvent):
                 trigger = "equipment_recovery"
                 machine = simulator.machines[int(event.machine_id)]
                 details = {
                     "machine_id": event.machine_id,
                     "process_id": getattr(machine, "stage_id", 1),
+                    "source_anomaly_id": getattr(event, "source_anomaly_id", None),
                 }
             if trigger is not None:
                 manager._management_trigger_context = {
@@ -1547,9 +2765,12 @@ class ManagementEfficiencyRunner:
             "equipment_model_failures": [],
             "handled_fault_event_ids": set(),
             "cached_anomaly_applications": [],
+            "anomaly_records": {},
+            "truncated_timeout_source_ids": [],
             "event_counts": event_counts,
             "event_timeline": event_timeline,
         }
+        self._bind_l2_handlers(manager, simulator, config, mode, state, manual_workflow)
         termination = self._run_scenario(
             manager,
             config,
@@ -1586,6 +2807,46 @@ class ManagementEfficiencyRunner:
                 item["reoptimization_calls"]
             )
         elapsed = round(time.monotonic() - started_at, 3)
+        if manual_workflow is not None:
+            anomaly_records = state.get("anomaly_records", {})
+            for ep in manual_workflow.episodes.values():
+                src_id = ep.source_anomaly_id
+                rec = next((r for r in anomaly_records.values()
+                            if r.source_anomaly_id == src_id and r.machine_id == ep.machine_id), None) if src_id else None
+                if rec is None:
+                    rec = AnomalyLifecycleRecord(
+                        **state["ledger_context"],
+                        source_anomaly_id=src_id, process_id=ep.process_id,
+                        machine_id=ep.machine_id, category=ep.category, t_occ=ep.t_occ,
+                    )
+                    anomaly_records[("episode", ep.episode_id)] = rec
+                rec.episode_id = ep.episode_id
+                rec.t_plan = ep.t_plan
+                rec.preempted_by = ep.preempted_by
+                if ep.t_apply is not None:
+                    rec.t_apply = float(ep.t_apply)
+                if ep.t_action is not None:
+                    rec.t_action = float(ep.t_action)
+                if ep.t_recover is not None:
+                    rec.t_recover = float(ep.t_recover)
+                if ep.t_verified is not None:
+                    rec.t_verified = float(ep.t_verified)
+                if ep.obsolete_reason is not None:
+                    rec.timeout_or_obsolete_reason = ep.obsolete_reason
+                if ep.action_failed_reason is not None:
+                    rec.action_failed_reason = ep.action_failed_reason
+                if ep.execution_receipt is not None:
+                    rec.execution_receipt = dict(ep.execution_receipt)
+                rec.execution_accepted = bool(
+                    ep.t_apply is not None and ep.obsolete_reason is None
+                )
+                if rec.t_detected is not None and rec.t_action is not None:
+                    rec.t_decision = max(
+                        0.0, float(rec.t_action) - float(rec.t_detected)
+                    )
+                rec.end_to_end_success = bool(
+                    rec.outcome == "tp" and rec.execution_accepted is True and rec.t_verified is not None
+                )
         simulator.calculateObjectives()
         objectives = simulator.objectives
 
@@ -1687,6 +2948,14 @@ class ManagementEfficiencyRunner:
             "manual_workflow": (
                 manual_workflow.summary() if manual_workflow is not None else None
             ),
+            "anomaly_records": [
+                rec.to_dict() if isinstance(rec, AnomalyLifecycleRecord) else dict(rec)
+                for rec in state.get("anomaly_records", {}).values()
+            ],
+            "truncated_timeout_source_ids": list(
+                state.get("truncated_timeout_source_ids", [])
+            ),
+            "ignored_config_fields": list(config.get("ignored_config_fields", [])),
             "runtime_seconds": elapsed,
         }
 
@@ -1855,6 +3124,463 @@ class ManagementEfficiencyRunner:
                 item["skipped_alarm_count"] for item in process_checks
             ),
         }
+
+    def _build_l2_paired_event_plans(self, config, anomaly_horizon):
+        """Build paired Mode L2 truth + KPI (manual) / AI (closed-loop) plans."""
+        from web_app import SimulationManager
+
+        try:
+            manager = SimulationManager(
+                config_path=self.config_path,
+                speed=10,
+                realtime=False,
+            )
+        except Exception as exc:
+            logger.warning("L2 track disabled (manager init failed): %s", exc)
+            return None, None, None, str(exc)
+
+        dataset_id = config.get("dataset_id") or manager.default_dataset_id
+        source = manager.datasets_by_id.get(dataset_id)
+        if source is None:
+            return None, None, None, f"unknown_dataset_id:{dataset_id}"
+        processes = list(source.get("processes") or [])
+        if not processes:
+            return None, None, None, "no_processes_defined"
+
+        horizon = float(anomaly_horizon)
+        max_time = float(config.get("max_simulation_time", horizon))
+        prediction_interval = int(
+            config["scenario"]["equipment_anomaly"]["prediction_interval"]
+        )
+        miss_delay = float(
+            config.get("miss_detection_delay", DEFAULT_MISS_DETECTION_DELAY)
+        )
+        total_machine_count = max(
+            (
+                int(proc.get("machine_offset", 0))
+                + int(proc.get("machine_count", proc.get("num_machines", 1)))
+                for proc in processes
+            ),
+            default=0,
+        )
+
+        track = AnomalyEvalTrack(miss_detection_delay=miss_delay)
+        truth_events = []
+        kpi_thresholds = {}
+        threshold_warnings = []
+        insufficient_evidence_counts = {"ai": 0, "kpi": 0}
+        providers = {}
+
+        try:
+            for proc in processes:
+                process_id = int(proc["id"])
+                machine_offset = int(proc.get("machine_offset", 0))
+                machine_count = int(
+                    proc.get("machine_count", proc.get("num_machines", 1))
+                )
+                provider = manager.detection_data_for_process(process_id)
+                if not (
+                    callable(getattr(provider, "events", None))
+                    and callable(getattr(provider, "predict", None))
+                ):
+                    return (
+                        None,
+                        None,
+                        None,
+                        f"provider_missing_events_or_predict:p{process_id}",
+                    )
+                providers[process_id] = (provider, machine_offset, machine_count)
+                lock = self._service_lock(provider, process_id=process_id)
+                with lock:
+                    if callable(getattr(provider, "kpi_thresholds", None)):
+                        thresh_payload = provider.kpi_thresholds()
+                        if isinstance(thresh_payload, dict):
+                            kpi_thresholds[str(process_id)] = thresh_payload
+                            actual_steps = thresh_payload.get("debounce_steps")
+                            configured_steps = config.get("kpi_debounce_steps", {}).get(
+                                str(process_id), config.get("kpi_debounce_steps", {}).get(process_id)
+                            )
+                            if actual_steps is not None and configured_steps is not None and int(actual_steps) != int(configured_steps):
+                                warning = f"p{process_id}: debounce_steps backend={actual_steps}, configured={configured_steps}"
+                                threshold_warnings.append(warning)
+                                logger.warning(warning)
+                    for local_m in range(machine_count):
+                        ev_payload = provider.events(local_m)
+                        if not isinstance(ev_payload, dict) or not isinstance(
+                            ev_payload.get("events"), list
+                        ):
+                            return (
+                                None,
+                                None,
+                                None,
+                                f"invalid_events_payload:p{process_id}_m{local_m}",
+                            )
+                        period_t = float(ev_payload.get("T") or 0.0)
+                        expanded = track.expand_truth_events(
+                            ev_payload["events"],
+                            period_t=period_t,
+                            horizon_h=horizon,
+                            process_id=process_id,
+                            machine_id=local_m,
+                            machine_offset=machine_offset,
+                            resolved_machine_id=ev_payload.get("resolved_machine_id"),
+                        )
+                        truth_events.extend(expanded)
+
+            poll_times = []
+            t_poll = prediction_interval
+            while t_poll < horizon - 1e-9:
+                poll_times.append(int(t_poll))
+                t_poll += prediction_interval
+
+            kpi_alarms = []
+            ai_alarms = []
+            total_polls_kpi = 0
+            total_polls_ai = 0
+
+            def _extract_alarm(item, process_id, global_machine_id, poll_t, batch_inf_ms):
+                raw_type = item.get("pred_anomaly_type") or item.get("anomaly_type")
+                normalized_type = None
+                if raw_type is not None:
+                    try:
+                        normalized_type = MachineAnomalyType.normalize(raw_type).value
+                    except (TypeError, ValueError):
+                        normalized_type = str(raw_type)
+                raw_pred_cls = (
+                    item.get("raw_pred_class")
+                    or item.get("raw_fault_class")
+                    or item.get("fault_class")
+                    or item.get("fault_type")
+                    or item.get("label")
+                )
+                active_labels = item.get("active_fault_labels")
+                if not raw_pred_cls and isinstance(active_labels, list) and active_labels:
+                    raw_pred_cls = "+".join(str(x) for x in active_labels)
+                inf_ms = item.get("measured_inference_ms")
+                if inf_ms is None:
+                    inf_ms = batch_inf_ms
+                return {
+                    "process_id": int(process_id),
+                    "machine_id": int(global_machine_id),
+                    "global_machine_id": int(global_machine_id),
+                    "requested_machine_id": item.get("requested_machine_id", item.get("machine_id")),
+                    "local_machine_id": int(global_machine_id) - providers[int(process_id)][1],
+                    "resolved_machine_id": item.get("resolved_machine_id"),
+                    "t": float(poll_t),
+                    "is_alarm": True,
+                    "anomaly_type": raw_type,
+                    "normalized_anomaly_type": normalized_type,
+                    "recommended_duration": item.get("recommended_duration"),
+                    "pred_severity_code": item.get("pred_severity_code", item.get("severity_code")),
+                    "disposal_method": (
+                        item.get("disposal_method")
+                        or item.get("recommended_method")
+                    ),
+                    "raw_pred_class": raw_pred_cls,
+                    "active_fault_labels": (
+                        list(active_labels) if isinstance(active_labels, list) else []
+                    ),
+                    "fault_event_id": item.get("fault_event_id"),
+                    "measured_inference_ms": float(inf_ms or 0.0),
+                }
+
+            for process_id, (provider, machine_offset, machine_count) in providers.items():
+                lock = self._service_lock(provider, process_id=process_id)
+                for detector in ("kpi", "ai"):
+                    bucket = kpi_alarms if detector == "kpi" else ai_alarms
+                    for poll_t in poll_times:
+                        with lock:
+                            payload = track.cached_predict(
+                                provider,
+                                process_id=process_id,
+                                machine_id=None,
+                                t=poll_t,
+                                machine_count=machine_count,
+                                detector=detector,
+                                include_truth=detector == "kpi",
+                            )
+                        if payload.get("available") is False:
+                            raise RuntimeError(f"detector_unavailable:p{process_id}:{detector}")
+                        preds = list(payload.get("predictions") or [])
+                        insufficient_evidence_counts[detector] += int(payload.get("insufficient_evidence_count") or 0)
+                        if detector == "kpi":
+                            total_polls_kpi += int(machine_count)
+                        else:
+                            total_polls_ai += int(machine_count)
+                        batch_inf_ms = payload.get("measured_inference_ms")
+                        for item in preds:
+                            if isinstance(item, dict) and (
+                                item.get("available") is False or item.get("error")
+                            ):
+                                raise RuntimeError(f"detector_unavailable:p{process_id}:{item.get('error')}")
+                            if not isinstance(item, dict) or not item.get("is_alarm"):
+                                continue
+                            _, global_m, invalid_reason = _resolve_process_machine_id(
+                                item.get("machine_id"),
+                                machine_offset,
+                                machine_count,
+                                total_machine_count,
+                            )
+                            if invalid_reason is not None:
+                                continue
+                            bucket.append(
+                                _extract_alarm(
+                                    item, process_id, global_m, poll_t, batch_inf_ms
+                                )
+                            )
+        except Exception as exc:
+            logger.warning("L2 track disabled (backend fetch failed): %s", exc)
+            return None, None, None, str(exc)
+
+        kpi_eval = track.evaluate_track(
+            truth_events=truth_events,
+            poll_times=poll_times,
+            alarms=kpi_alarms,
+            horizon_h=horizon,
+            miss_detection_delay=miss_delay,
+        )
+        ai_eval = track.evaluate_track(
+            truth_events=truth_events,
+            poll_times=poll_times,
+            alarms=ai_alarms,
+            horizon_h=horizon,
+            miss_detection_delay=miss_delay,
+        )
+
+        order_only_config = copy.deepcopy(config)
+        order_only_config["scenario"]["equipment_anomaly"]["enabled"] = False
+        order_events = self._build_random_event_plan(order_only_config, horizon)
+
+        event_type_order = {
+            "order_insert": 0,
+            "l2_physical_anomaly": 1,
+            "l2_anomaly_detected": 2,
+        }
+
+        def _normalize_truth_spec(truth):
+            raw_type = truth.get("anomaly_type") or MachineAnomalyType.SHORT_FAILURE.value
+            try:
+                anomaly = MachineAnomalyType.normalize(raw_type)
+            except (TypeError, ValueError):
+                anomaly = MachineAnomalyType.SHORT_FAILURE
+            try:
+                dur = validate_machine_anomaly_duration(
+                    anomaly,
+                    truth.get("recommended_duration")
+                    or MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly],
+                )
+            except (TypeError, ValueError):
+                dur = MACHINE_ANOMALY_DEFAULT_DURATIONS[anomaly]
+            try:
+                disposal = normalize_machine_anomaly_disposal(
+                    truth.get("disposal_method"),
+                    anomaly,
+                ).value
+            except (TypeError, ValueError):
+                disposal = DEFAULT_DISPOSAL_BY_ANOMALY[anomaly].value
+            return anomaly.value, int(dur), disposal
+
+        def _build_mode_plan(eval_res, detected_by):
+            plan = [dict(ev) for ev in order_events]
+            for truth in truth_events:
+                atype, dur, disposal = _normalize_truth_spec(truth)
+                plan.append(
+                    {
+                        "type": "l2_physical_anomaly",
+                        "time": float(truth["t_occ"]),
+                        "process_id": int(truth["process_id"]),
+                        "machine_id": int(truth["machine_id"]),
+                        "source_anomaly_id": str(truth["source_anomaly_id"]),
+                        "anomaly_type": atype,
+                        "duration": int(truth["true_duration"]),
+                        "disposal_method": disposal,
+                        "raw_true_class": truth.get("raw_true_class"),
+                        "insert_source": "truth_schedule",
+                        "payload": {
+                            "cycle": int(truth.get("cycle", 0)),
+                            "interval_start": int(truth.get("interval_start", 0)),
+                            "interval_end": int(truth.get("interval_end", 0)),
+                            "truncated_at_horizon": bool(truth.get("truncated_at_horizon")),
+                            "true_duration": int(truth["true_duration"]),
+                            "repair_duration": dur,
+                            "requested_machine_id": truth["requested_machine_id"],
+                            "local_machine_id": truth["local_machine_id"],
+                            "global_machine_id": truth["global_machine_id"],
+                            "resolved_machine_id": truth["resolved_machine_id"],
+                        },
+                    }
+                )
+            for tp in eval_res["tp_events"]:
+                t_det = float(tp["t_detected"])
+                if t_det > max_time:
+                    continue
+                atype, dur, disposal = _normalize_truth_spec(tp)
+                alarm = tp.get("alarm") or {}
+                pred_type = (
+                    atype
+                    if detected_by == "kpi"
+                    else alarm.get("normalized_anomaly_type")
+                )
+                if detected_by == "ai":
+                    atype, dur, disposal = _normalize_truth_spec({
+                        "anomaly_type": pred_type,
+                        "recommended_duration": alarm.get("recommended_duration"),
+                        "disposal_method": alarm.get("disposal_method"),
+                    })
+                plan.append(
+                    {
+                        "type": "l2_anomaly_detected",
+                        "time": t_det,
+                        "process_id": int(tp["process_id"]),
+                        "machine_id": int(tp["machine_id"]),
+                        "source_anomaly_id": str(tp["source_anomaly_id"]),
+                        "detected_by": detected_by,
+                        "is_fp": False,
+                        "anomaly_type": atype,
+                        "duration": dur,
+                        "disposal_method": disposal,
+                        "raw_pred_class": alarm.get("raw_pred_class"),
+                        "payload": {
+                            "detection_source": "detector",
+                            "measured_inference_ms": float(
+                                alarm.get("measured_inference_ms", 0.0) or 0.0
+                            ),
+                            "active_fault_labels": list(
+                                alarm.get("active_fault_labels") or []
+                            ),
+                            "fault_event_id": alarm.get("fault_event_id"),
+                            "pred_anomaly_type": pred_type,
+                            "pred_recommended_duration": alarm.get("recommended_duration"),
+                            "pred_severity_code": alarm.get("pred_severity_code"),
+                            "pred_disposal_method": alarm.get("disposal_method"),
+                            "requested_machine_id": alarm.get("requested_machine_id"),
+                            "local_machine_id": alarm.get("local_machine_id"),
+                            "resolved_machine_id": alarm.get("resolved_machine_id"),
+                            "truth_truncated": bool(tp.get("truncated_at_horizon")),
+                        },
+                    }
+                )
+            for fn in eval_res["fn_events"]:
+                t_det = float(fn["t_detected"])
+                atype, dur, disposal = _normalize_truth_spec(fn)
+                plan.append(
+                    {
+                        "type": "l2_anomaly_detected",
+                        "time": t_det,
+                        "process_id": int(fn["process_id"]),
+                        "machine_id": int(fn["machine_id"]),
+                        "source_anomaly_id": str(fn["source_anomaly_id"]),
+                        "detected_by": detected_by,
+                        "is_fp": False,
+                        "anomaly_type": atype,
+                        "duration": dur,
+                        "disposal_method": disposal,
+                        "raw_pred_class": None,
+                        "payload": {
+                            "detection_source": "miss_timeout",
+                            "measured_inference_ms": 0.0,
+                            "pred_anomaly_type": None,
+                            "truth_truncated": bool(fn.get("truncated_at_horizon")),
+                            "truncated_at_horizon": bool(fn.get("truncated_at_horizon")) or t_det > max_time,
+                            "timeout_or_obsolete_reason": (
+                                "truncated_by_max_simulation_time" if t_det > max_time else None
+                            ),
+                        },
+                    }
+                )
+            for fp in eval_res["fp_events"]:
+                t_det = float(fp["t_detected"])
+                if t_det > max_time:
+                    continue
+                alarm = fp.get("alarm") or {}
+                fp_atype = alarm.get("normalized_anomaly_type") or alarm.get("anomaly_type")
+                plan.append(
+                    {
+                        "type": "l2_anomaly_detected",
+                        "time": t_det,
+                        "process_id": int(fp["process_id"]),
+                        "machine_id": int(fp["machine_id"]),
+                        "source_anomaly_id": str(fp["source_anomaly_id"]),
+                        "detected_by": detected_by,
+                        "is_fp": True,
+                        "anomaly_type": fp_atype,
+                        "duration": alarm.get("recommended_duration"),
+                        "disposal_method": alarm.get("disposal_method"),
+                        "raw_pred_class": alarm.get("raw_pred_class"),
+                        "payload": {
+                            "detection_source": "fp_alarm",
+                            "measured_inference_ms": float(
+                                alarm.get("measured_inference_ms", 0.0) or 0.0
+                            ),
+                            "active_fault_labels": list(
+                                alarm.get("active_fault_labels") or []
+                            ),
+                            "fault_event_id": alarm.get("fault_event_id"),
+                            "pred_anomaly_type": (
+                                "short_failure"
+                                if detected_by == "kpi"
+                                else alarm.get("normalized_anomaly_type")
+                            ),
+                            "pred_recommended_duration": alarm.get("recommended_duration"),
+                            "pred_severity_code": alarm.get("pred_severity_code"),
+                            "pred_disposal_method": alarm.get("disposal_method"),
+                            "requested_machine_id": alarm.get("requested_machine_id"),
+                            "local_machine_id": alarm.get("local_machine_id"),
+                            "resolved_machine_id": alarm.get("resolved_machine_id"),
+                        },
+                    }
+                )
+            plan.sort(
+                key=lambda event: (
+                    float(event["time"]),
+                    event_type_order.get(str(event["type"]), 5),
+                    int(event.get("process_id", 0)),
+                    int(event.get("machine_id", -1)),
+                )
+            )
+            return plan
+
+        manual_plan = _build_mode_plan(kpi_eval, "kpi")
+        closed_plan = _build_mode_plan(ai_eval, "ai")
+        l2_meta = {
+            "truth_count": len(truth_events),
+            "total_polls": total_polls_ai,
+            "kpi_thresholds": kpi_thresholds,
+            "summary": {
+                "l2_mode_active": True,
+                "fallback_reason": None,
+                "threshold_warnings": threshold_warnings,
+                "insufficient_evidence_counts": insufficient_evidence_counts,
+                "dataset_id": dataset_id,
+                "horizon": horizon,
+                "prediction_interval": prediction_interval,
+                "miss_detection_delay": miss_delay,
+                "poll_count_per_machine": len(poll_times),
+                "total_polls_kpi": total_polls_kpi,
+                "total_polls_ai": total_polls_ai,
+                "truth_count": len(truth_events),
+                "kpi_track": {
+                    "tp_count": kpi_eval["tp_count"],
+                    "fn_count": kpi_eval["fn_count"],
+                    "fp_count": kpi_eval["fp_count"],
+                },
+                "ai_track": {
+                    "tp_count": ai_eval["tp_count"],
+                    "fn_count": ai_eval["fn_count"],
+                    "fp_count": ai_eval["fp_count"],
+                },
+                "fp_by_process_ai": dict(
+                    Counter(int(fp["process_id"]) for fp in ai_eval["fp_events"])
+                ),
+                "fp_by_process_kpi": dict(
+                    Counter(int(fp["process_id"]) for fp in kpi_eval["fp_events"])
+                ),
+                "truth_by_process": dict(
+                    Counter(int(ev["process_id"]) for ev in truth_events)
+                ),
+            },
+        }
+        return manual_plan, closed_plan, l2_meta, None
 
     def _build_random_event_plan(self, config, horizon):
         rng = random.Random(int(config["anomaly_seed"]))
@@ -2058,6 +3784,8 @@ class ManagementEfficiencyRunner:
         reoptimization_calls,
         phase,
         method_config=None,
+        prepare_only=False,
+        planning_time=None,
     ):
         from simulator.reoptimization import _current_event_timestamp
 
@@ -2075,16 +3803,19 @@ class ManagementEfficiencyRunner:
         current_time = (
             0.0 if not is_anomaly else float(_current_event_timestamp(manager))
         )
+        if planning_time is not None:
+            current_time = float(planning_time)
         method_options = dict(method_config or {})
-        with manager.state.lock:
-            if manager.state.status != "running":
-                raise ValueError(
-                    "Simulation must be running to generate a merged schedule."
-                )
-            manager.state.status = "reoptimizing"
-        manager.simulator.pause()
+        if not prepare_only:
+            with manager.state.lock:
+                if manager.state.status != "running":
+                    raise ValueError(
+                        "Simulation must be running to generate a merged schedule."
+                    )
+                manager.state.status = "reoptimizing"
+            manager.simulator.pause()
         try:
-            if is_anomaly:
+            if is_anomaly and not prepare_only:
                 self._unblock_all_stages(manager.simulator)
                 manager.simulator.deferUnavailableTasks(
                     current_time=current_time
@@ -2096,6 +3827,9 @@ class ManagementEfficiencyRunner:
                 current_time=current_time,
             )
             if spec["job_count"] == 0:
+                if prepare_only:
+                    return {"success": True, "assignments": {}, "preferred_start_times": {},
+                            "method": method_name, "config": method_options, "objectives": {}}
                 with manager.state.lock:
                     manager.state.status = "running"
                 reoptimization_calls.append(
@@ -2223,8 +3957,17 @@ class ManagementEfficiencyRunner:
                 applied_method_config = dict(method_options)
                 applied_method_config["timeout"] = 30
 
-            for real_key in operation_map.values():
-                manager.simulator.preferred_start_times.pop(real_key, None)
+            if prepare_only:
+                if not isinstance(model_result, dict) or model_result.get("success") is not True:
+                    raise RuntimeError("Solver did not return an explicit successful plan")
+                rows = model_result.get("schedule")
+                if not isinstance(rows, list) or {
+                    (int(row["job_id"]), int(row["operation_index"])) for row in rows
+                } != set(operation_map) or len(rows) != len(operation_map):
+                    raise RuntimeError("Solver returned duplicate or missing operations")
+            if not prepare_only:
+                for real_key in operation_map.values():
+                    manager.simulator.preferred_start_times.pop(real_key, None)
 
             def _fallback_machine_for_task(task):
                 candidates = [
@@ -2243,6 +3986,7 @@ class ManagementEfficiencyRunner:
                 )
 
             assignments = {}
+            preferred_times = {}
             for row in model_result.get("schedule", []):
                 inst_key = (
                     int(row["job_id"]),
@@ -2262,9 +4006,11 @@ class ManagementEfficiencyRunner:
                 ):
                     machine_id = _fallback_machine_for_task(task)
                 assignments[real_key] = machine_id
-                manager.simulator.preferred_start_times[real_key] = (
+                preferred_times[real_key] = (
                     current_time + float(row.get("start_time", 0.0))
                 )
+                if not math.isfinite(preferred_times[real_key]):
+                    raise ValueError("Solver returned a non-finite preferred start time")
 
             is_deferred = getattr(manager.simulator, "_isDeferredTask", None)
             for real_key in operation_map.values():
@@ -2278,6 +4024,18 @@ class ManagementEfficiencyRunner:
                     continue
                 assignments[real_key] = _fallback_machine_for_task(task)
 
+            if prepare_only:
+                return {
+                    "success": True, "assignments": assignments,
+                    "preferred_start_times": preferred_times, "prepared_at": current_time,
+                    "original_assignments": {
+                        key: manager.simulator.jobs[key[0]].tasks[key[1]].assigned_machine
+                        for key in assignments
+                    },
+                    "method": method_name, "config": applied_method_config,
+                    "objectives": dict(model_result.get("objectives", {})),
+                }
+            manager.simulator.preferred_start_times.update(preferred_times)
             manager.simulator.preferred_machine_assignments.update(
                 assignments
             )
@@ -2287,11 +4045,13 @@ class ManagementEfficiencyRunner:
                 current_time=current_time,
             )
         except Exception:
-            with manager.state.lock:
-                manager.state.status = "running"
+            if not prepare_only:
+                with manager.state.lock:
+                    manager.state.status = "running"
             raise
         finally:
-            manager.simulator.resume()
+            if not prepare_only:
+                manager.simulator.resume()
 
         reoptimization_calls.append(
             {
@@ -2325,7 +4085,10 @@ class ManagementEfficiencyRunner:
             ):
                 continue
             for task in job.tasks:
-                if task.status == "blocked":
+                if (
+                    task.status == "blocked"
+                    and not simulator._isDeferredTask((job.job_id, task.operation_id))
+                ):
                     task.status = "pending"
 
     @classmethod
@@ -2335,6 +4098,8 @@ class ManagementEfficiencyRunner:
         assignments,
         current_time,
         clamp_new_transport_to_now=False,
+        preserve_unavailable_assignments=False,
+        respect_ready_not_before=False,
     ):
         """Apply one combined assignment map to every process uniformly."""
         cls._unblock_all_stages(manager.simulator)
@@ -2343,6 +4108,8 @@ class ManagementEfficiencyRunner:
             current_time=current_time,
             stage_ids=None,
             clamp_new_transport_to_now=clamp_new_transport_to_now,
+            preserve_unavailable_assignments=preserve_unavailable_assignments,
+            respect_ready_not_before=respect_ready_not_before,
         )
         with manager.state.lock:
             manager.state.plan = [
@@ -2361,6 +4128,8 @@ class ManagementEfficiencyRunner:
         current_time,
         injected_events,
         clamp_new_transport_to_now=False,
+        ordered_released_keys=None,
+        preferred_start_times=None,
     ):
         """Apply type-specific downtime constraints without changing methods."""
         simulator = manager.simulator
@@ -2457,6 +4226,18 @@ class ManagementEfficiencyRunner:
                 )
         if not assignments:
             return {"applied": False, "assignment_count": 0}
+        # V3.2-P1-1: preserve interrupted_key (rank 0) followed by blocked_order
+        # in original arrival order when rebuilding queues after stage-2 takeover.
+        explicit_pref = {}
+        if preferred_start_times:
+            for k, v in preferred_start_times.items():
+                explicit_pref[tuple(k)] = float(v)
+        if ordered_released_keys:
+            for rank, raw_key in enumerate(ordered_released_keys):
+                key = tuple(raw_key)
+                if key not in explicit_pref:
+                    explicit_pref[key] = -1e9 + float(rank)
+        effective_pref = explicit_pref if explicit_pref else None
         result = simulator.reoptimizeUnfinishedOperations(
             assignments,
             current_time=current_time,
@@ -2464,6 +4245,8 @@ class ManagementEfficiencyRunner:
             preserve_unavailable_assignments=True,
             respect_ready_not_before=True,
             defer_unavailable=False,
+            priority_times=effective_pref,
+            preferred_start_times=effective_pref,
             clamp_new_transport_to_now=clamp_new_transport_to_now,
         )
         with manager.state.lock:
@@ -2870,10 +4653,16 @@ class ManagementEfficiencyRunner:
         progress_mode=None,
     ):
         simulator = manager.simulator
+        event_type_order = {
+            "order_insert": 0,
+            "l2_physical_anomaly": 1,
+            "l2_anomaly_detected": 2,
+        }
         pending = sorted(
             [dict(event) for event in (event_plan or [])],
             key=lambda item: (
                 float(item["time"]),
+                event_type_order.get(str(item["type"]), 5),
                 str(item["type"]),
             ),
         )
@@ -2949,7 +4738,7 @@ class ManagementEfficiencyRunner:
             dispatch_simulator_event = (
                 simulator.event_queue
                 and float(simulator.event_queue[0].timestamp)
-                <= next_scenario_time + 1e-9
+                < next_scenario_time - 1e-9
             )
             next_event_time = (
                 float(simulator.event_queue[0].timestamp)
@@ -3013,10 +4802,69 @@ class ManagementEfficiencyRunner:
                 )
 
         simulator._discardStaleTransportEvents()
+        residual = simulator.has_unnoticed_anomalies() or bool(simulator.unnoticed_suspended_task_keys) or any(
+            getattr(task, "suspended_unnoticed", False) for job in simulator.jobs for task in job.tasks
+        )
+        cleanup_reason = (
+            "truncated_by_max_simulation_time" if termination_reason == "max_time_exceeded"
+            else "truncated_by_max_events" if termination_reason == "max_events_exceeded"
+            else "truncated_by_event_queue_exhaustion"
+        )
+        cleaned_ids = simulator.clear_unnoticed_anomalies_on_horizon_timeout()
+        cleaned_keys = set(simulator.last_unnoticed_cleanup_keys)
+        state.setdefault("truncated_timeout_source_ids", []).extend(cleaned_ids)
+        anomaly_records = state.setdefault("anomaly_records", {})
+        for rec in anomaly_records.values():
+            if (rec.machine_id, rec.source_anomaly_id) in cleaned_keys:
+                rec.truncated_at_horizon = True
+                rec.timeout_or_obsolete_reason = cleanup_reason
+                rec.outcome = rec.outcome or "fn"
+        if termination_reason in {"max_time_exceeded", "max_events_exceeded"}:
+            cutoff = float(max_time) if termination_reason == "max_time_exceeded" else float(simulator.curr_time)
+            for planned in event_plan or []:
+                if planned["type"] not in {"l2_physical_anomaly", "l2_anomaly_detected"}:
+                    continue
+                source_id = planned.get("source_anomaly_id")
+                machine_id = int(planned["machine_id"])
+                rec = next((r for r in anomaly_records.values() if
+                            r.source_anomaly_id == source_id and r.machine_id == machine_id), None)
+                if (float(planned["time"]) <= cutoff and rec is not None
+                        and (planned["type"] == "l2_physical_anomaly" or rec.t_detected is not None)):
+                    continue
+                if rec is None and planned["type"] == "l2_physical_anomaly":
+                    payload = planned.get("payload") or {}
+                    rec = AnomalyLifecycleRecord(
+                        **state.get("ledger_context", {}),
+                        source_anomaly_id=source_id, machine_id=machine_id,
+                        global_machine_id=machine_id, process_id=int(planned.get("process_id", 1)),
+                        requested_machine_id=payload.get("requested_machine_id"),
+                        local_machine_id=payload.get("local_machine_id"),
+                        resolved_machine_id=payload.get("resolved_machine_id"),
+                        t_occ=float(planned["time"]), true_anomaly_type=planned.get("anomaly_type"),
+                        true_duration=float(planned["duration"]),
+                        raw_true_class=planned.get("raw_true_class"),
+                    )
+                    anomaly_records[(machine_id, source_id)] = rec
+                if rec is not None:
+                    rec.truncated_at_horizon = True
+                    rec.timeout_or_obsolete_reason = cleanup_reason
+                    if (planned.get("payload") or {}).get("detection_source") == "miss_timeout":
+                        rec.outcome = "fn"
+                    else:
+                        rec.outcome = rec.outcome or "truncated"
+        for machine_id in range(len(simulator.machines)):
+            workflow = getattr(simulator, "manual_control_workflow", None)
+            if workflow is not None:
+                for rec in list(anomaly_records.values()):
+                    if (rec.machine_id, rec.source_anomaly_id) in cleaned_keys and rec.machine_id == machine_id:
+                        workflow.cancel_source_anomaly(simulator, rec.source_anomaly_id, cleanup_reason,
+                                                       simulator.curr_time, machine_id=machine_id)
+        had_pending_commands = bool(simulator.pending_closed_loop_commands)
+        simulator.pending_closed_loop_commands.clear()
         diagnostics = simulator.collectCompletionDiagnostics()
         incomplete = bool(
             diagnostics["incomplete_count"]
-            or diagnostics["pending_manual_order_jobs"]
+            or diagnostics["pending_manual_order_jobs"] or residual or had_pending_commands
         )
         if termination_reason is None:
             if steps >= MAX_SIMULATION_EVENTS and (
@@ -3031,6 +4879,8 @@ class ManagementEfficiencyRunner:
             "completed": termination_reason == "completed",
             "termination_reason": termination_reason,
             **diagnostics,
+            "cleanup_reason": cleanup_reason if residual else None,
+            "cleaned_unnoticed_source_ids": list(cleaned_ids),
             "terminated_at": float(simulator.curr_time),
         }
 
@@ -3045,6 +4895,41 @@ class ManagementEfficiencyRunner:
         action = scheduled_event["type"]
         simulator = manager.simulator
         workflow = getattr(simulator, "manual_control_workflow", None)
+        if action == "l2_physical_anomaly":
+            now = float(simulator.curr_time)
+            phys_event = MachinePhysicalAnomalyEvent(
+                simulator.newEventId(),
+                now,
+                int(scheduled_event["machine_id"]),
+                scheduled_event["anomaly_type"],
+                int(scheduled_event["duration"]),
+                source_anomaly_id=scheduled_event["source_anomaly_id"],
+                process_id=int(scheduled_event.get("process_id", 1)),
+                raw_true_class=scheduled_event.get("raw_true_class"),
+                disposal_method=scheduled_event.get("disposal_method"),
+                insert_source=scheduled_event.get("insert_source", "truth_schedule"),
+                payload=dict(scheduled_event.get("payload") or {}),
+            )
+            simulator.addEvent(phys_event)
+            return
+        if action == "l2_anomaly_detected":
+            now = float(simulator.curr_time)
+            det_event = AnomalyDetectedEvent(
+                simulator.newEventId(),
+                now,
+                int(scheduled_event["machine_id"]),
+                source_anomaly_id=scheduled_event.get("source_anomaly_id"),
+                process_id=int(scheduled_event.get("process_id", 1)),
+                detected_by=str(scheduled_event.get("detected_by", "ai")),
+                is_fp=bool(scheduled_event.get("is_fp", False)),
+                anomaly_type=scheduled_event.get("anomaly_type"),
+                duration=scheduled_event.get("duration"),
+                disposal_method=scheduled_event.get("disposal_method"),
+                raw_pred_class=scheduled_event.get("raw_pred_class"),
+                payload=dict(scheduled_event.get("payload") or {}),
+            )
+            simulator.addEvent(det_event)
+            return
         if action == "order_insert":
             event_seed = int(
                 scheduled_event.get(
@@ -3315,6 +5200,29 @@ class ManagementEfficiencyRunner:
                         or mach.machine_status in {"failed", "repairing", "degraded"}
                     ):
                         continue
+                    if mach.machine_status in {"unnoticed_stopped", "unnoticed_degraded"}:
+                        # Stage-2 takeover for an active unnoticed anomaly.
+                        handled_local_ids.add(local_id)
+                        ack_res = simulator.acknowledgeUnnoticedAnomaly(
+                            machine_id,
+                            detected_at=now,
+                            insert_source="detection",
+                        )
+                        if ack_res.get("accepted"):
+                            injected_machine_ids.append(machine_id)
+                            injected_events.append(
+                                {
+                                    "machine_id": machine_id,
+                                    "disposal_method": ack_res.get("disposal_method"),
+                                    "recovery_time": ack_res.get("recovery_time"),
+                                    "ordered_released_keys": ack_res.get(
+                                        "ordered_released_keys", []
+                                    ),
+                                }
+                            )
+                            ack_res["trigger_timestamp"] = now
+                            workflow.on_machine_anomaly(simulator, ack_res, now)
+                        continue
                     handled_local_ids.add(local_id)
                     raw_type = item.get("anomaly_type")
                     try:
@@ -3373,6 +5281,7 @@ class ManagementEfficiencyRunner:
                         "machine_id": ev["machine_id"],
                         "disposal_method": "wait",
                         "recovery_time": ev.get("recovery_time"),
+                        "ordered_released_keys": list(ev.get("ordered_released_keys") or []),
                     }
                     for ev in injected_events
                     if ev.get("disposal_method") in {"wait", "migrate", "reoptimize"}
@@ -3382,6 +5291,9 @@ class ManagementEfficiencyRunner:
                         manager,
                         current_time=now,
                         injected_events=wait_updates,
+                        ordered_released_keys=[
+                            key for ev in wait_updates for key in ev["ordered_released_keys"]
+                        ],
                     )
                     time_recalculated = bool(recalculated.get("applied"))
                 state["equipment_model_checks"].append(
@@ -3464,41 +5376,28 @@ class ManagementEfficiencyRunner:
     @staticmethod
     def _compare(manual, closed_loop):
         def ratio(closed_value, manual_value):
-            if manual_value == 0:
-                return 0.0
-            return round(
-                (closed_value - manual_value) / abs(manual_value) * 100,
-                2,
-            )
+            rate = optimization_rate(manual_value, closed_value)
+            return None if rate is None else -rate
 
         makespan_change = ratio(
-            closed_loop["makespan"],
-            manual["makespan"],
+            closed_loop.get("makespan"),
+            manual.get("makespan"),
         )
         energy_change = ratio(
-            closed_loop["energy"],
-            manual["energy"],
+            closed_loop.get("energy"),
+            manual.get("energy"),
         )
         penalty_change = ratio(
-            closed_loop["penalty"],
-            manual["penalty"],
+            closed_loop.get("penalty"),
+            manual.get("penalty"),
         )
         return {
             "makespan_change_percent": makespan_change,
             "energy_change_percent": energy_change,
             "penalty_change_percent": penalty_change,
-            "makespan_optimization_rate": round(
-                -makespan_change,
-                2,
-            ),
-            "energy_optimization_rate": round(
-                -energy_change,
-                2,
-            ),
-            "penalty_optimization_rate": round(
-                -penalty_change,
-                2,
-            ),
+            "makespan_optimization_rate": None if makespan_change is None else -makespan_change,
+            "energy_optimization_rate": None if energy_change is None else -energy_change,
+            "penalty_optimization_rate": None if penalty_change is None else -penalty_change,
             "finished_jobs_delta": (
                 closed_loop["finished_jobs"]
                 - manual["finished_jobs"]

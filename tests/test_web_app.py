@@ -1027,7 +1027,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261221-process-model-packages",
+            "app.js?v=20261222-dual-metric-process-models",
             html,
         )
         self.assertIn(
@@ -1695,7 +1695,11 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("renderManagementProgress", javascript)
         self.assertIn("runManagementEfficiencyComparison", javascript)
         self.assertIn(
-            "managementAverageOptimizationRate",
+            "managementFiniteNumber",
+            javascript,
+        )
+        self.assertIn(
+            "renderManagementDualMetricCards",
             javascript,
         )
         self.assertIn("management-efficiency-mode", javascript)
@@ -1961,6 +1965,14 @@ class WebAppTest(unittest.TestCase):
             realtime=False,
             anomaly_handling_enabled=True,
         )
+        def visible_machine_view(machine_id):
+            machine = manager.simulator.machines[int(machine_id)]
+            return {
+                "machine_id": machine.machine_id,
+                "machine_status": machine.machine_status,
+                "anomaly_type": machine.anomaly_type,
+            }
+
         manager.simulator = SimpleNamespace(
             seed=42,
             machines=[
@@ -1975,6 +1987,7 @@ class WebAppTest(unittest.TestCase):
                     anomaly_type="short_failure",
                 ),
             ],
+            get_scheduler_visible_machine_view=visible_machine_view,
         )
         manager.state.status = "running"
         manager.state.generation = 1

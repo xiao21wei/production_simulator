@@ -1,5 +1,6 @@
 import copy
 import json
+import importlib.util
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -1545,8 +1546,12 @@ class ManagementEfficiencyTest(unittest.TestCase):
                 return {
                     "success": True,
                     "dataset_id": dataset_id,
+                    "eval_track_summary": {"truth_count": 1, "l2_mode_active": True},
                     "manual": {
                         "mode": "manual",
+                        "completed": True,
+                        "termination_reason": "completed",
+                        "anomaly_records": [{"category": "equipment_anomaly", "outcome": "tp"}],
                         "makespan": manual_makespan,
                         "energy": 200,
                         "penalty": 50,
@@ -1557,6 +1562,9 @@ class ManagementEfficiencyTest(unittest.TestCase):
                     },
                     "closed_loop": {
                         "mode": "closed_loop",
+                        "completed": True,
+                        "termination_reason": "completed",
+                        "anomaly_records": [{"category": "equipment_anomaly", "outcome": "tp"}],
                         "makespan": closed_makespan,
                         "energy": 180,
                         "penalty": 40,
@@ -1637,7 +1645,7 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
         self.assertEqual(
             result["comparison"]["makespan_optimization_target"],
-            30.0,
+            25.0,
         )
         self.assertFalse(
             result["comparison"]["makespan_target_met"],
@@ -1660,10 +1668,12 @@ class ManagementEfficiencyTest(unittest.TestCase):
         )
 
     def test_web_default_config_uses_all_ten_brandimarte_instances(self):
+        from simulator import management_efficiency_feat_1c66547 as feat_me
+
         manager = object.__new__(SimulationManager)
         manager.datasets = [
             {"id": dataset_id}
-            for dataset_id in DEFAULT_BRANDIMARTE_INSTANCES
+            for dataset_id in feat_me.DEFAULT_BRANDIMARTE_INSTANCES
         ] + [{"id": "AMJS.T1.001"}]
         manager.default_dataset_id = "AMJS.T1.001"
 
@@ -1671,7 +1681,15 @@ class ManagementEfficiencyTest(unittest.TestCase):
 
         self.assertEqual(
             config["dataset_ids"],
-            list(DEFAULT_BRANDIMARTE_INSTANCES),
+            list(feat_me.DEFAULT_BRANDIMARTE_INSTANCES),
+        )
+        self.assertEqual(
+            config["closed_loop"],
+            {
+                "initial_scheduling_method": "HLS",
+                "order_anomaly_method": "HLS",
+                "equipment_anomaly_method": "HLS",
+            },
         )
         self.assertEqual(
             config["initial_schedule_strategy"],
@@ -1734,7 +1752,12 @@ class ManagementEfficiencyTest(unittest.TestCase):
             ("LNS", "timeout"),
         ):
             with self.subTest(method=method):
-                config = default_comparison_config()
+                if method == "LNS":
+                    missing = [name for name in ("gym", "openpyxl")
+                               if importlib.util.find_spec(name) is None]
+                    if missing:
+                        self.skipTest("LNS runtime dependencies missing: " + ", ".join(missing))
+                config = default_comparison_config("AMJS.T2.001")
                 config["scenario"]["order_anomaly"][
                     "insert_enabled"
                 ] = False
@@ -2602,7 +2625,9 @@ class CompletionGuardTest(unittest.TestCase):
                         return result
 
                     manager.management_efficiency_runner = SimpleNamespace(run=run)
-                    result = manager.run_management_efficiency_comparison({"dataset_ids": ["d1", "d2"]})
+                    result = manager.run_management_efficiency_comparison({
+                        "dataset_ids": ["d1", "d2"], "scenario": {},
+                    })
                     self.assertEqual(result["success"], partial)
                     self.assertEqual(result["partial_failure"], partial)
                     self.assertEqual(result["completed_datasets"], 1 if partial else 0)
