@@ -63,6 +63,11 @@ from simulator.management_efficiency_feat_1c66547 import (
     aggregate_comparison_results,
 )
 from simulator.model_test_controller import ModelTestParallelController
+from simulator.process_model_client import (
+    PROCESS_MODEL_SPECS,
+    run_process_model_case,
+    run_process_model_suite,
+)
 from simulator.dataset import (
     list_dataset_sources,
     load_model_additional_text,
@@ -170,49 +175,7 @@ LOCAL_INFERENCE_SPECS = {
         "supports_mode": True,
         "supports_impact": True,
     },
-    "stamping": {
-        "root": PROJECT_ROOT / "冲压液压模型性能测试_20261206",
-        "label": "冲压异常检测",
-        "max_case_id": 422,
-        "default_case_id": 1,
-        "predict_script": "run_predict.py",
-        "suite_script": "run_test.py",
-        "supports_mode": False,
-        "supports_impact": False,
-        "suite_parser": "hydraulic_json",
-        "suite_timeout": 600,
-        "case_method": "all",
-    },
-    "welding": {
-        "root": PROJECT_ROOT / "焊装_本地推理1",
-        "label": "焊装异常检测",
-        "max_case_id": 768,
-        "default_case_id": 1,
-        "predict_script": "run_predict.py",
-        "suite_script": "run_test.py",
-        "supports_mode": True,
-        "supports_impact": True,
-    },
-    "coating": {
-        "root": PROJECT_ROOT / "涂装_本地推理1",
-        "label": "涂装异常检测",
-        "max_case_id": 672,
-        "default_case_id": 25,
-        "predict_script": "run_predict.py",
-        "suite_script": "run_test.py",
-        "supports_mode": True,
-        "supports_impact": True,
-    },
-    "final_assembly": {
-        "root": PROJECT_ROOT / "总装_本地推理1",
-        "label": "总装异常检测",
-        "max_case_id": 1000,
-        "default_case_id": 98,
-        "predict_script": "run_predict.py",
-        "suite_script": "run_test.py",
-        "supports_mode": True,
-        "supports_impact": True,
-    },
+    **PROCESS_MODEL_SPECS,
 }
 LOCAL_MODEL_METHOD_YEARS = {
     "ConvTimeNet": 2025,
@@ -375,6 +338,11 @@ def run_local_inference_case(kind, case_id, mode="control", impact=None):
         raise ValueError(
             f"case_id must be between 1 and {spec['max_case_id']}."
         )
+    if spec.get("interface") == "process_package":
+        return run_process_model_case(
+            kind,
+            normalized_case_id,
+        )
     supports_mode = bool(spec.get("supports_mode", True))
     normalized_mode = None
     if supports_mode:
@@ -490,6 +458,8 @@ def run_local_inference_suite(kind):
     spec = LOCAL_INFERENCE_SPECS.get(str(kind))
     if spec is None:
         raise ValueError("Unknown local inference model.")
+    if spec.get("interface") == "process_package":
+        return run_process_model_suite(kind)
     root = spec["root"]
     script = root / spec.get("suite_script", "app/run_test.py")
     if not script.is_file():

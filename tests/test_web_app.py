@@ -1027,7 +1027,7 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('id="local-inference-visualization"', html)
         self.assertIn('id="local-inference-accuracy-chart"', html)
         self.assertIn(
-            "app.js?v=20261217-iac-combined-cost",
+            "app.js?v=20261221-process-model-packages",
             html,
         )
         self.assertIn(
@@ -1039,21 +1039,18 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("焊装异常检测", html)
         self.assertIn("涂装异常检测", html)
         self.assertIn("总装异常检测", html)
-        self.assertIn(
-            "对比模型：ConvTimeNet（2025）/ "
-            "ConvTran（2023）/ LightGBM",
-            html,
-        )
-        self.assertIn(
-            "对比模型：TabM（2025）/ "
-            "Trompt（2023）/ Random Forest",
-            html,
-        )
-        self.assertIn(
-            "对比模型：ConvTran（2023）/ "
-            "FreConvNet（2025）/ SVM",
-            html,
-        )
+        self.assertIn("方案 H49-B · 默认训练种子 42", html)
+        self.assertIn("方案 W69-B · 默认训练种子 42", html)
+        self.assertIn("方案 D6-CE · 默认训练种子 42", html)
+        self.assertIn("方案 F59-F · 默认训练种子 42", html)
+        self.assertIn("范围：1–464 · 涂装循环冷却冷水机组", html)
+        self.assertIn('max="464"', html)
+        self.assertNotIn('id="welding-test-mode"', html)
+        self.assertNotIn('id="coating-test-mode"', html)
+        self.assertNotIn('id="final-assembly-test-mode"', html)
+        self.assertNotIn('id="welding-test-impact"', html)
+        self.assertNotIn('id="coating-test-impact"', html)
+        self.assertNotIn('id="final-assembly-test-impact"', html)
         self.assertIn(
             'elements.monitorPage.classList.toggle("hidden", normalized !== "monitor");',
             javascript,
@@ -1122,6 +1119,9 @@ class WebAppTest(unittest.TestCase):
         )
         self.assertIn("function renderLocalInferenceResult", javascript)
         self.assertIn("topCandidates", javascript)
+        self.assertIn("prediction.top1_display", javascript)
+        self.assertIn("prediction.top1_hit", javascript)
+        self.assertIn("candidate.isTrueLabel", javascript)
         self.assertIn("local-inference-top5-list", javascript)
         self.assertIn('"模型 Top-5 诊断结果"', javascript)
         self.assertIn('"Top-5 命中"', javascript)
@@ -2843,294 +2843,95 @@ class WebAppTest(unittest.TestCase):
         self.assertEqual(second["reused_jobs"], 1)
         self.assertNotIn("cache_reused", second["results"][0])
 
-    def test_local_inference_case_runs_packaged_predict_script(self):
-        missing_scripts = []
-        for kind in ("motor", "screw", "stamping"):
-            spec = LOCAL_INFERENCE_SPECS[kind]
-            script = spec["root"] / spec["predict_script"]
-            if not script.is_file():
-                missing_scripts.append(str(script))
-        if missing_scripts:
-            self.skipTest(
-                "Legacy packaged model scripts are unavailable: "
-                + ", ".join(missing_scripts)
-            )
-        calls = []
-
-        def fake_run(command, **kwargs):
-            calls.append((command, kwargs))
-            payload = {
-                "id": int(command[command.index("--id") + 1]),
-                "true_diagnosis": "测试诊断",
-                "predictions": [{
-                    "model_name": "StageNet",
-                    "diagnosis": "测试诊断",
-                    "score": 0.9,
-                }],
-            }
-            return SimpleNamespace(
-                returncode=0,
-                stdout=json.dumps(payload, ensure_ascii=False),
-                stderr="",
-            )
-
-        with patch("web_app.subprocess.run", side_effect=fake_run):
-            motor = run_local_inference_case(
-                "motor",
-                1,
-                mode="control",
-                impact="local_hold",
-            )
-            screw = run_local_inference_case(
-                "screw",
-                97,
-                mode="model",
-            )
-            stamping = run_local_inference_case(
-                "stamping",
-                1,
-            )
-
-        self.assertEqual(motor["test_type"], "motor")
-        self.assertEqual(motor["case_id"], 1)
-        self.assertEqual(motor["result"]["predictions"][0]["score"], 0.9)
-        self.assertEqual(screw["test_type"], "screw")
-        self.assertEqual(stamping["test_type"], "stamping")
-        self.assertIn("--impact", calls[0][0])
-        self.assertEqual(
-            calls[0][0][calls[0][0].index("--impact") + 1],
-            "local_hold",
-        )
-        self.assertNotIn("--impact", calls[1][0])
-        self.assertNotIn("--mode", calls[2][0])
-        self.assertNotIn("--impact", calls[2][0])
-        self.assertTrue(
-            calls[0][0][1].endswith(
-                "电机_本地推理/app/run_predict.py"
-            )
-        )
-        self.assertTrue(
-            calls[1][0][1].endswith(
-                "拧螺丝_本地推理/app/run_predict.py"
-            )
-        )
-        self.assertTrue(
-            calls[2][0][1].endswith(
-                "冲压液压模型性能测试_20261206/run_predict.py"
-            )
-        )
-
-    def test_new_local_inference_roots_are_used_for_cases_and_suites(self):
-        calls = []
-
-        def fake_run(command, **kwargs):
-            calls.append((command, kwargs))
-            if "--id" in command:
-                payload = {
-                    "id": int(command[command.index("--id") + 1]),
-                    "predictions": [],
-                }
-                return SimpleNamespace(
-                    returncode=0,
-                    stdout=json.dumps(payload, ensure_ascii=False),
-                    stderr="",
-                )
-            return SimpleNamespace(
-                returncode=0,
-                stdout=(
-                    "MotorFusionNet: Top-1 656/768 (85.42%) | "
-                    "Top-5 737/768 (95.96%) | 两项达标"
-                ),
-                stderr="",
-            )
-
-        expected_roots = {
-            "welding": "焊装_本地推理1",
-            "coating": "涂装_本地推理1",
-            "final_assembly": "总装_本地推理1",
-        }
-        with patch("web_app.subprocess.run", side_effect=fake_run):
-            for kind in expected_roots:
-                case_result = run_local_inference_case(
-                    kind,
-                    LOCAL_INFERENCE_SPECS[kind]["default_case_id"],
-                    mode="model",
-                )
-                self.assertEqual(case_result["test_type"], kind)
-                result = run_local_inference_suite(kind)
-                self.assertEqual(result["test_type"], f"{kind}_suite")
-
-        for index, (kind, directory) in enumerate(expected_roots.items()):
-            case_command, case_kwargs = calls[index * 2]
-            suite_command, suite_kwargs = calls[index * 2 + 1]
-            self.assertTrue(
-                case_command[1].endswith(f"{directory}/run_predict.py")
-            )
-            self.assertEqual(Path(case_kwargs["cwd"]).name, directory)
-            self.assertTrue(
-                suite_command[1].endswith(f"{directory}/run_test.py")
-            )
-            self.assertEqual(Path(suite_kwargs["cwd"]).name, directory)
-
-    def test_stamping_case_runs_all_delivery_methods(self):
-        spec = LOCAL_INFERENCE_SPECS["stamping"]
-        script = spec["root"] / spec["predict_script"]
-        if not script.is_file():
-            self.skipTest("Stamping model package is unavailable")
-        calls = []
-
-        def fake_run(command, **kwargs):
-            calls.append((command, kwargs))
-            top_k = [
-                {
-                    "code": "cooler_3",
-                    "name": "冷却器接近完全失效（3%）",
-                    "score": 0.9 - index * 0.1,
-                }
-                for index in range(5)
-            ]
-            payload = {
-                "true_fault_types": [{
-                    "code": "cooler_3",
-                    "name": "冷却器接近完全失效（3%）",
-                }],
-                "predictions": [
-                    {
-                        "model_name": name,
-                        "fault_type_top1": "cooler_3",
-                        "top_k": top_k,
-                    }
-                    for name in (
-                        "HPF",
-                        "Random Forest",
-                        "ConvTimeNet (2025)",
-                        "HDTCNet (2025)",
-                    )
-                ],
-            }
-            return SimpleNamespace(
-                returncode=0,
-                stdout=json.dumps(payload, ensure_ascii=False),
-                stderr="",
-            )
-
-        with patch("web_app.subprocess.run", side_effect=fake_run):
-            result = run_local_inference_case("stamping", 1)
-
-        command = calls[0][0]
-        self.assertIn("--method", command)
-        self.assertEqual(command[command.index("--method") + 1], "all")
-        self.assertEqual(result["result"]["true_label"], "cooler_3")
-        self.assertEqual(len(result["result"]["predictions"]), 4)
-        self.assertEqual(
-            [
-                item["model_display_name"]
-                for item in result["result"]["predictions"]
-            ],
-            [
-                "HPF",
-                "Random Forest",
-                "ConvTimeNet（2025）",
-                "HDTCNet（2025）",
-            ],
-        )
-
-    def test_local_inference_suite_parses_full_test_metrics(self):
-        completed = SimpleNamespace(
-            returncode=0,
-            stdout=(
-                "训练种子 42 | 完整测试样本 768 | Top-1 ≥75%，Top-5 ≥95%\n"
-                "Model-A: Top-1 548/768 (71.35%) | "
-                "Top-5 734/768 (95.57%) | 未同时达标\n"
-                "Model-B: Top-1 664/768 (86.46%) | "
-                "Top-5 741/768 (96.48%) | 两项达标\n"
+    def test_four_process_tabs_use_packaged_process_models(self):
+        expected = {
+            "stamping": ("冲压", "HPF", 422),
+            "welding": ("焊装", "MotorFusionNet", 768),
+            "coating": ("涂装", "ThermoFlow-Net", 464),
+            "final_assembly": (
+                "总装",
+                "StageFusionNet",
+                1000,
             ),
-            stderr="",
-        )
-        with patch("web_app.subprocess.run", return_value=completed) as run:
-            result = run_local_inference_suite("welding")
+        }
+        for kind, (directory, model_name, max_case_id) in expected.items():
+            with self.subTest(kind=kind):
+                spec = LOCAL_INFERENCE_SPECS[kind]
+                self.assertEqual(spec["root"].name, directory)
+                self.assertEqual(spec["model_name"], model_name)
+                self.assertEqual(spec["max_case_id"], max_case_id)
+                self.assertEqual(
+                    spec["predict_script"],
+                    "模型/run.py",
+                )
+                self.assertEqual(
+                    spec["interface"],
+                    "process_package",
+                )
 
-        metrics = result["result"]["methods"]
-        self.assertEqual(result["test_type"], "welding_suite")
-        self.assertEqual(result["result"]["sample_count"], 768)
-        self.assertEqual(len(metrics), 2)
-        self.assertEqual(metrics[0]["name"], "Model-A")
-        self.assertAlmostEqual(metrics[0]["top1_accuracy"], 71.35)
-        self.assertFalse(metrics[0]["passed"])
-        self.assertTrue(metrics[1]["passed"])
-        self.assertTrue(
-            run.call_args.args[0][1].endswith(
-                "焊装_本地推理1/run_test.py"
-            )
-        )
+    def test_local_inference_routes_dispatch_to_process_package_client(self):
+        case_calls = []
+        suite_calls = []
 
-    def test_stamping_suite_parses_structured_hydraulic_metrics(self):
-        def fake_run(command, **kwargs):
-            output_path = Path(
-                command[command.index("--output") + 1]
-            )
-            output_path.write_text(
-                json.dumps(
-                    {
-                        "metric_version": (
-                            "complete-diagnosis-top5-full-coverage-v3"
-                        ),
-                        "thresholds": {
-                            "diagnosis_accuracy": 0.75,
-                            "top5_full_coverage": 0.95,
-                        },
-                        "conditions": {
-                            "10db": {
-                                "ours": {
-                                    "name": "HPF",
-                                    "method": "ours",
-                                    "original_test_cycles": 422,
-                                    "abnormal_cycles": 412,
-                                    "diagnosis_hits": 394,
-                                    "diagnosis_accuracy": 0.9563,
-                                    "top5_full_coverage_hits": 411,
-                                    "top5_full_coverage": 0.9977,
-                                    "top5_accuracy": 0.9977,
-                                    "meets_thresholds": True,
-                                }
-                            }
-                        }
-                    }
-                ),
-                encoding="utf-8",
-            )
-            return SimpleNamespace(
-                returncode=0,
-                stdout="structured suite complete",
-                stderr="",
-            )
+        def fake_case(kind, case_id):
+            case_calls.append((kind, case_id))
+            return {
+                "success": True,
+                "test_type": kind,
+                "case_id": case_id,
+                "result": {"predictions": []},
+            }
 
-        with patch("web_app.subprocess.run", side_effect=fake_run):
-            result = run_local_inference_suite("stamping")
+        def fake_suite(kind):
+            suite_calls.append(kind)
+            return {
+                "success": True,
+                "test_type": f"{kind}_suite",
+                "result": {"methods": []},
+            }
 
-        self.assertEqual(result["test_type"], "stamping_suite")
-        self.assertEqual(result["result"]["sample_count"], 422)
-        self.assertEqual(result["result"]["condition"], "10db")
-        self.assertEqual(result["result"]["seed"], 31001)
-        self.assertEqual(result["result"]["seed_label"], "噪声种子")
-        self.assertEqual(result["result"]["methods"][0]["name"], "HPF")
+        with (
+            patch(
+                "web_app.run_process_model_case",
+                side_effect=fake_case,
+            ),
+            patch(
+                "web_app.run_process_model_suite",
+                side_effect=fake_suite,
+            ),
+        ):
+            for kind in (
+                "stamping",
+                "welding",
+                "coating",
+                "final_assembly",
+            ):
+                case_result = run_local_inference_case(kind, 1)
+                self.assertEqual(case_result["test_type"], kind)
+                suite_result = run_local_inference_suite(kind)
+                self.assertEqual(
+                    suite_result["test_type"],
+                    f"{kind}_suite",
+                )
+
         self.assertEqual(
-            result["result"]["metric_mode"],
-            "complete_diagnosis_top5_full_coverage",
-        )
-        self.assertAlmostEqual(
-            result["result"]["methods"][0]["diagnosis_accuracy"],
-            95.63,
-        )
-        self.assertAlmostEqual(
-            result["result"]["methods"][0]["top5_full_coverage"],
-            99.77,
+            case_calls,
+            [
+                ("stamping", 1),
+                ("welding", 1),
+                ("coating", 1),
+                ("final_assembly", 1),
+            ],
         )
         self.assertEqual(
-            result["result"]["methods"][0]["diagnosis_count"],
-            394,
+            suite_calls,
+            [
+                "stamping",
+                "welding",
+                "coating",
+                "final_assembly",
+            ],
         )
-        self.assertTrue(result["result"]["methods"][0]["passed"])
 
     def test_local_inference_model_http_endpoint(self):
         calls = []

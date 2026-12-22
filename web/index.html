@@ -794,8 +794,8 @@
                 <span class="local-model-method-name">HPF</span>
                 <span class="our-method-badge">自研方法</span>
               </span>
-              <small>对比模型：随机森林 / ConvTimeNet（2025）/ HDTCNet（2025）</small>
-              <strong>液压并联融合异常诊断模型</strong>
+              <small>方案 H49-B · 默认训练种子 42</small>
+              <strong>冲压液压异常检测模型</strong>
               <em>CPU · 422 个测试周期 · 完整诊断 ≥75% · Top5 全覆盖 ≥95%</em>
             </div>
           </div>
@@ -833,34 +833,14 @@
                 value="1"
               >
             </label>
-            <label class="model-test-field">
-              <span>推理模式</span>
-              <small>control 同时返回知识图谱管控建议</small>
-              <select id="welding-test-mode">
-                <option value="control" selected>模型 + 知识图谱管控</option>
-                <option value="model">仅模型诊断</option>
-                <option value="assisted">辅助诊断</option>
-              </select>
-            </label>
-            <label class="model-test-field">
-              <span>现场影响</span>
-              <small>可选，用于评定本次异常等级</small>
-              <select id="welding-test-impact">
-                <option value="" selected>未录入现场影响</option>
-                <option value="preproduction_deviation">投产前偏差 · L1</option>
-                <option value="local_hold">局部隔离 · L2</option>
-                <option value="quality_scope">质量追溯 · L3</option>
-                <option value="safety_function">安全功能失效 · L4</option>
-              </select>
-            </label>
             <div class="model-test-field model-test-readonly-field">
               <span class="local-model-method-heading">
                 <span class="local-model-method-name">MotorFusionNet</span>
                 <span class="our-method-badge">自研方法</span>
               </span>
-              <small>对比模型：ConvTimeNet（2025）/ ConvTran（2023）/ LightGBM</small>
+              <small>方案 W69-B · 默认训练种子 42</small>
               <strong>焊装输送电机异常诊断模型</strong>
-              <em>CPU · 768 个测试样本</em>
+              <em>CPU · 768 个测试窗口</em>
             </div>
           </div>
           <div class="model-test-actions">
@@ -888,43 +868,23 @@
           <div class="model-test-parameters local-inference-parameters">
             <label class="model-test-field">
               <span>测试样本编号</span>
-              <small>范围：1–672 · 涂装循环冷却冷水机组</small>
+              <small>范围：1–464 · 涂装循环冷却冷水机组</small>
               <input
                 id="coating-test-case-id"
                 type="number"
                 min="1"
-                max="672"
+                max="464"
                 value="25"
               >
-            </label>
-            <label class="model-test-field">
-              <span>推理模式</span>
-              <small>control 同时返回知识图谱管控建议</small>
-              <select id="coating-test-mode">
-                <option value="control" selected>模型 + 知识图谱管控</option>
-                <option value="model">仅模型诊断</option>
-                <option value="assisted">辅助诊断</option>
-              </select>
-            </label>
-            <label class="model-test-field">
-              <span>现场影响</span>
-              <small>可选，用于评定本次异常等级</small>
-              <select id="coating-test-impact">
-                <option value="" selected>未录入现场影响</option>
-                <option value="preproduction_deviation">投产前偏差 · L1</option>
-                <option value="local_hold">局部隔离 · L2</option>
-                <option value="quality_scope">质量追溯 · L3</option>
-                <option value="safety_function">安全功能失效 · L4</option>
-              </select>
             </label>
             <div class="model-test-field model-test-readonly-field">
               <span class="local-model-method-heading">
                 <span class="local-model-method-name">ThermoFlow-Net</span>
                 <span class="our-method-badge">自研方法</span>
               </span>
-              <small>对比模型：TabM（2025）/ Trompt（2023）/ Random Forest</small>
+              <small>方案 D6-CE · 默认训练种子 42</small>
               <strong>涂装循环冷却冷水机组异常诊断模型</strong>
-              <em>CPU · 672 个测试样本</em>
+              <em>CPU · 464 个测试窗口</em>
             </div>
           </div>
           <div class="model-test-actions">
@@ -961,32 +921,12 @@
                 value="98"
               >
             </label>
-            <label class="model-test-field">
-              <span>推理模式</span>
-              <small>control 同时返回知识图谱管控建议</small>
-              <select id="final-assembly-test-mode">
-                <option value="control" selected>模型 + 知识图谱管控</option>
-                <option value="model">仅模型诊断</option>
-                <option value="assisted">辅助诊断</option>
-              </select>
-            </label>
-            <label class="model-test-field">
-              <span>现场影响</span>
-              <small>可选，用于评定本次异常等级</small>
-              <select id="final-assembly-test-impact">
-                <option value="" selected>未录入现场影响</option>
-                <option value="preproduction_deviation">投产前偏差 · L1</option>
-                <option value="local_hold">局部隔离 · L2</option>
-                <option value="quality_scope">质量追溯 · L3</option>
-                <option value="safety_function">安全功能失效 · L4</option>
-              </select>
-            </label>
             <div class="model-test-field model-test-readonly-field">
               <span class="local-model-method-heading">
                 <span class="local-model-method-name">StageFusionNet</span>
                 <span class="our-method-badge">自研方法</span>
               </span>
-              <small>对比模型：ConvTran（2023）/ FreConvNet（2025）/ SVM</small>
+              <small>方案 F59-F · 默认训练种子 42</small>
               <strong>总装螺钉拧紧异常诊断模型</strong>
               <em>CPU · 1000 个测试样本</em>
             </div>
@@ -1769,7 +1709,7 @@
 
   <div id="error-banner" class="error-banner hidden"></div>
   <script src="/vendor/echarts.min.js?v=20261205-larger-font"></script>
-  <script src="/app.js?v=20261217-iac-combined-cost"></script>
+  <script src="/app.js?v=20261221-process-model-packages"></script>
   <script src="/kg_panel.js?v=20261205-model-test-chart-text"></script>
 </body>
 </html>

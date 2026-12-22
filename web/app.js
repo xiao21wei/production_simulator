@@ -600,8 +600,8 @@ const LOCAL_INFERENCE_UI_SPECS = [
     tab: document.querySelector("#welding-model-tab"),
     panel: document.querySelector("#welding-model-panel"),
     caseInput: document.querySelector("#welding-test-case-id"),
-    modeSelect: document.querySelector("#welding-test-mode"),
-    impactSelect: document.querySelector("#welding-test-impact"),
+    modeSelect: null,
+    impactSelect: null,
     runButton: document.querySelector("#run-welding-model-test-button"),
     suiteButton: document.querySelector("#run-welding-suite-test-button"),
   },
@@ -611,8 +611,8 @@ const LOCAL_INFERENCE_UI_SPECS = [
     tab: document.querySelector("#coating-model-tab"),
     panel: document.querySelector("#coating-model-panel"),
     caseInput: document.querySelector("#coating-test-case-id"),
-    modeSelect: document.querySelector("#coating-test-mode"),
-    impactSelect: document.querySelector("#coating-test-impact"),
+    modeSelect: null,
+    impactSelect: null,
     runButton: document.querySelector("#run-coating-model-test-button"),
     suiteButton: document.querySelector("#run-coating-suite-test-button"),
   },
@@ -622,8 +622,8 @@ const LOCAL_INFERENCE_UI_SPECS = [
     tab: document.querySelector("#final-assembly-model-tab"),
     panel: document.querySelector("#final-assembly-model-panel"),
     caseInput: document.querySelector("#final-assembly-test-case-id"),
-    modeSelect: document.querySelector("#final-assembly-test-mode"),
-    impactSelect: document.querySelector("#final-assembly-test-impact"),
+    modeSelect: null,
+    impactSelect: null,
     runButton: document.querySelector(
       "#run-final-assembly-model-test-button"
     ),
@@ -5881,6 +5881,11 @@ function renderLocalInferenceResult(payload) {
     || first.true_label
     || ""
   ).trim();
+  const trueLabels = Array.isArray(result.true_labels)
+    ? result.true_labels
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+    : (trueLabel ? [trueLabel] : []);
   const items = [
     { label: "测试样本", value: `#${reportCaseId(payload)}` },
     {
@@ -5906,46 +5911,71 @@ function renderLocalInferenceResult(payload) {
       .slice(0, 5)
       .map((candidate, index) => ({
         rank: Number(candidate.rank) || index + 1,
-        label: String(
-          candidate.label
-          || candidate.code
-          || ""
-        ).trim(),
+        label: String(candidate.label || candidate.code || "").trim(),
         diagnosis: candidate.diagnosis
           || candidate.name
           || candidate.label
           || "--",
         score: Number(candidate.score),
-        isTrueLabel: (
-          trueLabel
-          && String(
-            candidate.label
-            || candidate.code
-            || ""
-          ).trim() === trueLabel
-        ),
+        isTrueLabel: typeof candidate.isTrueLabel === "boolean"
+          ? candidate.isTrueLabel
+          : trueLabels.includes(
+            String(candidate.label || candidate.code || "").trim(),
+          ),
       }))
       .sort((left, right) => left.rank - right.rank);
     if (topCandidates.length === 0) {
+      const fallbackLabel = String(prediction.label || "").trim();
       topCandidates.push({
         rank: 1,
-        label: String(prediction.label || ""),
+        label: fallbackLabel,
         diagnosis: prediction.diagnosis || prediction.label || "--",
         score: probability,
-        isTrueLabel: trueLabel
-          && String(prediction.label || "") === trueLabel,
+        isTrueLabel: trueLabels.includes(fallbackLabel),
       });
     }
-    const top1Hit = Boolean(
-      trueLabel
-      && topCandidates.some(
-        (candidate) => candidate.rank === 1 && candidate.isTrueLabel,
-      )
+    const backendTop1Hit = typeof prediction.top1_hit === "boolean"
+      ? prediction.top1_hit
+      : null;
+    const backendTop5Hit = typeof prediction.top5_hit === "boolean"
+      ? prediction.top5_hit
+      : null;
+    let hitStatus = null;
+    if (backendTop1Hit !== null || backendTop5Hit !== null) {
+      const top5Hit = backendTop5Hit ?? Boolean(backendTop1Hit);
+      const top1Hit = backendTop1Hit ?? false;
+      hitStatus = {
+        text: top5Hit
+          ? (top1Hit ? "Top-1 命中" : "Top-5 命中")
+          : "Top-5 未命中",
+        tone: top5Hit ? "passed" : "failed",
+      };
+    } else if (trueLabel) {
+      const top1Hit = topCandidates.some((candidate) => (
+        candidate.rank === 1 && candidate.isTrueLabel
+      ));
+      const top5Hit = topCandidates.some(
+        (candidate) => candidate.isTrueLabel,
+      );
+      hitStatus = {
+        text: top5Hit
+          ? (top1Hit ? "Top-1 命中" : "Top-5 命中")
+          : "Top-5 未命中",
+        tone: top5Hit ? "passed" : "failed",
+      };
+    }
+    const diagnosis = String(
+      prediction.diagnosis || prediction.label || "--"
     );
-    const top5Hit = Boolean(
-      trueLabel
-      && topCandidates.some((candidate) => candidate.isTrueLabel)
-    );
+    const valueText = Number.isFinite(probability)
+      ? `${diagnosis} · ${(probability * 100).toFixed(2)}%`
+      : diagnosis;
+    const metrics = prediction.top1_display
+      ? [{
+        label: "Top1",
+        value: String(prediction.top1_display),
+      }]
+      : [];
     items.push({
       label: modelMethodDisplayName(
         prediction.model_display_name
@@ -5954,18 +5984,9 @@ function renderLocalInferenceResult(payload) {
       ),
       className: "local-inference-top5-card",
       topCandidates,
-      ...(trueLabel ? {
-        status: {
-          text: top5Hit
-            ? (top1Hit ? "Top-1 命中" : "Top-5 命中")
-            : "Top-5 未命中",
-          tone: top5Hit ? "passed" : "failed",
-        },
-      } : {}),
-      value: `${prediction.diagnosis || prediction.label || "--"} · `
-        + `${Number.isFinite(probability)
-          ? `${(probability * 100).toFixed(2)}%`
-          : "--"}`,
+      ...(metrics.length > 0 ? { metrics } : {}),
+      ...(hitStatus ? { status: hitStatus } : {}),
+      value: valueText,
     });
   }
   renderModelTestSummary(items);
