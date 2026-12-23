@@ -16,6 +16,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+try:
+    from .deterministic_hls import solve_deterministic_hls
+except ImportError:
+    from deterministic_hls import solve_deterministic_hls
+
 
 _LOCAL_PATH = type(Path())
 HLS_ENVIRONMENT = {
@@ -427,6 +432,132 @@ class HLSDeploymentEngine:
             ):
                 return cpsat_result
         return native_result
+
+    def predict_deterministic(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Run exactly ``max_iter_count`` iterations without wall-clock stopping."""
+        inference = self.config["inference"]
+        defaults = self.config["search_defaults"]
+        raw_lines = self._required_text(request, "raw_lines")
+        additional_lines = request.get("additional_lines")
+        if additional_lines is not None and not isinstance(additional_lines, str):
+            raise ValueError("additional_lines must be a string when provided")
+        additional_lines = additional_lines or ""
+        total_chars = len(raw_lines) + len(additional_lines)
+        if total_chars > int(inference["max_input_chars"]):
+            raise ValueError(
+                f"input text exceeds {inference['max_input_chars']} characters"
+            )
+
+        _, dimensions = self._normalize_raw(raw_lines)
+        additional_valid = False
+        if additional_lines.strip():
+            self._validate_additional(
+                additional_lines,
+                dimensions["num_jobs"],
+                dimensions["num_machines"],
+                dimensions["job_operation_counts"],
+            )
+            additional_valid = True
+
+        instance_name = self._safe_instance_name(request.get("instance_name"))
+        seed = self._integer(request, "seed", int(defaults["seed"]))
+        if not 0 <= seed <= 4294967295:
+            raise ValueError("seed must be between 0 and 4294967295")
+        total_time = self._integer(
+            request,
+            "total_time_seconds",
+            int(inference["default_total_time_seconds"]),
+        )
+        if not 1 <= total_time <= int(inference["max_total_time_seconds"]):
+            raise ValueError(
+                "total_time_seconds must be between 1 and "
+                f"{inference['max_total_time_seconds']}"
+            )
+        search_mode = self._unit_interval(
+            request,
+            "search_mode",
+            float(defaults["search_mode"]),
+        )
+        random_strategy = self._unit_interval(
+            request,
+            "random_strategy",
+            float(defaults["random_strategy"]),
+        )
+        max_repeat = self._integer(
+            request,
+            "max_repeat_count",
+            int(defaults["max_repeat_count"]),
+        )
+        max_iter = self._integer(
+            request,
+            "max_iter_count",
+            int(defaults["max_iter_count"]),
+        )
+        population = self._integer(
+            request,
+            "population_size",
+            int(defaults["population_size"]),
+        )
+        tabu_length = self._integer(
+            request,
+            "tabu_length",
+            int(defaults["tabu_length"]),
+        )
+        if max_repeat <= 0 or max_iter <= 0 or population < 2 or tabu_length <= 0:
+            raise ValueError(
+                "max_repeat_count, max_iter_count and tabu_length must be positive; "
+                "population_size must be at least 2"
+            )
+
+        started_at = time.monotonic()
+        solved = solve_deterministic_hls(
+            dimensions,
+            seed=seed,
+            max_iterations=max_iter,
+            population_size=population,
+            search_mode=search_mode,
+            random_strategy=random_strategy,
+            tabu_length=tabu_length,
+            max_repeat_count=max_repeat,
+        )
+        elapsed = time.monotonic() - started_at
+        schedule = solved["schedule"]
+        self._validate_schedule(schedule, dimensions)
+        makespan = int(solved["makespan"])
+        if makespan <= 0:
+            raise RuntimeError("Deterministic HLS returned a non-positive makespan")
+        candidate = {
+            "seed": seed,
+            "objectives": {"makespan": makespan},
+            "schedule": schedule,
+        }
+        return {
+            "success": True,
+            "instance_name": instance_name,
+            "model": "deterministic-hybrid-local-search",
+            "device": "cpu",
+            "n_jobs": dimensions["num_jobs"],
+            "n_machines": dimensions["num_machines"],
+            "n_operations": dimensions["num_operations"],
+            "objectives": {"makespan": makespan},
+            "runtime_seconds": round(elapsed, 3),
+            "seed": seed,
+            "seeds_tried": [seed],
+            "portfolio_candidates": [candidate],
+            "execution_mode": "fixed_iterations",
+            "deterministic": True,
+            "iterations_requested": max_iter,
+            "iterations_executed": int(solved["iterations_executed"]),
+            "evaluations": int(solved["evaluations"]),
+            "time_budget_seconds": total_time,
+            "time_budget_ignored": True,
+            "copt_enabled": False,
+            "cpsat_enabled": False,
+            "additional_data_used": False,
+            "additional_data_valid": additional_valid,
+            "feasible": True,
+            "schedule": schedule,
+        }
 
     def _portfolio_seeds(self, requested_seed: int) -> list[int]:
         inference = self.config["inference"]

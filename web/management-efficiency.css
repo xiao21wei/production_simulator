@@ -602,10 +602,30 @@
   margin-top: 24px;
 }
 
+.management-section-note {
+  margin: -6px 0 14px;
+  color: var(--me-muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.65;
+}
+
+.management-section-note.pending {
+  color: var(--me-amber);
+}
+
+.management-section-note.complete {
+  color: var(--me-green);
+}
+
 .management-delta-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
+}
+
+.management-core-metric-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
 }
 
 .management-delta-card {
@@ -615,6 +635,41 @@
   border: 1px solid var(--me-line-soft);
   border-radius: 14px;
   background: #ffffff;
+}
+
+.management-core-metric-card {
+  min-height: 164px;
+  padding: 24px;
+  border-radius: 18px;
+}
+
+.management-core-metric-card .management-core-metric-title {
+  font-size: calc(15px * var(--font-scale));
+  font-weight: 700;
+}
+
+.management-core-metric-card .management-core-metric-value {
+  margin-top: 12px;
+  font-size: calc(38px * var(--font-scale));
+  line-height: 1.1;
+}
+
+.management-core-metric-card .management-core-metric-status {
+  margin-top: 12px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 700;
+}
+
+.management-core-metric-card.good .management-core-metric-status {
+  color: var(--me-green);
+}
+
+.management-core-metric-card.bad .management-core-metric-status {
+  color: var(--me-red);
+}
+
+.management-core-metric-card.pending .management-core-metric-status {
+  color: var(--me-muted);
 }
 
 .management-delta-card::after {
@@ -640,6 +695,14 @@
   font-size: calc(20px * var(--font-scale));
 }
 
+.management-delta-card small {
+  display: block;
+  margin-top: 7px;
+  color: var(--me-muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+}
+
 .management-delta-card.good strong {
   color: var(--me-green);
 }
@@ -656,34 +719,6 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-}
-
-.management-scenario-summary {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.management-scenario-summary > div {
-  padding: 14px;
-  border: 1px solid var(--me-line-soft);
-  border-radius: 14px;
-  background:
-    linear-gradient(135deg, #ffffff, #f2f8fa);
-}
-
-.management-scenario-summary span {
-  display: block;
-  color: var(--me-muted);
-  font-size: calc(12px * var(--font-scale));
-}
-
-.management-scenario-summary strong {
-  display: block;
-  margin-top: 6px;
-  color: var(--me-text);
-  font-size: calc(19px * var(--font-scale));
 }
 
 .management-event-mode-group {
@@ -848,10 +883,6 @@
 }
 
 @media (max-width: 980px) {
-  .management-scenario-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .management-efficiency-page {
     padding: 24px 18px 36px;
   }

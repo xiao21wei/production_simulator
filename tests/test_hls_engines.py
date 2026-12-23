@@ -281,5 +281,49 @@ class HLSWSLBridgeTest(unittest.TestCase):
         self.assertEqual(check.returncode, 1, check.stdout)
 
 
+class DeterministicHlsTest(unittest.TestCase):
+    def test_fixed_iteration_mode_repeats_exactly_and_ignores_wall_time(self):
+        root = Path(__file__).resolve().parents[1]
+        config = json.loads(
+            (root / "HLS_test/config.json").read_text(encoding="utf-8")
+        )
+        engine = HLSDeploymentEngine(
+            config,
+            root / "HLS_test/runtime/bin/production_scheduling",
+        )
+        request = {
+            "raw_lines": (
+                root / "datasets/raw/AMJS.T2.001.fjs"
+            ).read_text(encoding="utf-8"),
+            "instance_name": "AMJS.T2.001",
+            "seed": 42,
+            "search_mode": 0.75,
+            "random_strategy": 0.3,
+            "max_repeat_count": 100000,
+            "max_iter_count": 12,
+            "population_size": 8,
+            "tabu_length": 60,
+        }
+
+        first = engine.predict_deterministic(
+            {**request, "total_time_seconds": 5}
+        )
+        second = engine.predict_deterministic(
+            {**request, "total_time_seconds": 60}
+        )
+
+        self.assertTrue(first["deterministic"])
+        self.assertEqual(first["execution_mode"], "fixed_iterations")
+        self.assertTrue(first["time_budget_ignored"])
+        self.assertEqual(first["iterations_executed"], 12)
+        self.assertEqual(second["iterations_executed"], 12)
+        self.assertEqual(first["schedule"], second["schedule"])
+        self.assertEqual(first["objectives"], second["objectives"])
+        self.assertEqual(
+            len(first["schedule"]),
+            first["n_operations"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

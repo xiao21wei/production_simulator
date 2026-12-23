@@ -43,7 +43,8 @@ python --version
 | `rescheduling.auto_job_insertion_method` | 自动插单后的调度方法，默认 `Greedy` |
 | `rescheduling.job_cancellation_method` | 取消 Job 后的调度方法，默认 `Greedy` |
 | `rescheduling.order_cancellation_method` | 取消订单后的调度方法，默认 `Greedy` |
-| `model_test.reuse_latest_results` | 模型测试是否复用同一 instance、方法、工艺最近一次成功结果，默认 `true` |
+| `model_test.reuse_latest_results` | 模型测试是否复用同一 instance、方法、工艺最近一次成功结果，默认 `false` |
+| `management_efficiency.hls_max_iterations` | 管控效率 HLS 固定迭代轮次，默认 `1000` |
 | `drl_lns.*` | DRL-LNS 求解器路径、采样数、随机种子、超时与 LNS 搜索参数 |
 | `drl_lns.lns_options` | LNS 迭代次数、销毁比例、三目标权重、接受策略等参数 |
 | `visualization.speed` | Web 动画使用的默认倍速 |
@@ -332,6 +333,10 @@ curl -X POST http://127.0.0.1:8000/api/model-test/lns \
   }'
 ```
 
+HLS 标签页中的 HLS 方法固定使用随机种子 `42` 和 `200` 次迭代，走不依赖
+墙钟时间的确定性混合局部搜索入口；重复运行得到的排程和目标值一致，并写入
+最新 CSV/JSON 记录。页面中的求解时间字段对其他对比方法仍然生效。
+
 LNS 单组结果摘要显示模型优化后的五个关键值：
 
 - Makespan。
@@ -347,8 +352,8 @@ FIFO+SPT 为基准计算代表解 HV。方法级 HV 直接使用该次运行结�
 批量结果表格、平均值/标准差和对比图使用方法级 HV。
 
 模型测试执行前会按 `simulator_config.json → model_test.reuse_latest_results`
-检查最近一次结果。命中成功结果时直接复用；页面单组结果不区分历史复用和本次
-实际运行，该配置也不在 Web 页面中展示。
+检查最近一次结果。当前默认关闭，不直接读取或复用历史成功结果，每次批量测试
+都会实际执行；只有显式改为 `true` 时才启用结果复用。
 
 NSGA-II 和 NSGA-III 从同一候选组选择最终代表解时，先对组内三个目标做
 Min-Max 归一化，再按配置权重计算标量化分数并选择最小者。
@@ -1181,8 +1186,10 @@ Web 顶部提供独立的“管控效率对比”标签页。该页面不复用�
 - 人工管控固定把插单、取消、长故障等所有会触发调度的事件使用 `Greedy`。
 - 闭环管控可分别配置初始调度、手动插单、自动插单、取消作业、取消订单和
   长故障处置使用的调度方法，可选 `Greedy`、`DRL`、`LNS`、`HLS`、`IAC`。
-- HLS 和 LNS 在管控效率页固定使用优化后的默认参数，时间预算固定为 60 秒。
-  HLS 使用 makespan 搜索和多随机种子组合；LNS 使用 Makespan 主导权重、
+- HLS 和 LNS 在管控效率页固定使用优化后的默认参数。HLS 固定随机种子 `42`
+  和配置项 `management_efficiency.hls_max_iterations` 指定的迭代次数（默认
+  `1000`），使用不依赖墙钟时间的确定性混合局部搜索；5 秒仅保留为
+  兼容时间配置。LNS 时间预算固定为 30 秒，使用 Makespan 主导权重、
   scalarized 接受策略、makespan 最终候选选择、单初始采样和 5000 次搜索。
 - HLS/LNS 生成的跨工艺开始与结束顺序会直接用于初始计划执行，模拟器保留
   机器分配和工序优先顺序，不再按本地最早完工规则重新打散模型方案。

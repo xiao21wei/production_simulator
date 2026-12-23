@@ -4281,6 +4281,13 @@ function readManagementComparisonConfig() {
   const equipmentDetectionEnabled =
     app.managementConfig?.scenario?.equipment_anomaly?.enabled !== false;
   const datasetIds = [...app.managementSelectedDatasetIds];
+  const configuredHlsIterations = Number(
+    app.managementConfig?.method_options?.HLS?.max_iter_count || 1000
+  );
+  const hlsIterations = Number.isFinite(configuredHlsIterations)
+    && configuredHlsIterations >= 1
+    ? Math.trunc(configuredHlsIterations)
+    : 1000;
   return {
     dataset_id: datasetIds[0] || null,
     dataset_ids: datasetIds,
@@ -4326,14 +4333,15 @@ function readManagementComparisonConfig() {
     },
     method_options: {
       HLS: {
-        seed: 2,
-        total_time_seconds: 60,
+        seed: 42,
+        total_time_seconds: 5,
         search_mode: 0.75,
         random_strategy: 0.3,
         max_repeat_count: 100000,
-        max_iter_count: 200,
+        max_iter_count: hlsIterations,
         population_size: 96,
         tabu_length: 60,
+        deterministic_mode: true,
       },
       LNS: {
         seed: 42,
@@ -4416,6 +4424,14 @@ function formatManagementMetric(value, digits = 2) {
   return numeric.toFixed(digits);
 }
 
+function formatManagementPercent(value, digits = 2) {
+  const numeric = managementFiniteNumber(value);
+  if (numeric === null) {
+    return "--";
+  }
+  return `${numeric > 0 ? "+" : ""}${numeric.toFixed(digits)}%`;
+}
+
 function renderManagementKpis(container, result) {
   container.replaceChildren();
   const multipleDatasets = Number(result.dataset_count || 0) > 1;
@@ -4450,7 +4466,7 @@ function renderManagementKpis(container, result) {
         : []
     ),
     [
-      `${averagePrefix}完工时间`,
+      `${averagePrefix}最大完工时间 Cmax`,
       formatManagementMetric(result.makespan, 1),
     ],
     [
@@ -4464,6 +4480,14 @@ function renderManagementKpis(container, result) {
     ["完成作业", `${formatManagementMetric(result.finished_jobs, 0)} / ${formatManagementMetric(result.total_jobs, 0)}`],
     ["取消作业", formatManagementMetric(result.canceled_jobs, 0)],
     ["重调度次数", formatManagementMetric(result.reoptimization_count, 0)],
+    [
+      "初始调度耗时",
+      `${formatManagementMetric(result.initial_scheduling_runtime_seconds, 2)} s`,
+    ],
+    [
+      "场景运行耗时",
+      `${formatManagementMetric(result.runtime_seconds, 2)} s`,
+    ],
     ...(
       result.manual_workflow
         ? [
@@ -4515,15 +4539,9 @@ function renderManagementComparison(result) {
   elements.managementComparisonDeltas.replaceChildren();
   const comparison = { ...(result.comparison || {}) };
   const averagePrefix = Number(result.dataset_count || 0) > 1
-    ? "平均（单实例等权）"
+    ? "平均"
     : "";
   const items = [
-    [
-      `${averagePrefix}完工时间优化率`,
-      comparison.makespan_optimization_rate,
-      false,
-      true,
-    ],
     [
       `${averagePrefix}能耗优化率`,
       comparison.energy_optimization_rate,
@@ -4540,11 +4558,18 @@ function renderManagementComparison(result) {
     [
       "重调度次数差",
       comparison.reoptimization_count_delta,
-      false,
+      true,
       false,
     ],
+    [
+      "运行耗时差",
+      comparison.runtime_delta_seconds,
+      true,
+      false,
+      "s",
+    ],
   ];
-  for (const [label, value, lowerIsBetter, percent] of items) {
+  for (const [label, value, lowerIsBetter, percent, suffix = ""] of items) {
     const card = document.createElement("div");
     card.className = "management-delta-card";
     const numeric = managementFiniteNumber(value);
@@ -4559,7 +4584,7 @@ function renderManagementComparison(result) {
     title.textContent = label;
     const strong = document.createElement("strong");
     strong.textContent = numeric !== null
-      ? `${numeric > 0 ? "+" : ""}${formatManagementMetric(numeric)}${percent ? "%" : ""}`
+      ? `${numeric > 0 ? "+" : ""}${formatManagementMetric(numeric)}${percent ? "%" : suffix}`
       : "--";
     card.append(title, strong);
     elements.managementComparisonDeltas.append(card);
@@ -4584,13 +4609,13 @@ function renderManagementDualMetricCards(result) {
   const targets = { ...(result.config_snapshot || {}), ...(dual.targets || {}) };
   const cards = [
     [
-      "项目指标 3.1 · 最大完工时间 Cmax 缩短率",
+      "异常响应时间降低",
       r1Macro,
       targets.response_time_reduction_target,
       dual.response_metric_1_target_met,
     ],
     [
-      "课题指标 1.1 · 异常管控效率提升率",
+      "异常管控效率提升",
       effMacro,
       targets.efficiency_improvement_target,
       dual.efficiency_target_met,
@@ -4603,6 +4628,7 @@ function renderManagementDualMetricCards(result) {
       || target === null || value === null;
     const card = document.createElement("div");
     card.className = "management-delta-card";
+    card.classList.add("management-core-metric-card");
     if (pending) {
       card.classList.add("pending");
     } else if (targetMet === true && value > target) {
@@ -4611,10 +4637,13 @@ function renderManagementDualMetricCards(result) {
       card.classList.add("bad");
     }
     const title = document.createElement("span");
+    title.className = "management-core-metric-title";
     title.textContent = `${label}（${target === null ? "阈值待复核" : `> ${target}%`}）`;
     const strong = document.createElement("strong");
+    strong.className = "management-core-metric-value";
     strong.textContent = formatPct(value);
     const status = document.createElement("span");
+    status.className = "management-core-metric-status";
     status.textContent = pending ? "待复核" : (
       targetMet === true && value > target ? "达标" : "未达标"
     );
@@ -4623,52 +4652,67 @@ function renderManagementDualMetricCards(result) {
   }
 }
 
+function managementDerivedL2Counts(result, modeKey) {
+  const results = Array.isArray(result?.results) ? result.results : [];
+  const topPairs = new Map(
+    (result?.dual_metrics?.per_dataset || []).map(
+      (pair) => [pair?.dataset_id, pair]
+    )
+  );
+  let checkCount = 0;
+  let alarmCount = 0;
+  let anomalyCount = 0;
+  let hasL2Data = false;
+  for (const item of results) {
+    const trackSummary = item?.eval_track_summary || {};
+    if (trackSummary.l2_mode_active !== true) {
+      continue;
+    }
+    hasL2Data = true;
+    const processCount = (
+      item?.manual?.process_definitions
+      || item?.closed_loop?.process_definitions
+      || []
+    ).length || 4;
+    const pollsPerMachine = managementFiniteNumber(
+      trackSummary.poll_count_per_machine
+    );
+    if (pollsPerMachine !== null) {
+      checkCount += Math.max(0, Math.trunc(pollsPerMachine)) * processCount;
+    }
+    const pair = item?.dual_metrics || topPairs.get(item?.dataset_id) || {};
+    const anomalies = managementFiniteNumber(pair.truth_count);
+    if (anomalies !== null) {
+      anomalyCount += Math.max(0, Math.trunc(anomalies));
+    } else {
+      const summaryTruth = managementFiniteNumber(trackSummary.truth_count);
+      if (summaryTruth !== null) {
+        anomalyCount += Math.max(0, Math.trunc(summaryTruth));
+      }
+    }
+    const modeTrack = pair?.[modeKey] || {};
+    const tp = managementFiniteNumber(modeTrack.tp_count);
+    const fp = managementFiniteNumber(modeTrack.fp_count);
+    if (tp !== null || fp !== null) {
+      alarmCount += Math.max(0, Math.trunc(tp || 0))
+        + Math.max(0, Math.trunc(fp || 0));
+    }
+  }
+  return hasL2Data ? {
+    equipment_model_check_count: checkCount,
+    equipment_model_alarm_count: alarmCount,
+    machine_anomaly_count: anomalyCount,
+  } : null;
+}
+
 function renderManagementEventCounts(result) {
   elements.managementEventCounts.replaceChildren();
-  const baseline = result.baseline || {};
-  const scenarioSummary = document.createElement("div");
-  scenarioSummary.className = "management-scenario-summary";
-  const summaryItems = [
-    [
-      "人工无异常完工",
-      formatManagementMetric(baseline.manual_makespan, 1),
-    ],
-    [
-      "闭环无异常完工",
-      formatManagementMetric(baseline.closed_loop_makespan, 1),
-    ],
-    [
-      "平均异常注入窗口",
-      formatManagementMetric(result.anomaly_horizon, 1),
-    ],
-    ["随机种子", formatManagementMetric(result.anomaly_seed, 0)],
-    ...(
-      result.test_mode === "cached_anomaly_replay"
-        ? [[
-            "缓存异常事件",
-            formatManagementMetric(result.anomaly_cache_summary?.alarm_count, 0),
-          ]]
-        : []
-    ),
-  ];
-  for (const [label, value] of summaryItems) {
-    const item = document.createElement("div");
-    const name = document.createElement("span");
-    name.textContent = label;
-    const strong = document.createElement("strong");
-    strong.textContent = value;
-    item.append(name, strong);
-    scenarioSummary.append(item);
-  }
-  elements.managementEventCounts.append(scenarioSummary);
   const keys = [
     ["订单插单", "order_insert_count"],
-    ["设备模型检测", "equipment_model_check_count"],
+    ["检测批次", "equipment_model_check_count"],
     ["模型告警", "equipment_model_alarm_count"],
-    ["设备异常", "machine_anomaly_count"],
-    ["设备恢复", "machine_recovery_count"],
-    ["物料补料", "material_replenishment_count"],
-    ["物料恢复", "material_recovery_count"],
+    ["真实设备异常", "machine_anomaly_count"],
+    ["设备恢复事件", "machine_recovery_count"],
   ];
   for (const modeKey of ["manual", "closed_loop"]) {
     const wrapper = document.createElement("div");
@@ -4677,13 +4721,27 @@ function renderManagementEventCounts(result) {
     heading.textContent = modeKey === "manual" ? "人工管控" : "闭环管控";
     wrapper.append(heading);
     const data = result[modeKey] || {};
+    const derived = managementDerivedL2Counts(result, modeKey);
+    const resolvedData = { ...data };
+    if (derived) {
+      for (const key of [
+        "equipment_model_check_count",
+        "equipment_model_alarm_count",
+        "machine_anomaly_count",
+      ]) {
+        const reported = managementFiniteNumber(data[key]);
+        if ((reported === null || reported <= 0) && derived[key] > 0) {
+          resolvedData[key] = derived[key];
+        }
+      }
+    }
     for (const [label, key] of keys) {
       const row = document.createElement("div");
       row.className = "management-event-row";
       const name = document.createElement("span");
       name.textContent = label;
       const value = document.createElement("strong");
-      value.textContent = formatManagementMetric(data[key], 0);
+      value.textContent = formatManagementMetric(resolvedData[key], 0);
       row.append(name, value);
       wrapper.append(row);
     }
@@ -4717,16 +4775,21 @@ function renderManagementDatasetResults(result) {
   table.className = "management-dataset-table";
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const title of [
+  const titles = [
     "数据集",
-    "异常窗口",
-    "人工完工",
-    "闭环完工",
-    "完工优化率",
+    "L2 状态",
+    "真值异常",
+    "人工检出（TP/真值）",
+    "闭环检出（TP/真值）",
+    "人工 Cmax",
+    "闭环 Cmax",
+    "Cmax 缩短率",
+    "效率提升率",
     "能耗优化率",
     "交付成本优化率",
     "状态",
-  ]) {
+  ];
+  for (const title of titles) {
     const cell = document.createElement("th");
     cell.textContent = title;
     headRow.append(cell);
@@ -4750,7 +4813,7 @@ function renderManagementDatasetResults(result) {
         ? datasetDisplayLabel({ id: item.dataset_id })
         : "--";
       const errorCell = document.createElement("td");
-      errorCell.colSpan = 7;
+      errorCell.colSpan = titles.length - 1;
       errorCell.className = "management-dataset-error";
       errorCell.textContent = item.error || "运行失败";
       row.append(datasetCell, errorCell);
@@ -4758,24 +4821,39 @@ function renderManagementDatasetResults(result) {
       continue;
     }
     const comparison = item.comparison || {};
+    const pair = item.dual_metrics || {};
+    const truthCount = managementFiniteNumber(pair.truth_count);
+    const l2Active = pair.l2_mode_active
+      ?? item.eval_track_summary?.l2_mode_active;
+    const detectionSummary = (track) => {
+      const tp = managementFiniteNumber(track?.tp_count);
+      const rate = managementFiniteNumber(track?.efficiency_rate);
+      if (tp === null || truthCount === null || rate === null) {
+        return "--";
+      }
+      return `${tp}/${truthCount}（${(rate * 100).toFixed(1)}%）`;
+    };
+    let statusLabel = "--";
+    if (l2Active === false || pair.l2_mode_active === false) {
+      statusLabel = "L2 降级";
+    } else if (pair.status === "ok") {
+      statusLabel = "指标完整";
+    } else if (pair.status === "pending_review") {
+      statusLabel = "待复核";
+    }
     const values = [
       datasetDisplayLabel({ id: item.dataset_id }),
-      formatManagementMetric(item.anomaly_horizon, 1),
+      l2Active === true ? "启用" : (l2Active === false ? "降级" : "--"),
+      truthCount === null ? "--" : formatManagementMetric(truthCount, 0),
+      detectionSummary(pair.manual),
+      detectionSummary(pair.closed_loop),
       formatManagementMetric(item.manual?.makespan, 1),
       formatManagementMetric(item.closed_loop?.makespan, 1),
-      `${formatManagementMetric(
-        comparison.makespan_optimization_rate,
-        2
-      )}%`,
-      `${formatManagementMetric(
-        comparison.energy_optimization_rate,
-        2
-      )}%`,
-      `${formatManagementMetric(
-        comparison.penalty_optimization_rate,
-        2
-      )}%`,
-      "完成",
+      formatManagementPercent(pair.r1_k),
+      formatManagementPercent(pair.g_k),
+      formatManagementPercent(comparison.energy_optimization_rate),
+      formatManagementPercent(comparison.penalty_optimization_rate),
+      statusLabel,
     ];
     for (const value of values) {
       const cell = document.createElement("td");
@@ -5094,6 +5172,23 @@ function renderManagementCallDetails(result) {
       lines.push(`运行失败：${item.error || "未知错误"}`, "");
       continue;
     }
+    const pair = item.dual_metrics || {};
+    const trackSummary = item.eval_track_summary || {};
+    const l2Active = pair.l2_mode_active ?? trackSummary.l2_mode_active;
+    const trackCounts = (track) => (
+      `TP/FN/FP ${formatManagementMetric(track?.tp_count, 0)}/`
+      + `${formatManagementMetric(track?.fn_count, 0)}/`
+      + `${formatManagementMetric(track?.fp_count, 0)}`
+    );
+    lines.push(
+      `  双轨评测：${l2Active === true ? "L2 启用" : (l2Active === false ? "L2 降级" : "--")}`
+      + ` · 真值 ${formatManagementMetric(pair.truth_count, 0)}`
+      + ` · 人工 ${trackCounts(pair.manual)}`
+      + ` · 闭环 ${trackCounts(pair.closed_loop)}`,
+    );
+    if (trackSummary.fallback_reason) {
+      lines.push(`  L2 降级原因：${trackSummary.fallback_reason}`);
+    }
     for (const [modeKey, modeLabel] of [
       ["manual", "人工管控"],
       ["closed_loop", "闭环管控"],
@@ -5114,7 +5209,27 @@ function renderManagementCallDetails(result) {
           const methods = [
             ...new Set(
               (event.reoptimization_calls || [])
-                .map((call) => call.method)
+                .map((call) => {
+                  if (!call?.method) {
+                    return null;
+                  }
+                  if (String(call.method).toUpperCase() === "HLS") {
+                    const seed = managementFiniteNumber(call?.config?.seed);
+                    const iterations = managementFiniteNumber(
+                      call?.config?.max_iter_count
+                    );
+                    if (seed !== null && iterations !== null) {
+                      return `HLS（seed ${seed} · ${iterations} 次迭代）`;
+                    }
+                  }
+                  const budget = managementFiniteNumber(
+                    call?.config?.total_time_seconds
+                    ?? call?.config?.timeout
+                  );
+                  return budget === null
+                    ? call.method
+                    : `${call.method}（${formatManagementMetric(budget, 0)} s）`;
+                })
                 .filter(Boolean),
             ),
           ];
@@ -5342,17 +5457,19 @@ async function runManagementEfficiencyComparison() {
     renderManagementGanttComparison(firstSuccessfulResult);
     renderClosedLoopMethodSummary(result.closed_loop_config || {});
     renderManagementCallDetails(result);
+    const dualStatus = result.dual_metrics?.status;
+    const dualSummary = dualStatus === "pending_review"
+      ? " · 指标待复核"
+      : (
+          result.dual_metrics?.overall_target_met
+            ? " · 双指标达标"
+            : " · 双指标未达"
+        );
     setManagementEfficiencyStatus(
       `对比完成 · ${result.completed_datasets}/${result.requested_datasets}`
         + ` · 并行 ${result.parallel_workers}`
-        + (
-          result.dual_metrics?.status === "pending_review"
-            ? " · 指标待复核"
-            : result.comparison?.makespan_target_met
-            ? " · 完工目标达成"
-            : " · 完工目标未达"
-        ),
-      result.dual_metrics?.status === "pending_review" ? "idle" : "finished",
+        + dualSummary,
+      dualStatus === "pending_review" ? "idle" : "finished",
     );
   } catch (error) {
     setManagementEfficiencyStatus("对比失败", "failed");

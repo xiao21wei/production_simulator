@@ -55,6 +55,7 @@ from simulator.kg_client import (
 )
 from simulator.management_efficiency_feat_1c66547 import (
     DEFAULT_BRANDIMARTE_INSTANCES,
+    MANAGEMENT_HLS_FIXED_ITERATIONS,
     ManagementEfficiencyRunner,
     _is_valid_completed_comparison,
     aggregate_comparison_results,
@@ -110,6 +111,7 @@ WEB_ROOT = PROJECT_ROOT / "web"
 KNOWLEDGE_GRAPH_ROOT = PROJECT_ROOT / "knowledge_graph"
 HLS_TEST_ROOT = PROJECT_ROOT / "HLS_test"
 HLS_MODEL_TEST_FIXED_SEED = 42
+HLS_MODEL_TEST_FIXED_ITERS = 200
 LNS_MODEL_TEST_FIXED_SEED = 42
 LNS_MODEL_TEST_FIXED_ITERS = 4
 NSGA_MODEL_TEST_FIXED_ITERS = 4
@@ -1553,6 +1555,27 @@ class SimulationManager:
         )
         self._last_management_efficiency_result = None
         mgmt_cfg = config.get("management_efficiency", {})
+        raw_hls_iterations = mgmt_cfg.get(
+            "hls_max_iterations",
+            MANAGEMENT_HLS_FIXED_ITERATIONS,
+        )
+        if isinstance(raw_hls_iterations, bool):
+            raise ValueError(
+                "management_efficiency.hls_max_iterations must be "
+                "a positive integer."
+            )
+        try:
+            self.management_hls_iterations = int(raw_hls_iterations)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "management_efficiency.hls_max_iterations must be "
+                "a positive integer."
+            ) from exc
+        if self.management_hls_iterations < 1:
+            raise ValueError(
+                "management_efficiency.hls_max_iterations must be "
+                "a positive integer."
+            )
         self.management_miss_detection_delay = float(
             mgmt_cfg.get("miss_detection_delay", DEFAULT_MISS_DETECTION_DELAY)
         )
@@ -1705,7 +1728,7 @@ class SimulationManager:
         self.model_test_reuse_latest_results = bool(
             config.get("model_test", {}).get(
                 "reuse_latest_results",
-                True,
+                False,
             )
         )
         self.model_test_artifact_lock = threading.RLock()
@@ -2568,6 +2591,9 @@ class SimulationManager:
                 request,
             )
         elif method == "hls":
+            request["seed"] = HLS_MODEL_TEST_FIXED_SEED
+            request["max_iter_count"] = HLS_MODEL_TEST_FIXED_ITERS
+            request["deterministic_mode"] = True
             scheduler = self._get_hls_scheduler()
         elif method == "nsga2":
             scheduler = self._get_nsga2_scheduler()
@@ -2580,7 +2606,18 @@ class SimulationManager:
             )
         if method in PYTHON_MODEL_TEST_METHODS:
             pass
-        elif method in {"hls", "nsga2"}:
+        elif method == "hls":
+            predictor = getattr(
+                scheduler,
+                "predict_deterministic",
+                None,
+            )
+            model_result = (
+                predictor(request)
+                if callable(predictor)
+                else scheduler.predict(request)
+            )
+        elif method == "nsga2":
             model_result = scheduler.predict(request)
         else:
             with self._get_model_execution_lock("hls-python-engine"):
@@ -2591,12 +2628,17 @@ class SimulationManager:
             "dataset_id": source["id"],
             "method": method,
             "parameters": {
-                "seed": int(seed),
+                "seed": int(request.get("seed", seed)),
                 **{
-                    key: hls_options[key]
+                    key: request[key]
                     for key in HLS_OPTION_FIELDS
-                    if key in hls_options
+                    if key in request
                 },
+                **(
+                    {"deterministic_mode": True}
+                    if method == "hls"
+                    else {}
+                ),
             },
             "result": model_result,
         }
@@ -2866,6 +2908,11 @@ class SimulationManager:
             options = dict(options)
             if suite == "hls":
                 options["seed"] = HLS_MODEL_TEST_FIXED_SEED
+                if self._model_test_file_key(method) == "hls":
+                    options["max_iter_count"] = (
+                        HLS_MODEL_TEST_FIXED_ITERS
+                    )
+                    options["deterministic_mode"] = True
             elif suite == "lns":
                 options["seed"] = LNS_MODEL_TEST_FIXED_SEED
             normalized_tasks.append(
@@ -3967,6 +4014,10 @@ class SimulationManager:
             if dataset["id"] in DEFAULT_BRANDIMARTE_INSTANCES
         ]
         config = default_comparison_config()
+        if hasattr(self, "management_hls_iterations"):
+            config["method_options"]["HLS"]["max_iter_count"] = int(
+                self.management_hls_iterations
+            )
         if hasattr(self, "management_miss_detection_delay"):
             config["miss_detection_delay"] = float(
                 self.management_miss_detection_delay
@@ -4096,7 +4147,16 @@ class SimulationManager:
             **dict(request),
             "dataset_ids": list(normalized_dataset_ids),
         }
-        config_snapshot = copy.deepcopy(validate_comparison_config(persisted_request))
+        config_snapshot = copy.deepcopy(
+            validate_comparison_config(
+                persisted_request,
+                hls_iterations=getattr(
+                    self,
+                    "management_hls_iterations",
+                    MANAGEMENT_HLS_FIXED_ITERATIONS,
+                ),
+            )
+        )
         self._start_management_efficiency_run(
             persisted_request,
             normalized_dataset_ids,

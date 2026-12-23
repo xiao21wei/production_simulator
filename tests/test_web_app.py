@@ -33,6 +33,7 @@ from system.schedule import PlannedOperation
 from web_app import (
     DashboardState,
     HLS_MODEL_TEST_FIXED_SEED,
+    HLS_MODEL_TEST_FIXED_ITERS,
     LNS_MODEL_TEST_FIXED_SEED,
     SimulationManager,
     LOCAL_INFERENCE_SPECS,
@@ -111,6 +112,14 @@ class WebAppTest(unittest.TestCase):
             {call["seed"] for call in calls},
             {HLS_MODEL_TEST_FIXED_SEED},
         )
+        hls_call = next(
+            call for call in calls if call["method"] == "hls"
+        )
+        self.assertEqual(
+            hls_call["max_iter_count"],
+            HLS_MODEL_TEST_FIXED_ITERS,
+        )
+        self.assertTrue(hls_call["deterministic_mode"])
 
     def test_lns_suite_waits_beyond_budget_for_first_feasible_result(self):
         manager = SimulationManager(
@@ -1613,6 +1622,28 @@ class WebAppTest(unittest.TestCase):
         self.assertIn("machine-alert-badge", javascript)
         self.assertIn('id="management-efficiency-page"', html)
         self.assertIn("管控效率对比", html)
+        self.assertIn("核心指标", html)
+        self.assertNotIn("导出 JSON 证据包", html)
+        self.assertNotIn("导出 CSV 台账", html)
+        self.assertNotIn("management-export-json", html)
+        self.assertNotIn("management-export-csv", html)
+        self.assertIn("综合指标变化（辅助诊断）", html)
+        self.assertIn("各数据集双指标与对比结果", html)
+        self.assertNotIn("management-dual-metric-status", html)
+        self.assertNotIn("运行对比后显示 Macro 汇总完整性", html)
+        self.assertNotIn("项目指标 3.1：闭环相对人工的 Cmax 缩短率", html)
+        self.assertNotIn("人工无异常完工", javascript)
+        self.assertNotIn("闭环无异常完工", javascript)
+        self.assertNotIn("平均异常注入窗口", javascript)
+        self.assertNotIn("HLS 固定种子", javascript)
+        self.assertNotIn("HLS 固定迭代", javascript)
+        self.assertNotIn("漏检判定窗口", javascript)
+        self.assertIn("异常响应时间降低", html)
+        self.assertIn("异常管控效率提升", html)
+        self.assertNotIn(
+            "默认使用 Brandimarte Mk01–Mk10",
+            html,
+        )
         self.assertIn(
             'id="run-management-efficiency-button"',
             html,
@@ -1683,6 +1714,15 @@ class WebAppTest(unittest.TestCase):
         self.assertIn('initial_schedule_strategy: "merged"', javascript)
         self.assertIn("total_time_seconds:", javascript)
         self.assertIn("max_iters:", javascript)
+        self.assertIn("seed: 42", javascript)
+        self.assertIn("deterministic_mode: true", javascript)
+        self.assertIn(
+            "app.managementConfig?.method_options?.HLS?.max_iter_count",
+            javascript,
+        )
+        self.assertIn("异常响应时间降低", javascript)
+        self.assertIn("异常管控效率提升", javascript)
+        self.assertNotIn("Macro 汇总完整；L2 评测", javascript)
         self.assertIn("management-efficiency", management_stylesheet)
         self.assertIn(
             "/api/management-efficiency/run",
@@ -2538,6 +2578,11 @@ class WebAppTest(unittest.TestCase):
 
         class FakeHlsScheduler:
             def predict(self, request):
+                raise AssertionError(
+                    "deterministic HLS entry should be used"
+                )
+
+            def predict_deterministic(self, request):
                 requests.append(request)
                 return {
                     "success": True,
@@ -2567,16 +2612,101 @@ class WebAppTest(unittest.TestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["test_type"], "hls")
         self.assertEqual(result["result"]["objectives"]["makespan"], 222)
-        self.assertEqual(requests[0]["seed"], 9)
+        self.assertEqual(requests[0]["seed"], 42)
         self.assertEqual(requests[0]["total_time_seconds"], 1)
         self.assertEqual(requests[0]["search_mode"], 0.4)
         self.assertEqual(requests[0]["random_strategy"], 0.7)
         self.assertEqual(requests[0]["max_repeat_count"], 100)
-        self.assertEqual(requests[0]["max_iter_count"], 12)
+        self.assertEqual(
+            requests[0]["max_iter_count"],
+            HLS_MODEL_TEST_FIXED_ITERS,
+        )
+        self.assertTrue(requests[0]["deterministic_mode"])
         self.assertEqual(requests[0]["population_size"], 8)
         self.assertEqual(requests[0]["tabu_length"], 5)
         self.assertTrue(requests[0]["raw_lines"].startswith("15\t8\t5"))
         self.assertIsNone(manager.simulator)
+
+    def test_hls_model_test_repeats_and_matches_latest_history_record(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = SimulationManager(
+                config_path=DEFAULT_CONFIG_PATH,
+                speed=5,
+                realtime=False,
+                log_dir=temp_dir,
+            )
+            task = {
+                "dataset_id": "AMJS.T2.001",
+                "process_id": 1,
+                "method": "hls",
+                "options": {
+                    "seed": 7,
+                    "max_iter_count": 5,
+                    "total_time_seconds": 5,
+                },
+            }
+            try:
+                first = manager.run_model_test_batch("hls", [task])
+                second = manager.run_model_test_batch("hls", [task])
+            finally:
+                manager.model_test_controller.close()
+                manager.management_efficiency_controller.close()
+
+            first_item = first["results"][0]
+            second_item = second["results"][0]
+            self.assertEqual(first["executed_jobs"], 1)
+            self.assertEqual(first["reused_jobs"], 0)
+            self.assertEqual(second["executed_jobs"], 1)
+            self.assertEqual(second["reused_jobs"], 0)
+            self.assertEqual(
+                first_item["result"]["objectives"],
+                second_item["result"]["objectives"],
+            )
+            self.assertEqual(
+                first_item["result"]["schedule"],
+                second_item["result"]["schedule"],
+            )
+            self.assertEqual(
+                first_item["parameters"]["seed"],
+                HLS_MODEL_TEST_FIXED_SEED,
+            )
+            self.assertEqual(
+                first_item["parameters"]["max_iter_count"],
+                HLS_MODEL_TEST_FIXED_ITERS,
+            )
+            self.assertTrue(
+                first_item["parameters"]["deterministic_mode"]
+            )
+
+            latest_csv = Path(second["persistence"]["latest_csv"])
+            with latest_csv.open(
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(
+                float(rows[0]["makespan"]),
+                float(
+                    second_item["result"]["objectives"]["makespan"]
+                ),
+            )
+            self.assertEqual(int(rows[0]["seed"]), 42)
+            latest_model_path = Path(
+                second["persistence"]["models"][0]["path"]
+            )
+            latest_model = json.loads(
+                latest_model_path.read_text(encoding="utf-8")
+            )
+            latest_item = latest_model["latest_run"]["results"][0]
+            self.assertEqual(
+                latest_item["result"]["schedule"],
+                second_item["result"]["schedule"],
+            )
+            self.assertEqual(
+                latest_item["result"]["objectives"],
+                second_item["result"]["objectives"],
+            )
 
     def test_drl_hls_model_test_runs_in_isolated_process(self):
         manager = SimulationManager(
@@ -2840,6 +2970,7 @@ class WebAppTest(unittest.TestCase):
                 realtime=False,
                 log_dir=temp_dir,
             )
+            manager.model_test_reuse_latest_results = True
             manager._run_model_test_batch_task = fake_task
             tasks = [{
                 "dataset_id": manager.default_dataset_id,
@@ -3418,6 +3549,7 @@ class WebAppTest(unittest.TestCase):
                 realtime=False,
                 log_dir=temp_dir,
             )
+            manager.model_test_reuse_latest_results = True
             history_dir = (
                 Path(temp_dir)
                 / "model_test"

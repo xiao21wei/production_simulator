@@ -42,8 +42,11 @@ from system.machine import ANOMALY_PRESERVED_STATUSES, Machine
 
 
 class TestStageThreePreSolve(unittest.TestCase):
-    def _bind(self):
-        result = TestStage2Contracts._bind(self)
+    def _bind(self, deterministic_mode=True):
+        result = TestStage2Contracts._bind(
+            self,
+            deterministic_mode=deterministic_mode,
+        )
         result[1].state.plan_revision = 0
         result[1].state.status = "running"
         result[1].state.plan = []
@@ -69,7 +72,9 @@ class TestStageThreePreSolve(unittest.TestCase):
         return SimpleNamespace(predict=Mock(side_effect=predict))
 
     def test_real_solver_time_enters_apply_timestamp_without_second_solve(self):
-        runner, manager, sim, task, mid, state, _ = self._bind()
+        runner, manager, sim, task, mid, state, _ = self._bind(
+            deterministic_mode=False
+        )
         scheduler = self._scheduler(sim)
         manager._get_hls_scheduler = lambda: scheduler
         manager.long_failure_reoptimization_method = "HLS"
@@ -105,6 +110,43 @@ class TestStageThreePreSolve(unittest.TestCase):
         manager._record_prepared_closed_loop_apply.assert_called_once()
         self.assertAlmostEqual(state["anomaly_records"]["timed"].t_action, event.timestamp)
         self.assertFalse(sim.pending_closed_loop_commands)
+
+    def test_deterministic_timing_preserves_wall_evidence_without_moving_schedule(self):
+        runner, manager, sim, task, mid, state, _ = self._bind()
+        scheduler = self._scheduler(sim)
+        manager._get_hls_scheduler = lambda: scheduler
+        manager.long_failure_reoptimization_method = "HLS"
+        manager._record_prepared_closed_loop_apply = Mock()
+        now = float(sim.curr_time)
+        sim.handleEvent(MachinePhysicalAnomalyEvent(
+            sim.newEventId(), now, mid, "long_failure", 30,
+            source_anomaly_id="deterministic-timing",
+        ))
+        with patch.object(feat_me.time, "perf_counter", side_effect=[10.0, 10.06]):
+            sim.handleEvent(AnomalyDetectedEvent(
+                sim.newEventId(), now + 1, mid,
+                source_anomaly_id="deterministic-timing",
+                payload={
+                    "pred_anomaly_type": "long_failure",
+                    "pred_recommended_duration": 30,
+                    "pred_disposal_method": "reoptimize",
+                    "measured_inference_ms": 30,
+                    "kg_ms": 10,
+                },
+            ))
+        event = next(
+            event
+            for event in sim.event_queue
+            if isinstance(event, ClosedLoopCommandApplyEvent)
+        )
+        self.assertAlmostEqual(event.timestamp, now + 1)
+        self.assertAlmostEqual(event.payload["wall_ms"], 100)
+        self.assertAlmostEqual(event.payload["delay_sim"], 0)
+        self.assertTrue(event.payload["deterministic_timing"])
+        record = state["anomaly_records"]["deterministic-timing"]
+        self.assertAlmostEqual(record.measured_inference_ms, 30)
+        self.assertAlmostEqual(record.kg_ms, 10)
+        self.assertAlmostEqual(record.solver_ms, 60)
 
     def test_same_time_detections_share_one_solve_and_one_application(self):
         runner, manager, sim, task, mid, state, _ = self._bind()
@@ -154,6 +196,11 @@ class TestStageThreePreSolve(unittest.TestCase):
     def test_prepare_preserves_processing_and_live_event_queue(self):
         runner, manager, sim, task, _, _, _ = self._bind()
         scheduler = self._scheduler(sim)
+        deterministic_predict = Mock(side_effect=scheduler.predict.side_effect)
+        scheduler = SimpleNamespace(
+            predict=Mock(side_effect=AssertionError("wall-clock HLS must not be used")),
+            predict_deterministic=deterministic_predict,
+        )
         manager._get_hls_scheduler = lambda: scheduler
         before = (task.status, task.assigned_machine, task.actual_start, task.planned_end,
                   list(sim.event_queue), list(sim.planned_operations),
@@ -164,6 +211,22 @@ class TestStageThreePreSolve(unittest.TestCase):
                  dict(sim.preferred_start_times), dict(sim.preferred_machine_assignments))
         self.assertEqual(before, after)
         self.assertNotIn((task.job_id, task.operation_id), plan["assignments"])
+        self.assertEqual(
+            deterministic_predict.call_args.args[0]["total_time_seconds"],
+            5,
+        )
+        self.assertEqual(
+            deterministic_predict.call_args.args[0]["seed"],
+            42,
+        )
+        self.assertEqual(
+            deterministic_predict.call_args.args[0]["max_iter_count"],
+            runner.hls_iterations,
+        )
+        self.assertTrue(
+            deterministic_predict.call_args.args[0]["deterministic_mode"],
+        )
+        scheduler.predict.assert_not_called()
         result = runner._apply_prepared_closed_loop_plan(manager, plan, sim.curr_time + .01)
         self.assertTrue(result["success"])
         self.assertEqual(before[:4], (task.status, task.assigned_machine,
@@ -273,7 +336,7 @@ class TestStageThreePreSolve(unittest.TestCase):
 
 
 class TestStage2Contracts(unittest.TestCase):
-    def _bind(self, kg_client=None):
+    def _bind(self, kg_client=None, deterministic_mode=True):
         sim = _build_simple_simulator()
         task, machine_id = _find_processing_or_start_first(sim)
         manager = SimpleNamespace(simulator=sim, kg_client=kg_client,
@@ -282,6 +345,9 @@ class TestStage2Contracts(unittest.TestCase):
         runner = feat_me.ManagementEfficiencyRunner(DEFAULT_CONFIG_PATH)
         state = {"anomaly_records": {}}
         config = feat_me.default_comparison_config("AMJS.T2.001")
+        config["method_options"]["HLS"]["deterministic_mode"] = bool(
+            deterministic_mode
+        )
         runner._bind_l2_handlers(manager, sim, config, "closed_loop", state, None)
         return runner, manager, sim, task, machine_id, state, config
 
@@ -1415,6 +1481,49 @@ class TestModeL2AndDualMetric(unittest.TestCase):
         self.assertEqual(result["dual_metrics"]["manual"]["fn_count"], 1)
         self.assertEqual(result["dual_metrics"]["closed_loop"]["tp_count"], 1)
         self.assertEqual(result["dual_metrics"]["closed_loop"]["fp_count"], 1)
+        model_checks = result["eval_track_summary"]["model_check_count"]
+        self.assertGreater(model_checks, 0)
+        self.assertEqual(
+            result["manual"]["equipment_model_check_count"],
+            model_checks,
+        )
+        self.assertEqual(
+            result["closed_loop"]["equipment_model_check_count"],
+            model_checks,
+        )
+        self.assertEqual(
+            result["manual"]["equipment_model_alarm_count"],
+            0,
+        )
+        self.assertEqual(
+            result["closed_loop"]["equipment_model_alarm_count"],
+            2,
+        )
+        self.assertEqual(result["manual"]["machine_anomaly_count"], 1)
+        self.assertEqual(result["closed_loop"]["machine_anomaly_count"], 1)
+        aggregate = feat_me.aggregate_comparison_results(
+            [result],
+            expected_dataset_count=1,
+            expected_dataset_ids=["AMJS.T2.001"],
+            comparison_config=result["config_snapshot"],
+        )
+        self.assertEqual(
+            aggregate["manual"]["equipment_model_check_count"],
+            model_checks,
+        )
+        self.assertEqual(
+            aggregate["manual"]["equipment_model_alarm_count"],
+            0,
+        )
+        self.assertEqual(
+            aggregate["closed_loop"]["equipment_model_alarm_count"],
+            2,
+        )
+        self.assertEqual(aggregate["manual"]["machine_anomaly_count"], 1)
+        self.assertEqual(
+            aggregate["closed_loop"]["machine_anomaly_count"],
+            1,
+        )
         self.assertIn("1", result["kpi_thresholds"])
         manual_fn = next(
             r for r in result["manual"]["anomaly_records"] if r["source_anomaly_id"] == "p1_m0_c0_10_18"
@@ -1662,19 +1771,29 @@ function element() {
   return {
     children: [], textContent: "", className: "",
     classList: { add: (name) => classes.add(name), contains: (name) => classes.has(name) },
+    addEventListener() {},
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
   };
 }
 const cards = element();
 const deltas = element();
+const datasetResults = element();
+const eventCounts = element();
 const context = {
   document: { createElement: element },
-  elements: { managementDualMetricCards: cards, managementComparisonDeltas: deltas },
+  app: {},
+  datasetDisplayLabel: ({ id }) => id,
+  elements: {
+    managementDualMetricCards: cards,
+    managementComparisonDeltas: deltas,
+    managementDatasetResults: datasetResults,
+    managementEventCounts: eventCounts,
+  },
 };
 vm.runInNewContext(
   source.slice(source.indexOf("function managementFiniteNumber"),
-               source.indexOf("function renderManagementEventCounts")), context,
+               source.indexOf("function managementGanttRows")), context,
 );
 for (const [value, target, status, tone] of [
   [25, 25, "ok", "bad"],
@@ -1696,25 +1815,131 @@ for (const [value, target, status, tone] of [
   });
   assert.equal(cards.children.length, 2);
   for (const card of cards.children) {
+    assert.ok(card.classList.contains("management-core-metric-card"));
     assert.ok(card.classList.contains(tone));
     assert.ok(card.children[0].textContent.includes("> " + target + "%"));
     assert.ok(!card.children[1].textContent.includes("NaN"));
     assert.ok(!card.children[1].textContent.includes("Infinity"));
     assert.ok(!card.children[0].textContent.includes("<img"));
+    assert.equal(card.children.length, 3);
+    assert.ok(!card.children[0].textContent.includes("有效"));
+    assert.ok(!card.children[0].textContent.includes("中位数"));
     if (tone === "pending") {
       assert.ok(!card.classList.contains("good"));
       assert.ok(!card.classList.contains("bad"));
     }
   }
 }
+assert.ok(cards.children[0].children[0].textContent.includes("异常响应时间降低"));
+assert.ok(cards.children[1].children[0].textContent.includes("异常管控效率提升"));
+context.renderManagementDualMetricCards({
+  config_snapshot: { response_time_reduction_target: 25, efficiency_improvement_target: 25 },
+  results: [{ dataset_id: "AMJS.T2.001", eval_track_summary: { l2_mode_active: false } }],
+  dual_metrics: {
+    status: "pending_review",
+    expected_dataset_count: 3,
+    pending_review_reasons: ["non_l2_dataset", "incomplete_metrics"],
+    response_metric_1_makespan_macro: {
+      value: null, status: "pending_review", valid_count: 3,
+      exploratory: { value: 26.57 },
+    },
+    efficiency_improvement_macro: {
+      value: null, status: "pending_review", valid_count: 0,
+    },
+    response_metric_1_target_met: false,
+    efficiency_target_met: false,
+    per_dataset: [],
+  },
+});
+assert.equal(cards.children.length, 2);
+assert.ok(cards.children.every((card) => card.classList.contains("pending")));
 for (const invalid of [null, undefined, NaN, Infinity]) {
   assert.equal(context.formatManagementMetric(invalid), "--");
 }
 context.renderManagementComparison({
-  status: "ok", comparison: { makespan_optimization_rate: 15 },
+  status: "ok",
+  dataset_count: 10,
+  comparison: {
+    energy_optimization_rate: 15,
+    penalty_optimization_rate: 16,
+  },
   results: [{ success: true, manual: { makespan: 100 }, closed_loop: { makespan: 1 } }],
 });
 assert.equal(deltas.children[0].children[1].textContent, "+15.00%");
+assert.equal(deltas.children[0].children[0].textContent, "平均能耗优化率");
+assert.equal(deltas.children[1].children[0].textContent, "平均交付成本优化率");
+context.renderManagementDatasetResults({
+  results: [{
+    success: true,
+    dataset_id: "AMJS.T2.006",
+    manual: { makespan: 100 },
+    closed_loop: { makespan: 80 },
+    comparison: {
+      energy_optimization_rate: 5,
+      penalty_optimization_rate: 12,
+    },
+    eval_track_summary: { l2_mode_active: true },
+    dual_metrics: {
+      truth_count: 4,
+      l2_mode_active: true,
+      status: "ok",
+      r1_k: 20,
+      g_k: 30,
+      manual: { tp_count: 3, efficiency_rate: 0.75 },
+      closed_loop: { tp_count: 4, efficiency_rate: 1 },
+    },
+  }],
+});
+const table = datasetResults.children[0];
+const body = table.children[1];
+const cells = body.children[0].children.map((cell) => cell.textContent);
+assert.equal(cells[1], "启用");
+assert.equal(cells[2], "4");
+assert.equal(cells[3], "3/4（75.0%）");
+assert.equal(cells[4], "4/4（100.0%）");
+assert.equal(cells[7], "+20.00%");
+assert.equal(cells[8], "+30.00%");
+assert.equal(cells[11], "指标完整");
+context.renderManagementEventCounts({
+  manual: {
+    equipment_model_check_count: 0,
+    equipment_model_alarm_count: 0,
+    machine_anomaly_count: 0,
+  },
+  closed_loop: {
+    equipment_model_check_count: 0,
+    equipment_model_alarm_count: 0,
+    machine_anomaly_count: 0,
+  },
+  results: [{
+    dataset_id: "AMJS.T2.001",
+    eval_track_summary: {
+      l2_mode_active: true,
+      poll_count_per_machine: 10,
+      truth_count: 4,
+    },
+    manual: { process_definitions: [{}, {}, {}, {}] },
+    dual_metrics: {
+      truth_count: 4,
+      manual: { tp_count: 3, fp_count: 1 },
+      closed_loop: { tp_count: 4, fp_count: 2 },
+    },
+  }],
+});
+function eventValue(group, label) {
+  const row = group.children.find((child) => (
+    child.children?.[0]?.textContent === label
+  ));
+  return row?.children?.[1]?.textContent;
+}
+assert.equal(eventValue(eventCounts.children[0], "检测批次"), "40");
+assert.equal(eventValue(eventCounts.children[0], "模型告警"), "4");
+assert.equal(eventValue(eventCounts.children[0], "真实设备异常"), "4");
+assert.equal(eventValue(eventCounts.children[1], "检测批次"), "40");
+assert.equal(eventValue(eventCounts.children[1], "模型告警"), "6");
+assert.equal(eventValue(eventCounts.children[1], "真实设备异常"), "4");
+assert.equal(eventValue(eventCounts.children[0], "物料补料"), undefined);
+assert.equal(eventValue(eventCounts.children[0], "物料恢复"), undefined);
 """
         completed = subprocess.run(
             [shutil.which("node"), "-e", script, str(source_path)],

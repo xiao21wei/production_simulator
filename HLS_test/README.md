@@ -160,6 +160,15 @@ POST /api/reoptimize/hls
 未提供 `total_time_seconds` 时，默认使用 `60` 秒搜索预算。并行种子组合共享该墙钟
 预算；快速连通性测试可以在请求中显式传入更小值。
 
+管理效率对比使用 Python 侧的 `predict_deterministic(request)`：该入口固定
+`seed=42`，并按 `max_iter_count` 精确执行固定轮次，不把
+`total_time_seconds` 作为停止条件；管控效率从
+`simulator_config.json → management_efficiency.hls_max_iterations` 读取轮次
+（默认 `1000`），模型测试
+HLS 标签页中的 HLS 方法固定 `200` 轮。两者使用同一确定性入口，保证多次
+运行及最新历史记录得到相同排程；同页面的 NSGA2、DRL、HCPGA 和规则方法
+沿用各自实现。
+
 ```json
 {
   "instance_name": "AMJS.T2.003",

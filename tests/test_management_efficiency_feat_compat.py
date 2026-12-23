@@ -2,17 +2,22 @@ import tempfile
 import threading
 import time
 import unittest
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import web_app
 from simulator import management_efficiency
 from simulator import management_efficiency_feat_1c66547
-from simulator.config import DEFAULT_CONFIG_PATH
+from simulator.config import DEFAULT_CONFIG_PATH, load_simulator_config
 
 
 class ManagementEfficiencyFeatCompatibilityTest(unittest.TestCase):
     def test_web_management_runner_is_isolated_feat_snapshot(self):
+        expected_iterations = load_simulator_config(
+            DEFAULT_CONFIG_PATH
+        )["management_efficiency"]["hls_max_iterations"]
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = web_app.SimulationManager(
                 config_path=DEFAULT_CONFIG_PATH,
@@ -36,6 +41,20 @@ class ManagementEfficiencyFeatCompatibilityTest(unittest.TestCase):
         self.assertEqual(
             manager.management_efficiency_controller.profile().parallel_workers,
             5,
+        )
+        self.assertEqual(
+            manager.management_hls_iterations,
+            expected_iterations,
+        )
+        self.assertEqual(
+            manager.management_efficiency_runner.hls_iterations,
+            expected_iterations,
+        )
+        self.assertEqual(
+            manager.management_efficiency_config()["method_options"]["HLS"][
+                "max_iter_count"
+            ],
+            expected_iterations,
         )
         self.assertLessEqual(
             manager.model_test_controller.profile().parallel_workers,
@@ -151,16 +170,83 @@ class ManagementEfficiencyFeatCompatibilityTest(unittest.TestCase):
         self.assertEqual(
             hls,
             {
-                "seed": 2,
-                "total_time_seconds": 30,
+                "seed": 42,
+                "total_time_seconds": 5,
                 "search_mode": 0.75,
                 "random_strategy": 0.3,
                 "max_repeat_count": 100000,
-                "max_iter_count": 200,
+                "max_iter_count": 1000,
                 "population_size": 96,
                 "tabu_length": 60,
+                "deterministic_mode": True,
             },
         )
+
+    def test_management_hls_fixed_seed_and_iterations_cannot_be_overridden(self):
+        config = management_efficiency_feat_1c66547.default_comparison_config(
+            "AMJS.T2.001"
+        )
+        config["method_options"]["HLS"].update(
+            {
+                "seed": 7,
+                "max_iter_count": 5,
+                "deterministic_mode": False,
+            }
+        )
+
+        validated = management_efficiency_feat_1c66547.validate_comparison_config(
+            config
+        )
+
+        hls = validated["method_options"]["HLS"]
+        self.assertEqual(hls["seed"], 42)
+        self.assertEqual(hls["max_iter_count"], 1000)
+        self.assertTrue(hls["deterministic_mode"])
+
+    def test_management_hls_iterations_are_loaded_from_simulator_config(self):
+        source = json.loads(
+            Path(DEFAULT_CONFIG_PATH).read_text(encoding="utf-8")
+        )
+        source_root = Path(DEFAULT_CONFIG_PATH).resolve().parent
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            source["paths"]["dataset_root"] = str(
+                source_root / source["paths"]["dataset_root"]
+            )
+            source["paths"]["log_dir"] = str(temp_root / "log")
+            source["paths"]["input_file"] = str(
+                source_root / source["paths"]["input_file"]
+            )
+            source["paths"]["additional_file"] = str(
+                source_root / source["paths"]["additional_file"]
+            )
+            source["management_efficiency"]["hls_max_iterations"] = 321
+            config_path = temp_root / "simulator_config.json"
+            config_path.write_text(
+                json.dumps(source, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            manager = web_app.SimulationManager(
+                config_path=config_path,
+                speed=10,
+                realtime=False,
+            )
+            try:
+                self.assertEqual(manager.management_hls_iterations, 321)
+                self.assertEqual(
+                    manager.management_efficiency_runner.hls_iterations,
+                    321,
+                )
+                self.assertEqual(
+                    manager.management_efficiency_config()["method_options"][
+                        "HLS"
+                    ]["max_iter_count"],
+                    321,
+                )
+            finally:
+                manager.model_test_controller.close()
+                manager.management_efficiency_controller.close()
 
     def test_detection_timeout_is_recorded_without_failing_instance(self):
         provider = SimpleNamespace(

@@ -966,7 +966,7 @@
             </div>
             <label class="model-test-field">
               <span>求解时间（秒）</span>
-              <small>范围：1–300 · 默认：60</small>
+              <small>范围：1–300 · HLS 固定 200 次迭代，其他方法沿用该时间配置</small>
               <input
                 id="construction-test-time"
                 type="number"
@@ -1357,7 +1357,7 @@
         <div>
           <span class="eyebrow">CONTROL EFFICIENCY</span>
           <h2>管控效率对比</h2>
-          <p>同一异常场景下，对比人工管控和闭环管控的完工时间、能耗、交付成本与重调度次数。</p>
+          <p>在同一四工艺联合调度实例和异常时间线上，对比人工五阶段管控与闭环 HLS 管控，重点评价异常响应时间降低与异常管控效率提升，并展示能耗、交付成本和重调度等辅助变化。</p>
         </div>
         <button id="run-management-efficiency-button" type="button">
           运行对比
@@ -1399,7 +1399,7 @@
           </section>
 
           <section class="management-config-section">
-            <h3>随机异常场景</h3>
+            <h3>异常场景配置</h3>
             <label class="management-field">
               <span>随机种子</span>
               <input
@@ -1409,9 +1409,6 @@
                 value="42"
               >
             </label>
-            <p class="management-card-note">
-              默认使用 Brandimarte Mk01–Mk10。先分别运行无异常人工与闭环基线，再在较小完工时间内随机插入异常。
-            </p>
             <article class="management-anomaly-card">
               <label class="management-switch-row">
                 <input id="management-order-anomaly-enabled" type="checkbox">
@@ -1486,7 +1483,7 @@
               </div>
               <div class="management-mode-methods">
                 <span class="management-method-badge">Greedy</span>
-                <span class="management-mode-note">初始与异常重排使用 Greedy，异常经五阶段人工流程（核实2/分析5/协调5/发布2/反馈3 min，1计划员+4协调员）</span>
+                <span class="management-mode-note">初始与异常重排使用 Greedy，异常经五阶段人工流程（核实 2 / 分析 5 / 协调 5 / 发布 2 / 反馈 3 min）</span>
               </div>
               <div class="management-kpi-grid" id="manual-management-kpis"></div>
             </article>
@@ -1500,29 +1497,25 @@
             </article>
           </div>
 
+          <section class="management-comparison-section" id="management-dual-metric-section">
+            <div class="management-gantt-section-heading">
+              <h3>核心指标</h3>
+            </div>
+            <div class="management-delta-grid management-core-metric-grid" id="management-dual-metric-cards"></div>
+          </section>
+
           <section class="management-comparison-section">
-            <h3>效率差异</h3>
+            <h3>综合指标变化（辅助诊断）</h3>
             <div class="management-delta-grid" id="management-comparison-deltas"></div>
           </section>
 
-          <section class="management-comparison-section" id="management-dual-metric-section">
-            <div class="management-gantt-section-heading">
-              <h3>项目指标 3.1 与课题指标 1.1（Macro 等权）</h3>
-              <div class="management-export-actions">
-                <a id="management-export-json" href="/api/management-efficiency/export?format=json" download="management_efficiency_evidence.json" class="management-method-badge">导出 JSON 证据包</a>
-                <a id="management-export-csv" href="/api/management-efficiency/export?format=csv" download="anomaly_ledger.csv" class="management-method-badge">导出 CSV 台账</a>
-              </div>
-            </div>
-            <div class="management-delta-grid" id="management-dual-metric-cards"></div>
-          </section>
-
           <section class="management-comparison-section">
-            <h3>异常与调度事件</h3>
+            <h3>异常场景与调度事件</h3>
             <div class="management-event-counts" id="management-event-counts"></div>
           </section>
 
           <section class="management-comparison-section">
-            <h3>各数据集对比结果</h3>
+            <h3>各数据集双指标与对比结果</h3>
             <div
               id="management-dataset-results"
               class="management-dataset-results"

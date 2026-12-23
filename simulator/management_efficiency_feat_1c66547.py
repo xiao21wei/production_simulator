@@ -41,6 +41,7 @@ from simulator.anomaly_tracking import (
     optimization_rate,
     sanitize_non_finite_values,
 )
+from simulator.config import load_simulator_config
 from simulator.event import (
     AnomalyDetectedEvent,
     ClosedLoopCommandApplyEvent,
@@ -86,6 +87,9 @@ RESCHEDULING_METHOD_FIELDS = (
 )
 MAX_SIMULATION_EVENTS = 30000
 MANAGEMENT_DETECTION_TIMEOUT_SECONDS = 30.0
+MANAGEMENT_HLS_TIME_BUDGET_SECONDS = 5
+MANAGEMENT_HLS_FIXED_SEED = 42
+MANAGEMENT_HLS_FIXED_ITERATIONS = 1000
 TEST_MODES = (
     "event_driven",
     "cached_anomaly_replay",
@@ -141,14 +145,15 @@ def default_comparison_config(default_dataset_id=None):
         },
         "method_options": {
             "HLS": {
-                "seed": 2,
-                "total_time_seconds": 30,
+                "seed": MANAGEMENT_HLS_FIXED_SEED,
+                "total_time_seconds": MANAGEMENT_HLS_TIME_BUDGET_SECONDS,
                 "search_mode": 0.75,
                 "random_strategy": 0.3,
                 "max_repeat_count": 100000,
-                "max_iter_count": 200,
+                "max_iter_count": MANAGEMENT_HLS_FIXED_ITERATIONS,
                 "population_size": 96,
                 "tabu_length": 60,
+                "deterministic_mode": True,
             },
             "LNS": {
                 "seed": 42,
@@ -182,6 +187,35 @@ def _as_positive_number(value, label):
     return parsed
 
 
+def _as_positive_integer(value, label):
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a positive integer.")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a positive integer.") from exc
+    if parsed < 1:
+        raise ValueError(f"{label} must be a positive integer.")
+    return parsed
+
+
+def _management_hls_iterations(config):
+    management = (
+        config.get("management_efficiency", {})
+        if isinstance(config, dict)
+        else {}
+    )
+    if not isinstance(management, dict):
+        management = {}
+    return _as_positive_integer(
+        management.get(
+            "hls_max_iterations",
+            MANAGEMENT_HLS_FIXED_ITERATIONS,
+        ),
+        "management_efficiency.hls_max_iterations",
+    )
+
+
 def _as_method(value, label):
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string.")
@@ -193,7 +227,7 @@ def _as_method(value, label):
     return normalized
 
 
-def validate_comparison_config(config):
+def validate_comparison_config(config, hls_iterations=None):
     if not isinstance(config, dict):
         raise ValueError("comparison config must be an object.")
 
@@ -421,8 +455,26 @@ def validate_comparison_config(config):
                 f"method_options.{method_name} must be an object."
             )
         method_options[method_name] = dict(options)
+    resolved_hls_iterations = _as_positive_integer(
+        (
+            MANAGEMENT_HLS_FIXED_ITERATIONS
+            if hls_iterations is None
+            else hls_iterations
+        ),
+        "management_efficiency.hls_max_iterations",
+    )
+    method_options["HLS"].update(
+        {
+            "seed": MANAGEMENT_HLS_FIXED_SEED,
+            "max_iter_count": resolved_hls_iterations,
+            "deterministic_mode": True,
+        }
+    )
     hls_time = _as_positive_number(
-        method_options["HLS"].get("total_time_seconds", 30),
+        method_options["HLS"].get(
+            "total_time_seconds",
+            MANAGEMENT_HLS_TIME_BUDGET_SECONDS,
+        ),
         "method_options.HLS.total_time_seconds",
     )
     lns_time = _as_positive_number(
@@ -691,13 +743,23 @@ def aggregate_comparison_results(
                 "machine_recovery_count",
             ),
             "equipment_model_check_count": sum(
-                len(result.get("equipment_model_checks", []))
+                (
+                    int(result["equipment_model_check_count"])
+                    if result.get("equipment_model_check_count") is not None
+                    else len(result.get("equipment_model_checks", []))
+                )
                 for result in mode_results
             ),
             "equipment_model_alarm_count": sum(
-                int(check.get("alarm_count", 0))
+                (
+                    int(result["equipment_model_alarm_count"])
+                    if result.get("equipment_model_alarm_count") is not None
+                    else sum(
+                        int(check.get("alarm_count", 0))
+                        for check in result.get("equipment_model_checks", [])
+                    )
+                )
                 for result in mode_results
-                for check in result.get("equipment_model_checks", [])
             ),
             "material_replenishment_count": summed(
                 mode_results,
@@ -1037,6 +1099,9 @@ def _job_state_progress(simulator):
 class ManagementEfficiencyRunner:
     def __init__(self, config_path):
         self.config_path = Path(config_path).resolve()
+        self.hls_iterations = _management_hls_iterations(
+            load_simulator_config(self.config_path)
+        )
         self._detection_service_locks = {}
         self._detection_service_locks_guard = threading.Lock()
 
@@ -1127,7 +1192,10 @@ class ManagementEfficiencyRunner:
             except Exception:
                 pass
 
-        config = validate_comparison_config(dict(request))
+        config = validate_comparison_config(
+            dict(request),
+            hls_iterations=self.hls_iterations,
+        )
         report("正在准备无异常基线", 2)
         manual_methods = {
             field: "Greedy"
@@ -1304,6 +1372,19 @@ class ManagementEfficiencyRunner:
             progress_horizon=anomaly_horizon,
             progress_mode="closed_loop",
         )
+        if l2_meta is not None:
+            l2_check_count = int(l2_meta["model_check_count"])
+            l2_truth_count = int(l2_meta["truth_count"])
+            manual["equipment_model_check_count"] = l2_check_count
+            manual["equipment_model_alarm_count"] = int(
+                l2_meta["manual_alarm_count"]
+            )
+            manual["machine_anomaly_count"] = l2_truth_count
+            closed_loop["equipment_model_check_count"] = l2_check_count
+            closed_loop["equipment_model_alarm_count"] = int(
+                l2_meta["closed_loop_alarm_count"]
+            )
+            closed_loop["machine_anomaly_count"] = l2_truth_count
         report("正在汇总对比结果", 98)
         failed_modes = [
             (mode, result)
@@ -1472,11 +1553,16 @@ class ManagementEfficiencyRunner:
         measured_inference_ms=0.0,
         kg_ms=0.0,
         solver_ms=0.0,
+        deterministic_timing=False,
         payload=None,
     ):
         """Enqueue ClosedLoopCommandApplyEvent after wall_ms / 60000.0 sim units."""
         wall_ms = max(0.0, float(measured_inference_ms) + float(kg_ms) + float(solver_ms))
-        delay_sim = wall_ms / 60000.0  # Assumption: 1 simulation unit = 1 minute
+        delay_sim = (
+            0.0
+            if deterministic_timing
+            else wall_ms / 60000.0
+        )  # Assumption: 1 simulation unit = 1 minute
         apply_time = float(detected_at) + delay_sim
         if not math.isfinite(apply_time):
             raise ValueError(f"Non-finite apply_time: {apply_time!r}")
@@ -1499,6 +1585,7 @@ class ManagementEfficiencyRunner:
                 "solver_ms": float(solver_ms),
                 "wall_ms": wall_ms,
                 "delay_sim": delay_sim,
+                "deterministic_timing": bool(deterministic_timing),
             },
         )
         lock_key = str(source_anomaly_id)
@@ -1512,6 +1599,7 @@ class ManagementEfficiencyRunner:
             "action_type": str(action_type),
             "prepared_plan": prepared_plan,
             "wall_ms": wall_ms,
+            "deterministic_timing": bool(deterministic_timing),
         }
         simulator.addEvent(cmd_event)
         simulator.updateEventQueue()
@@ -1633,6 +1721,11 @@ class ManagementEfficiencyRunner:
         seed = int(config.get("seed", 42))
         anomaly_seed = int(config.get("anomaly_seed", 42))
         ignored = list(config.get("ignored_config_fields", []))
+        deterministic_timing = bool(
+            (config.get("method_options") or {})
+            .get("HLS", {})
+            .get("deterministic_mode", False)
+        )
         batch_id = str(config.get("batch_id") or f"{dataset_id}:{seed}:{anomaly_seed}")
         scenario_id = str(config.get("scenario_id") or f"{batch_id}:{mode}")
         state["ledger_context"] = {
@@ -1968,6 +2061,7 @@ class ManagementEfficiencyRunner:
                     measured_inference_ms=inf_ms,
                     kg_ms=kg_ms,
                     solver_ms=solver_ms,
+                    deterministic_timing=deterministic_timing,
                     payload={
                         "recovery_time": ack.get("recovery_time"),
                         "ordered_released_keys": ordered_released,
@@ -2653,7 +2747,14 @@ class ManagementEfficiencyRunner:
             )
             method_config.update(configured_options)
             if method_name == "HLS":
-                method_config["total_time_seconds"] = 30
+                method_config["seed"] = MANAGEMENT_HLS_FIXED_SEED
+                method_config["max_iter_count"] = (
+                    self.hls_iterations
+                )
+                method_config["deterministic_mode"] = True
+                method_config["total_time_seconds"] = (
+                    MANAGEMENT_HLS_TIME_BUDGET_SECONDS
+                )
             elif method_name == "LNS":
                 method_config["timeout"] = 30
             return method_name, method_config
@@ -3542,9 +3643,19 @@ class ManagementEfficiencyRunner:
 
         manual_plan = _build_mode_plan(kpi_eval, "kpi")
         closed_plan = _build_mode_plan(ai_eval, "ai")
+        model_check_count = len(providers) * len(poll_times)
         l2_meta = {
             "truth_count": len(truth_events),
             "total_polls": total_polls_ai,
+            "model_check_count": model_check_count,
+            "manual_alarm_count": (
+                int(kpi_eval["tp_count"])
+                + int(kpi_eval["fp_count"])
+            ),
+            "closed_loop_alarm_count": (
+                int(ai_eval["tp_count"])
+                + int(ai_eval["fp_count"])
+            ),
             "kpi_thresholds": kpi_thresholds,
             "summary": {
                 "l2_mode_active": True,
@@ -3556,6 +3667,7 @@ class ManagementEfficiencyRunner:
                 "prediction_interval": prediction_interval,
                 "miss_detection_delay": miss_delay,
                 "poll_count_per_machine": len(poll_times),
+                "model_check_count": model_check_count,
                 "total_polls_kpi": total_polls_kpi,
                 "total_polls_ai": total_polls_ai,
                 "truth_count": len(truth_events),
@@ -3868,25 +3980,45 @@ class ManagementEfficiencyRunner:
                     + delivery_lines
                     + additional_lines[num_jobs:]
                 ) + "\n"
-                model_result = manager._get_hls_scheduler().predict(
-                    {
-                        "raw_lines": raw_text,
-                        "additional_lines": hls_additional_text,
-                        "instance_name": "management_efficiency_merged",
-                        "seed": int(method_options.get("seed", seed)),
-                        "total_time_seconds": 30,
-                        **{
-                            key: value
-                            for key, value in method_options.items()
-                            if key not in {
-                                "seed",
-                                "total_time_seconds",
-                            }
-                        },
-                    }
+                hls_request = {
+                    "raw_lines": raw_text,
+                    "additional_lines": hls_additional_text,
+                    "instance_name": "management_efficiency_merged",
+                    "seed": MANAGEMENT_HLS_FIXED_SEED,
+                    "total_time_seconds": MANAGEMENT_HLS_TIME_BUDGET_SECONDS,
+                    "max_iter_count": self.hls_iterations,
+                    "deterministic_mode": True,
+                    **{
+                        key: value
+                        for key, value in method_options.items()
+                        if key
+                        not in {
+                            "seed",
+                            "total_time_seconds",
+                            "max_iter_count",
+                            "deterministic_mode",
+                        }
+                    },
+                }
+                hls_scheduler = manager._get_hls_scheduler()
+                deterministic_predict = getattr(
+                    hls_scheduler,
+                    "predict_deterministic",
+                    None,
                 )
+                if callable(deterministic_predict):
+                    model_result = deterministic_predict(hls_request)
+                else:
+                    model_result = hls_scheduler.predict(hls_request)
                 applied_method_config = dict(method_options)
-                applied_method_config["total_time_seconds"] = 30
+                applied_method_config["seed"] = MANAGEMENT_HLS_FIXED_SEED
+                applied_method_config["max_iter_count"] = (
+                    self.hls_iterations
+                )
+                applied_method_config["deterministic_mode"] = True
+                applied_method_config["total_time_seconds"] = (
+                    MANAGEMENT_HLS_TIME_BUDGET_SECONDS
+                )
             else:
                 from simulator.drl_lns import solve_drl_lns
 

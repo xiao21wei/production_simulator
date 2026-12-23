@@ -19,6 +19,10 @@ class SimulatorConfigTest(unittest.TestCase):
             config["anomaly_handling"]["enabled"]
         )
         self.assertEqual(
+            config["management_efficiency"]["hls_max_iterations"],
+            1000,
+        )
+        self.assertEqual(
             config["anomaly_handling"][
                 "long_failure_reoptimization_method"
             ],
@@ -41,7 +45,7 @@ class SimulatorConfigTest(unittest.TestCase):
             config["drl_lns"]["timeout"],
             60,
         )
-        self.assertTrue(
+        self.assertFalse(
             config["model_test"]["reuse_latest_results"]
         )
         self.assertNotIn(
